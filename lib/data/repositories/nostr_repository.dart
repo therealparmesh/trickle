@@ -118,10 +118,17 @@ final class NostrRepository {
               introSkipMs: const Value(0),
               outroSkipMs: const Value(0),
               autoQueue: const Value(false),
+              preferencesUpdatedMs: Value(
+                FeedRevisions.forSubscription(
+                  existing,
+                  now,
+                  normalizeFeedCategory(category),
+                ),
+              ),
               createdAt: existing?.createdAt ?? now,
               updatedAt: existing == null
                   ? now
-                  : _nextRevision(now, existing.updatedAt),
+                  : existing.nextFeedRevision(now),
             ),
           );
       await _database
@@ -145,6 +152,7 @@ final class NostrRepository {
 
   Future<bool> refresh(
     Feed requestedFeed, {
+    void Function(int)? onNewItems,
     Duration totalTimeout = AppConstants.feedRefreshTimeout,
   }) async {
     final feed = await _database.feedById(requestedFeed.id);
@@ -156,7 +164,7 @@ final class NostrRepository {
     final key = (feed.id, feed.updatedAt);
     final active = _refreshes[key];
     if (active != null) return active;
-    final refresh = _refresh(feed, totalTimeout);
+    final refresh = _refresh(feed, totalTimeout, onNewItems);
     _refreshes[key] = refresh;
     try {
       return await refresh;
@@ -165,7 +173,11 @@ final class NostrRepository {
     }
   }
 
-  Future<bool> _refresh(Feed feed, Duration totalTimeout) async {
+  Future<bool> _refresh(
+    Feed feed,
+    Duration totalTimeout,
+    void Function(int)? onNewItems,
+  ) async {
     final profile = await (_database.select(
       _database.nostrProfiles,
     )..where((row) => row.feedId.equals(feed.id))).getSingleOrNull();
@@ -184,7 +196,8 @@ final class NostrRepository {
         'publicKey': profile.publicKey,
         'events': rawEvents,
       });
-      await _persist(feed, profile.publicKey, relays, data);
+      final added = await _persist(feed, profile.publicKey, relays, data);
+      if (feed.notifications && added > 0) onNewItems?.call(added);
       return true;
     } on Object catch (error) {
       await (_database.update(_database.feeds)..where(
@@ -343,7 +356,7 @@ final class NostrRepository {
     unawaited(connection.close().catchError((Object _) {}));
   }
 
-  Future<void> _persist(
+  Future<int> _persist(
     Feed feed,
     String publicKey,
     List<Uri> requestedRelays,
@@ -355,13 +368,14 @@ final class NostrRepository {
       ...data.advertisedRelays,
       ...requestedRelays.map((relay) => relay.toString()),
     ]);
-    await _database.transaction(() async {
+    return _database.transaction(() async {
+      final added = <String>{};
       final current = await _database.feedById(feed.id);
       if (current == null ||
           !current.subscribed ||
           current.protocol != FeedProtocol.nostr.index ||
           current.updatedAt != feed.updatedAt) {
-        return;
+        return 0;
       }
       final title = profile?.name ?? current.title;
       await (_database.update(
@@ -374,7 +388,7 @@ final class NostrRepository {
           author: Value(encodeNpub(publicKey)),
           lastRefresh: Value(now),
           refreshError: const Value(null),
-          updatedAt: Value(_nextRevision(now, current.updatedAt)),
+          updatedAt: Value(current.nextFeedRevision(now)),
         ),
       );
       await _replaceRelays(feed.id, relays);
@@ -391,15 +405,7 @@ final class NostrRepository {
         (_database.articles.id, ids),
         (_database.articles.sourceEventId, deletedEvents),
       ]) {
-        for (
-          var start = 0;
-          start < values.length;
-          start += AppDatabase.safeVariableBatchSize
-        ) {
-          final chunk = values.sublist(
-            start,
-            (start + AppDatabase.safeVariableBatchSize).clamp(0, values.length),
-          );
+        for (final chunk in AppDatabase.idBatches(values)) {
           final rows =
               await (_database.select(_database.articles)..where(
                     (row) => row.feedId.equals(feed.id) & column.isIn(chunk),
@@ -428,15 +434,7 @@ final class NostrRepository {
       if (deletedArticleIds.isNotEmpty) {
         final ids = deletedArticleIds.toList();
         await _database.deleteSearchDocuments('article', ids);
-        for (
-          var start = 0;
-          start < ids.length;
-          start += AppDatabase.safeVariableBatchSize
-        ) {
-          final chunk = ids.sublist(
-            start,
-            (start + AppDatabase.safeVariableBatchSize).clamp(0, ids.length),
-          );
+        for (final chunk in AppDatabase.idBatches(ids)) {
           await (_database.delete(
             _database.articles,
           )..where((row) => row.id.isIn(chunk))).go();
@@ -472,6 +470,7 @@ final class NostrRepository {
                     storedEventId.compareTo(post.eventId) < 0))) {
           continue;
         }
+        if (stored == null) added.add(id);
         final primaryImage = post.attachments
             .where(
               (attachment) => attachment.mimeType?.startsWith('image/') == true,
@@ -540,6 +539,7 @@ final class NostrRepository {
       }
       await _database.removeOrphanNostrAudio(feed.id);
       await _database.indexSearchItems(searchItems);
+      return added.length;
     });
   }
 
@@ -567,20 +567,10 @@ final class NostrRepository {
       ],
     }.toList();
     final known = <String, DateTime>{};
-    for (
-      var start = 0;
-      start < targets.length;
-      start += AppDatabase.safeVariableBatchSize
-    ) {
-      final end = (start + AppDatabase.safeVariableBatchSize).clamp(
-        0,
-        targets.length,
-      );
+    for (final chunk in AppDatabase.idBatches(targets)) {
       final rows =
           await (_database.select(table)..where(
-                (row) =>
-                    row.feedId.equals(feedId) &
-                    row.target.isIn(targets.sublist(start, end)),
+                (row) => row.feedId.equals(feedId) & row.target.isIn(chunk),
               ))
               .get();
       for (final row in rows) {
@@ -633,11 +623,6 @@ final class NostrRepository {
   String _abbreviatedKey(String publicKey) {
     final npub = encodeNpub(publicKey);
     return '${npub.substring(0, 12)}…${npub.substring(npub.length - 6)}';
-  }
-
-  DateTime _nextRevision(DateTime now, DateTime previous) {
-    final nextStoredSecond = previous.add(const Duration(seconds: 1));
-    return now.isAfter(nextStoredSecond) ? now : nextStoredSecond;
   }
 }
 

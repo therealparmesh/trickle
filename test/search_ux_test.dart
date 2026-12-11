@@ -239,6 +239,10 @@ void main() {
         find.descendant(of: existingRow, matching: find.text('Subscribed')),
         findsOneWidget,
       );
+      expect(
+        find.descendant(of: existingRow, matching: find.byType(TextButton)),
+        findsNothing,
+      );
       await tester.tap(find.text('Second Signal'));
       await tester.pumpAndSettle();
       expect(find.text('Podcast preview'), findsOneWidget);
@@ -503,7 +507,11 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    await tester.tap(find.text('Subscribed'));
+    await tester.tap(find.byTooltip('Podcast settings'));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('Unsubscribe'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Unsubscribe'));
     await tester.pumpAndSettle();
     await tester.tap(find.widgetWithText(FilledButton, 'Unsubscribe'));
     await tester.pump();
@@ -522,7 +530,7 @@ void main() {
     await tester.tap(find.text('Subscribe'));
     for (
       var attempt = 0;
-      attempt < 30 && find.text('Subscribed').evaluate().isEmpty;
+      attempt < 30 && find.byTooltip('Podcast settings').evaluate().isEmpty;
       attempt++
     ) {
       await tester.runAsync(
@@ -531,7 +539,7 @@ void main() {
       await tester.pump(const Duration(milliseconds: 20));
     }
 
-    expect(find.text('Subscribed'), findsOneWidget);
+    expect(find.byTooltip('Podcast settings'), findsOneWidget);
     for (
       var attempt = 0;
       attempt < 10 && find.text('First episode').evaluate().isEmpty;
@@ -619,7 +627,11 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Subscribed'));
+    await tester.tap(find.byTooltip('Podcast settings'));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('Unsubscribe'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Unsubscribe'));
     await tester.pumpAndSettle();
     await tester.tap(find.widgetWithText(FilledButton, 'Unsubscribe'));
     await tester.pumpAndSettle();

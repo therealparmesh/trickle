@@ -51,14 +51,7 @@ if [[ "$mode" == "upload" ]]; then
     exit 1
   fi
 
-  xcrun altool --validate-app \
-    --file "$ipa" \
-    --type ios \
-    --apiKey "$key_id" \
-    --apiIssuer "$issuer_id"
-  xcrun altool --upload-app \
-    --file "$ipa" \
-    --type ios \
-    --apiKey "$key_id" \
-    --apiIssuer "$issuer_id"
+  options=(--file "$ipa" --type ios --apiKey "$key_id" --apiIssuer "$issuer_id")
+  xcrun altool --validate-app "${options[@]}"
+  xcrun altool --upload-app "${options[@]}"
 fi

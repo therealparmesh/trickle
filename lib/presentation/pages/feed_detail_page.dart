@@ -1,5 +1,3 @@
-import 'dart:async';
-
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -19,9 +17,8 @@ import '../widgets/content_tiles.dart';
 import '../widgets/content_list_controls.dart';
 import '../widgets/design_system.dart';
 import '../widgets/feed_category_field.dart';
+import '../widgets/feed_credentials.dart';
 import '../widgets/stable_sliver_list.dart';
-
-enum _FeedMenuAction { settings, markAllRead }
 
 /// Detail surface shared by podcast and non-podcast feeds.
 final class FeedDetailPage extends ConsumerStatefulWidget {
@@ -38,19 +35,15 @@ final class FeedDetailPage extends ConsumerStatefulWidget {
 }
 
 class _FeedDetailPageState extends ConsumerState<FeedDetailPage> {
-  static const _pageSize = 100;
   late String? _feedId = widget.feedId;
   late PodcastSearchResult? _podcast = widget.podcast;
   Future<PodcastPreview>? _catalogPreview;
   PodcastPreview? _catalogPreviewSnapshot;
   Feed? _transitionFeed;
-  int _limit = _pageSize;
   bool _subscribing = false;
   bool _unsubscribing = false;
   bool _refreshing = false;
-  final TextEditingController _search = TextEditingController();
-  Timer? _searchDebounce;
-  String _query = '';
+  late final _list = ContentListController(() => setState(() {}));
   ContentSort _sort = ContentSort.newest;
   EpisodeFeedFilter _episodeFilter = EpisodeFeedFilter.all;
   ArticleFeedFilter _articleFilter = ArticleFeedFilter.all;
@@ -63,8 +56,7 @@ class _FeedDetailPageState extends ConsumerState<FeedDetailPage> {
 
   @override
   void dispose() {
-    _searchDebounce?.cancel();
-    _search.dispose();
+    _list.dispose();
     super.dispose();
   }
 
@@ -103,18 +95,18 @@ class _FeedDetailPageState extends ConsumerState<FeedDetailPage> {
     final canShowArticles = kind == FeedKind.reader;
     final episodeQuery = (
       feedId: feedId,
-      limit: _limit,
+      limit: _list.limit,
       sort: _sort,
       filter: _episodeFilter,
-      query: _query,
+      query: _list.query,
     );
     final articleQuery = (
       feedId: feedId,
       category: null,
-      limit: _limit,
+      limit: _list.limit,
       sort: _sort,
       filter: _articleFilter,
-      query: _query,
+      query: _list.query,
     );
     final AsyncValue<List<Episode>> episodes = canShowEpisodes
         ? ref.watch(filteredEpisodesForFeedProvider(episodeQuery))
@@ -128,7 +120,7 @@ class _FeedDetailPageState extends ConsumerState<FeedDetailPage> {
                     filteredEpisodeCountForFeedProvider((
                       feedId: feedId,
                       filter: _episodeFilter,
-                      query: _query,
+                      query: _list.query,
                     )),
                   )
                   .value ??
@@ -141,7 +133,7 @@ class _FeedDetailPageState extends ConsumerState<FeedDetailPage> {
                       feedId: feedId,
                       category: null,
                       filter: _articleFilter,
-                      query: _query,
+                      query: _list.query,
                     )),
                   )
                   .value ??
@@ -149,37 +141,25 @@ class _FeedDetailPageState extends ConsumerState<FeedDetailPage> {
         : 0;
     return Scaffold(
       appBar: AppBar(
-        title: PageTitle(
-          MediaQuery.textScalerOf(context).scale(1) > 1.8
-              ? switch (kind) {
-                  FeedKind.podcast => 'Podcast',
-                  FeedKind.reader => 'Feed',
-                  null => 'Subscription',
-                }
-              : feed.value?.title ?? 'Subscription',
-        ),
+        title: PageTitle(switch (kind) {
+          FeedKind.podcast => 'Podcast',
+          FeedKind.reader => 'Feed',
+          null => 'Subscription',
+        }),
         actions: [
-          if (feed.value?.subscribed == true)
-            PopupMenuButton<_FeedMenuAction>(
-              tooltip: 'Subscription actions',
-              icon: const Icon(Icons.more_vert_rounded),
-              onSelected: (action) => _runFeedMenuAction(feed.value!, action),
-              itemBuilder: (_) => [
-                PopupMenuItem(
-                  value: _FeedMenuAction.settings,
-                  child: Text(
-                    kind == FeedKind.podcast
-                        ? 'Podcast settings'
-                        : 'Feed settings',
-                  ),
-                ),
-                if (kind == FeedKind.reader)
-                  const PopupMenuItem(
-                    value: _FeedMenuAction.markAllRead,
-                    child: Text('Mark this feed read'),
-                  ),
-              ],
+          if (feed.value case final value? when value.subscribed) ...[
+            if (canShowArticles)
+              IconButton(
+                tooltip: 'Mark this feed read',
+                icon: const Icon(Icons.done_all_rounded),
+                onPressed: _unsubscribing ? null : () => _markRead(value),
+              ),
+            IconButton(
+              tooltip: canShowEpisodes ? 'Podcast settings' : 'Feed settings',
+              icon: const Icon(Icons.tune_rounded),
+              onPressed: _unsubscribing ? null : () => _openFeedSettings(value),
             ),
+          ],
         ],
       ),
       body: AppBackdrop(
@@ -205,18 +185,17 @@ class _FeedDetailPageState extends ConsumerState<FeedDetailPage> {
                       onRefresh: value.subscribed
                           ? () => _refresh(value)
                           : null,
-                      subscriptionControl: MediaQuery.withClampedTextScaling(
-                        maxScaleFactor: 2,
-                        child: _SubscriptionControl(
-                          feedTitle: value.title,
-                          subscribed: value.subscribed,
-                          busy: _unsubscribing || _subscribing,
-                          onPressed: value.subscribed
-                              ? () => _unsubscribe(value)
-                              : () => _resubscribe(value),
-                        ),
-                      ),
-                      onCategoryTap: value.subscribed && canShowArticles
+                      subscriptionControl: value.subscribed
+                          ? null
+                          : _SubscribeButton(
+                              busy: _subscribing,
+                              onPressed: () => _resubscribe(value),
+                              accent: canShowEpisodes
+                                  ? AppConstants.cyan
+                                  : AppConstants.magenta,
+                            ),
+                      onCategoryTap:
+                          value.subscribed && canShowArticles && !_unsubscribing
                           ? () => _openFeedSettings(value)
                           : null,
                     ),
@@ -237,7 +216,7 @@ class _FeedDetailPageState extends ConsumerState<FeedDetailPage> {
                                 feedId,
                                 _episodeFilter,
                                 _sort,
-                                _query,
+                                _list.query,
                               )),
                               items: items,
                               itemId: (item) => item.id,
@@ -245,7 +224,10 @@ class _FeedDetailPageState extends ConsumerState<FeedDetailPage> {
                                   EpisodeTile(item, showSource: false),
                             ),
                       loading: () => const SliverToBoxAdapter(
-                        child: SizedBox(height: 180, child: LoadingView()),
+                        child: SizedBox(
+                          height: AppSizes.loadingHeight,
+                          child: LoadingView(),
+                        ),
                       ),
                       error: (error, _) => SliverToBoxAdapter(
                         child: ErrorView(
@@ -284,7 +266,7 @@ class _FeedDetailPageState extends ConsumerState<FeedDetailPage> {
                                 feedId,
                                 _articleFilter,
                                 _sort,
-                                _query,
+                                _list.query,
                               )),
                               items: items,
                               itemId: (item) => item.id,
@@ -292,7 +274,10 @@ class _FeedDetailPageState extends ConsumerState<FeedDetailPage> {
                                   ArticleTile(item, showSource: false),
                             ),
                       loading: () => const SliverToBoxAdapter(
-                        child: SizedBox(height: 120, child: LoadingView()),
+                        child: SizedBox(
+                          height: AppSizes.loadingHeight,
+                          child: LoadingView(),
+                        ),
                       ),
                       error: (error, _) => SliverToBoxAdapter(
                         child: ErrorView(
@@ -317,7 +302,7 @@ class _FeedDetailPageState extends ConsumerState<FeedDetailPage> {
                           0,
                         ),
                         child: OutlinedButton.icon(
-                          onPressed: () => setState(() => _limit += _pageSize),
+                          onPressed: () => setState(_list.loadMore),
                           icon: const Icon(Icons.expand_more_rounded),
                           label: Text(
                             canShowEpisodes
@@ -327,7 +312,9 @@ class _FeedDetailPageState extends ConsumerState<FeedDetailPage> {
                         ),
                       ),
                     ),
-                  const SliverPadding(padding: EdgeInsets.only(bottom: 48)),
+                  const SliverPadding(
+                    padding: EdgeInsets.only(bottom: AppSpacing.xl),
+                  ),
                 ],
               ),
             );
@@ -344,9 +331,9 @@ class _FeedDetailPageState extends ConsumerState<FeedDetailPage> {
 
   Widget _episodeControls() {
     return ContentListControls<EpisodeFeedFilter>(
-      searchController: _search,
+      searchController: _list.search,
       searchHint: 'Search episodes…',
-      onSearchChanged: _scheduleSearch,
+      onSearchChanged: _list.scheduleSearch,
       filter: _episodeFilter,
       filterOptions: const [
         AdaptiveFilterOption(EpisodeFeedFilter.all, 'All'),
@@ -357,7 +344,7 @@ class _FeedDetailPageState extends ConsumerState<FeedDetailPage> {
       ],
       onFilterChanged: (value) => setState(() {
         _episodeFilter = value;
-        _limit = _pageSize;
+        _list.resetPage();
       }),
       sort: _sort,
       onSortChanged: _setSort,
@@ -366,9 +353,9 @@ class _FeedDetailPageState extends ConsumerState<FeedDetailPage> {
 
   Widget _articleControls() {
     return ContentListControls<ArticleFeedFilter>(
-      searchController: _search,
+      searchController: _list.search,
       searchHint: 'Search this feed…',
-      onSearchChanged: _scheduleSearch,
+      onSearchChanged: _list.scheduleSearch,
       filter: _articleFilter,
       filterOptions: const [
         AdaptiveFilterOption(ArticleFeedFilter.all, 'All'),
@@ -377,7 +364,7 @@ class _FeedDetailPageState extends ConsumerState<FeedDetailPage> {
       ],
       onFilterChanged: (value) => setState(() {
         _articleFilter = value;
-        _limit = _pageSize;
+        _list.resetPage();
       }),
       sort: _sort,
       onSortChanged: _setSort,
@@ -390,7 +377,7 @@ class _FeedDetailPageState extends ConsumerState<FeedDetailPage> {
     required String allEmptyMessage,
   }) {
     final filtered =
-        _query.isNotEmpty ||
+        _list.query.isNotEmpty ||
         _episodeFilter != EpisodeFeedFilter.all ||
         _articleFilter != ArticleFeedFilter.all;
     return EmptyState(
@@ -401,81 +388,41 @@ class _FeedDetailPageState extends ConsumerState<FeedDetailPage> {
     );
   }
 
-  void _scheduleSearch(String value) {
-    _searchDebounce?.cancel();
-    setState(() {});
-    _searchDebounce = Timer(AppConstants.localSearchDebounce, () {
-      if (!mounted) return;
-      final normalized = value.trim().replaceAll(RegExp(r'\s+'), ' ');
-      if (normalized == _query) return;
-      setState(() {
-        _query = normalized;
-        _limit = _pageSize;
-      });
-    });
-  }
-
   void _setSort(ContentSort value) {
     if (value == _sort) return;
     setState(() {
       _sort = value;
-      _limit = _pageSize;
+      _list.resetPage();
     });
   }
 
-  Future<void> _runFeedMenuAction(Feed feed, _FeedMenuAction action) async {
-    if (action == _FeedMenuAction.markAllRead) {
-      final confirmed = await showDialog<bool>(
-        context: context,
-        builder: (context) => AlertDialog(
-          title: const Text('Mark this feed read?'),
-          content: Text(
-            'Every unread item from ${feed.title} will leave the Unread view.',
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(context, false),
-              child: const Text('Cancel'),
-            ),
-            FilledButton(
-              onPressed: () => Navigator.pop(context, true),
-              child: const Text('Mark read'),
-            ),
-          ],
-        ),
-      );
-      if (confirmed != true || !mounted) return;
-      try {
-        await ref
-            .read(feedRepositoryProvider)
-            .markAllArticlesRead(feedId: feed.id);
-        if (mounted) showMessageSnackBar(context, '${feed.title} marked read');
-      } on Object catch (error) {
-        if (mounted) showErrorSnackBar(context, error);
-      }
-      return;
+  Future<void> _markRead(Feed feed) async {
+    final confirmed = await confirmAction(
+      context,
+      title: 'Mark this feed read?',
+      message:
+          'Every unread item from ${feed.title} will leave the Unread view.',
+      confirmLabel: 'Mark read',
+    );
+    if (!confirmed || !mounted) return;
+    try {
+      await ref
+          .read(feedRepositoryProvider)
+          .markAllArticlesRead(feedId: feed.id);
+      if (mounted) showMessageSnackBar(context, '${feed.title} marked read');
+    } on Object catch (error) {
+      if (mounted) showErrorSnackBar(context, error);
     }
-    await _openFeedSettings(feed);
   }
 
   Future<void> _openFeedSettings(Feed feed) async {
-    final deleted = await showModalBottomSheet<bool>(
+    final confirmed = await showModalBottomSheet<bool>(
       context: context,
+      useRootNavigator: true,
       isScrollControlled: true,
       builder: (_) => FeedSettingsSheet(feed: feed),
     );
-    if (deleted != true || !mounted) return;
-    if (context.canPop()) {
-      context.pop();
-    } else {
-      context.go('/');
-    }
-  }
-
-  Future<void> _unsubscribe(Feed feed) async {
-    if (_unsubscribing) return;
-    final confirmed = await confirmUnsubscribe(context, feed);
-    if (!confirmed || !mounted) return;
+    if (confirmed != true || !mounted || _unsubscribing) return;
     setState(() => _unsubscribing = true);
     try {
       final kind =
@@ -486,7 +433,7 @@ class _FeedDetailPageState extends ConsumerState<FeedDetailPage> {
       final episodes = canPreview
           ? await ref
                 .read(databaseProvider)
-                .episodesForFeed(feed.id, limit: _limit)
+                .episodesForFeed(feed.id, limit: _list.limit)
           : const <Episode>[];
       final address = canPreview ? Uri.tryParse(feed.feedUrl) : null;
       final podcast = address != null
@@ -570,22 +517,8 @@ class _FeedDetailPageState extends ConsumerState<FeedDetailPage> {
         ),
       );
     }
-    final control = _SubscriptionControl(
-      feedTitle: podcast.name,
-      subscribed: subscribedFeed != null,
-      busy: _subscribing || _unsubscribing,
-      onPressed: subscribedFeed == null
-          ? _subscribe
-          : () => _unsubscribe(subscribedFeed),
-    );
     return Scaffold(
-      appBar: AppBar(
-        title: PageTitle(
-          MediaQuery.textScalerOf(context).scale(1) > 1.8
-              ? 'Podcast'
-              : podcast.name,
-        ),
-      ),
+      appBar: AppBar(title: const PageTitle('Podcast')),
       body: AppBackdrop(
         child: FutureBuilder<PodcastPreview>(
           future: _catalogPreview,
@@ -594,9 +527,9 @@ class _FeedDetailPageState extends ConsumerState<FeedDetailPage> {
             final preview = snapshot.data;
             final details = preview?.feed;
             final episodes = details?.episodes ?? const <ParsedEpisode>[];
-            final visibleCount = episodes.length < _limit
+            final visibleCount = episodes.length < _list.limit
                 ? episodes.length
-                : _limit;
+                : _list.limit;
             final loading =
                 snapshot.connectionState != ConnectionState.done &&
                 details == null;
@@ -606,10 +539,12 @@ class _FeedDetailPageState extends ConsumerState<FeedDetailPage> {
                   child: _FeedHero(
                     feed: _previewFeed(podcast, details),
                     refreshing: false,
-                    subscriptionControl: MediaQuery.withClampedTextScaling(
-                      maxScaleFactor: 2,
-                      child: control,
-                    ),
+                    subscriptionControl: subscribedFeed == null
+                        ? _SubscribeButton(
+                            busy: _subscribing,
+                            onPressed: _subscribe,
+                          )
+                        : null,
                   ),
                 ),
                 const SliverToBoxAdapter(child: SectionHeader('Episodes')),
@@ -638,7 +573,7 @@ class _FeedDetailPageState extends ConsumerState<FeedDetailPage> {
                 else if (episodes.isEmpty)
                   const SliverToBoxAdapter(
                     child: SizedBox(
-                      height: 190,
+                      height: AppSizes.loadingHeight,
                       child: EmptyState(
                         icon: Icons.podcasts_rounded,
                         title: 'No episodes yet',
@@ -671,7 +606,7 @@ class _FeedDetailPageState extends ConsumerState<FeedDetailPage> {
                         0,
                       ),
                       child: OutlinedButton.icon(
-                        onPressed: () => setState(() => _limit += _pageSize),
+                        onPressed: () => setState(_list.loadMore),
                         icon: const Icon(Icons.expand_more_rounded),
                         label: const Text('Load older episodes'),
                       ),
@@ -711,7 +646,7 @@ class _FeedDetailPageState extends ConsumerState<FeedDetailPage> {
 
   void _retryCatalogPreview() {
     setState(() {
-      _limit = _pageSize;
+      _list.resetPage();
       _catalogPreviewSnapshot = null;
       _catalogPreview = _loadCatalogPreview();
     });
@@ -787,31 +722,26 @@ final class _FeedHero extends StatelessWidget {
     return LayoutBuilder(
       builder: (context, constraints) => Padding(
         padding: const EdgeInsets.fromLTRB(
+          AppSpacing.lg,
           AppSpacing.md,
-          AppSpacing.sm,
-          AppSpacing.md,
-          AppSpacing.xs,
+          AppSpacing.lg,
+          0,
         ),
         child: SignalPanel(
           accent: accent,
           color: AppConstants.surface.withValues(alpha: 0.88),
-          padding: const EdgeInsets.fromLTRB(
-            AppSpacing.lg,
-            AppSpacing.lg,
-            AppSpacing.lg,
-            AppSpacing.lg,
-          ),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               if (stackIdentity) ...[
-                FeedArtwork(feed: feed, size: 88, radius: 8),
+                FeedArtwork(
+                  feed: feed,
+                  size: AppSizes.feedArtwork,
+                  radius: AppCuts.small,
+                ),
                 if (subscriptionControl != null) ...[
                   const SizedBox(height: AppSpacing.md),
-                  Align(
-                    alignment: AlignmentDirectional.centerStart,
-                    child: subscriptionControl,
-                  ),
+                  subscriptionControl!,
                 ],
                 const SizedBox(height: AppSpacing.md),
                 _FeedIdentity(feed: feed),
@@ -821,7 +751,11 @@ final class _FeedHero extends StatelessWidget {
                 Row(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    FeedArtwork(feed: feed, size: 88, radius: 8),
+                    FeedArtwork(
+                      feed: feed,
+                      size: AppSizes.feedArtwork,
+                      radius: AppCuts.small,
+                    ),
                     const SizedBox(width: AppSpacing.md),
                     Expanded(child: _FeedIdentity(feed: feed)),
                   ],
@@ -832,7 +766,11 @@ final class _FeedHero extends StatelessWidget {
                 Row(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    FeedArtwork(feed: feed, size: 124, radius: 10),
+                    FeedArtwork(
+                      feed: feed,
+                      size: AppSizes.wideFeedArtwork,
+                      radius: AppCuts.small,
+                    ),
                     const SizedBox(width: AppSpacing.lg),
                     Expanded(
                       child: Column(
@@ -849,7 +787,7 @@ final class _FeedHero extends StatelessWidget {
               if (!stackIdentity && subscriptionControl != null) ...[
                 const SizedBox(height: AppSpacing.sm),
                 Align(
-                  alignment: Alignment.centerLeft,
+                  alignment: AlignmentDirectional.centerStart,
                   child: subscriptionControl,
                 ),
               ],
@@ -1007,8 +945,9 @@ final class _FeedIdentity extends StatelessWidget {
             maxLines: 2,
             overflow: TextOverflow.ellipsis,
             style: Theme.of(context).textTheme.bodySmall?.copyWith(
-              color: AppConstants.cyan,
-              fontSize: 13,
+              color: feed.kind == FeedKind.reader.index
+                  ? AppConstants.magenta
+                  : AppConstants.cyan,
               fontWeight: FontWeight.w500,
             ),
           ),
@@ -1018,98 +957,24 @@ final class _FeedIdentity extends StatelessWidget {
   }
 }
 
-final class _SubscriptionControl extends StatelessWidget {
-  const _SubscriptionControl({
-    required this.feedTitle,
+final class _SubscribeButton extends StatelessWidget {
+  const _SubscribeButton({
     required this.busy,
     required this.onPressed,
-    this.subscribed = true,
+    this.accent = AppConstants.cyan,
   });
 
-  final String feedTitle;
-  final bool subscribed;
   final bool busy;
   final VoidCallback onPressed;
+  final Color accent;
 
   @override
-  Widget build(BuildContext context) {
-    final color = busy ? AppConstants.secondaryText : AppConstants.cyan;
-    final label = subscribed ? 'Subscribed' : 'Subscribe';
-    return Semantics(
-      button: true,
-      enabled: !busy,
-      label: busy
-          ? '${subscribed ? 'Unsubscribing from' : 'Subscribing to'} $feedTitle'
-          : subscribed
-          ? 'Subscribed to $feedTitle. Unsubscribe'
-          : 'Subscribe to $feedTitle',
-      excludeSemantics: true,
-      onTap: busy ? null : onPressed,
-      child: Tooltip(
-        message: busy
-            ? subscribed
-                  ? 'Unsubscribing'
-                  : 'Subscribing'
-            : subscribed
-            ? 'Unsubscribe'
-            : label,
-        child: Material(
-          color: Colors.transparent,
-          child: InkWell(
-            onTap: busy ? null : onPressed,
-            customBorder: const CutCornerBorder(cut: AppCuts.small),
-            child: Padding(
-              padding: const EdgeInsets.symmetric(vertical: AppSpacing.md),
-              child: DecoratedBox(
-                key: const ValueKey('subscription-pill'),
-                decoration: ShapeDecoration(
-                  color: color.withValues(alpha: 0.06),
-                  shape: CutCornerBorder(
-                    cut: AppCuts.small,
-                    side: BorderSide(color: color.withValues(alpha: 0.4)),
-                  ),
-                ),
-                child: ConstrainedBox(
-                  constraints: const BoxConstraints(minHeight: 28),
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: AppSpacing.sm,
-                    ),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        if (busy)
-                          SizedBox.square(
-                            dimension: 14,
-                            child: CircularProgressIndicator(
-                              strokeWidth: 2,
-                              color: color,
-                            ),
-                          )
-                        else
-                          Icon(
-                            subscribed
-                                ? Icons.check_rounded
-                                : Icons.add_rounded,
-                            size: 14,
-                          ),
-                        const SizedBox(width: AppSpacing.xs),
-                        Text(
-                          label,
-                          style: Theme.of(context).textTheme.labelSmall
-                              ?.copyWith(color: color),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-              ),
-            ),
-          ),
-        ),
-      ),
-    );
-  }
+  Widget build(BuildContext context) => FilledButton.icon(
+    style: FilledButton.styleFrom(backgroundColor: accent),
+    onPressed: busy ? null : onPressed,
+    icon: const Icon(Icons.add_rounded),
+    label: Text(busy ? 'Subscribing…' : 'Subscribe'),
+  );
 }
 
 final class _FeedDescription extends StatelessWidget {
@@ -1136,7 +1001,8 @@ final class _FeedDescription extends StatelessWidget {
             },
       maxLines: 5,
       overflow: TextOverflow.ellipsis,
-      style: const TextStyle(color: AppConstants.secondaryText, height: 1.45),
+      style: Theme.of(context).textTheme.bodyMedium
+          ?.copyWith(color: AppConstants.secondaryText, height: 1.5),
     );
   }
 }
@@ -1150,13 +1016,20 @@ final class FeedSettingsSheet extends ConsumerStatefulWidget {
   ConsumerState<FeedSettingsSheet> createState() => _FeedSettingsSheetState();
 }
 
-enum _FeedSettingsOperation { notifications, save, privateAccess, unsubscribe }
+enum _FeedSettingsOperation { notifications, save, privateAccess }
 
 class _FeedSettingsSheetState extends ConsumerState<FeedSettingsSheet> {
   late bool _autoDownload = widget.feed.autoDownload;
   late bool _notifications = widget.feed.notifications;
   late bool _autoQueue = widget.feed.autoQueue;
   late int _limit = widget.feed.autoDownloadLimit;
+  late final _address = TextEditingController(text: widget.feed.feedUrl);
+  String? _saveError;
+  bool _protectAddress = false;
+  bool get _editingAddress =>
+      !widget.feed.isPrivate &&
+      widget.feed.protocol == FeedProtocol.syndication.index &&
+      _address.text.trim() != widget.feed.feedUrl;
   late final TextEditingController _intro = TextEditingController(
     text: '${widget.feed.introSkipMs ~/ 1000}',
   );
@@ -1181,6 +1054,7 @@ class _FeedSettingsSheetState extends ConsumerState<FeedSettingsSheet> {
 
   @override
   void dispose() {
+    _address.dispose();
     _intro.dispose();
     _outro.dispose();
     _category.dispose();
@@ -1201,7 +1075,7 @@ class _FeedSettingsSheetState extends ConsumerState<FeedSettingsSheet> {
       child: Padding(
         padding: EdgeInsets.fromLTRB(
           AppSpacing.lg,
-          AppSpacing.lg,
+          0,
           AppSpacing.lg,
           AppSpacing.lg + MediaQuery.viewInsetsOf(context).bottom,
         ),
@@ -1214,7 +1088,48 @@ class _FeedSettingsSheetState extends ConsumerState<FeedSettingsSheet> {
                 FeedKind.podcast => 'Podcast settings',
               }, style: Theme.of(context).textTheme.titleLarge),
               const SizedBox(height: AppSpacing.md),
+              if (widget.feed.protocol == FeedProtocol.nostr.index)
+                TextField(
+                  controller: _address,
+                  readOnly: true,
+                  maxLines: 3,
+                  minLines: 1,
+                  decoration: const InputDecoration(labelText: 'Nostr profile'),
+                )
+              else if (widget.feed.isPrivate)
+                OutlinedButton.icon(
+                  onPressed: _busy ? null : _updatePrivateAccess,
+                  icon: const Icon(Icons.key_rounded),
+                  label: Text(
+                    _operation == _FeedSettingsOperation.privateAccess
+                        ? 'Updating access…'
+                        : 'Update private access',
+                  ),
+                )
+              else
+                TextField(
+                  controller: _address,
+                  enabled: !_busy,
+                  keyboardType: TextInputType.url,
+                  autocorrect: false,
+                  enableSuggestions: false,
+                  minLines: 1,
+                  maxLines: 3,
+                  textInputAction: TextInputAction.done,
+                  decoration: const InputDecoration(labelText: 'Feed URL'),
+                  onChanged: (_) => setState(() => _saveError = null),
+                ),
+              if (_editingAddress)
+                AdaptiveSwitchTile(
+                  title: 'Private feed',
+                  subtitle: 'Turn on if your personal access code is part of the URL path.',
+                  value: _protectAddress,
+                  onChanged: _busy
+                      ? null
+                      : (value) => setState(() => _protectAddress = value),
+                ),
               if (_isReader) ...[
+                const SizedBox(height: AppSpacing.md),
                 FeedCategoryField(
                   controller: _category,
                   focusNode: _categoryFocus,
@@ -1231,7 +1146,7 @@ class _FeedSettingsSheetState extends ConsumerState<FeedSettingsSheet> {
                       ? null
                       : (value) => setState(() => _autoDownload = value),
                   title: 'Automatically download new episodes',
-                  subtitle: 'Wi-Fi only; stored by trickle.',
+                  subtitle: 'Downloads over Wi-Fi only.',
                 ),
                 if (_autoDownload)
                   AdaptiveDropdownField<int>(
@@ -1262,12 +1177,12 @@ class _FeedSettingsSheetState extends ConsumerState<FeedSettingsSheet> {
               AdaptiveSwitchTile(
                 value: _notifications,
                 onChanged: _busy ? null : _setNotifications,
-                secondary: SizedBox.square(
-                  dimension: 24,
-                  child: _operation == _FeedSettingsOperation.notifications
-                      ? const CircularProgressIndicator(strokeWidth: 2)
-                      : const Icon(Icons.notifications_outlined),
-                ),
+                secondary: _operation == _FeedSettingsOperation.notifications
+                    ? const SizedBox.square(
+                        dimension: AppSizes.progressIndicator,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : null,
                 title: switch (_kind) {
                   FeedKind.reader when _isYouTube => 'New video notifications',
                   FeedKind.reader
@@ -1308,18 +1223,16 @@ class _FeedSettingsSheetState extends ConsumerState<FeedSettingsSheet> {
                 ),
               ],
               const SizedBox(height: AppSpacing.lg),
-              if (widget.feed.isPrivate)
-                OutlinedButton.icon(
-                  onPressed: _busy ? null : _updatePrivateAccess,
-                  icon: const Icon(Icons.key_rounded),
-                  label: Text(
-                    _operation == _FeedSettingsOperation.privateAccess
-                        ? 'Updating access…'
-                        : 'Update private access',
-                  ),
-                ),
-              if (widget.feed.isPrivate) const SizedBox(height: AppSpacing.sm),
+              if (_saveError case final message?) ...[
+                InlineErrorView(message, title: 'Couldn’t save settings'),
+                const SizedBox(height: AppSpacing.sm),
+              ],
               FilledButton(
+                style: FilledButton.styleFrom(
+                  backgroundColor: _isReader
+                      ? AppConstants.magenta
+                      : AppConstants.cyan,
+                ),
                 onPressed: _busy ? null : _save,
                 child: Text(
                   _operation == _FeedSettingsOperation.save
@@ -1331,13 +1244,19 @@ class _FeedSettingsSheetState extends ConsumerState<FeedSettingsSheet> {
                 style: TextButton.styleFrom(
                   foregroundColor: AppConstants.danger,
                 ),
-                onPressed: _busy ? null : _unsubscribe,
-                icon: const Icon(Icons.delete_outline_rounded),
-                label: Text(
-                  _operation == _FeedSettingsOperation.unsubscribe
-                      ? 'Unsubscribing…'
-                      : 'Unsubscribe',
-                ),
+                onPressed: _busy
+                    ? null
+                    : () async {
+                        final confirmed = await confirmUnsubscribe(
+                          context,
+                          widget.feed,
+                        );
+                        if (confirmed && context.mounted) {
+                          Navigator.pop(context, true);
+                        }
+                      },
+                icon: const Icon(Icons.remove_circle_outline_rounded),
+                label: const Text('Unsubscribe'),
               ),
             ],
           ),
@@ -1350,21 +1269,37 @@ class _FeedSettingsSheetState extends ConsumerState<FeedSettingsSheet> {
     if (_busy) return;
     final intro = int.tryParse(_intro.text.trim().isEmpty ? '0' : _intro.text);
     final outro = int.tryParse(_outro.text.trim().isEmpty ? '0' : _outro.text);
-    if (intro == null || outro == null || intro > 600 || outro > 600) {
-      showMessageSnackBar(
-        context,
-        'Skip times must be between 0 and 10 minutes (600 seconds).',
-      );
+    if (intro == null ||
+        outro == null ||
+        intro < 0 ||
+        outro < 0 ||
+        intro > 600 ||
+        outro > 600) {
+      setState(() {
+        _saveError = 'Skip times must be between 0 and 600 seconds.';
+      });
       return;
     }
     final category = _isReader ? normalizeFeedCategory(_category.text) : null;
     final categoryChanged = _isReader && widget.feed.category != category;
-    setState(() => _operation = _FeedSettingsOperation.save);
+    final address = _address.text.trim();
+    final change = _editingAddress;
+    setState(() {
+      _saveError = null;
+      _operation = _FeedSettingsOperation.save;
+    });
     try {
       await ref
           .read(feedRepositoryProvider)
           .updateFeedSettings(
             widget.feed.id,
+            addressChange: change
+                ? (
+                    from: widget.feed.feedUrl,
+                    to: address,
+                    forcePrivate: _protectAddress,
+                  )
+                : null,
             autoDownload: _autoDownload,
             autoDownloadLimit: _limit,
             notifications: _notifications,
@@ -1375,7 +1310,9 @@ class _FeedSettingsSheetState extends ConsumerState<FeedSettingsSheet> {
           );
       if (!mounted) return;
       setState(() => _operation = null);
-      if (categoryChanged) {
+      if (change) {
+        showMessageSnackBar(context, 'Feed URL updated');
+      } else if (categoryChanged) {
         showMessageSnackBar(
           context,
           'Moved ${widget.feed.title} to ${category ?? 'Uncategorized'}',
@@ -1384,7 +1321,7 @@ class _FeedSettingsSheetState extends ConsumerState<FeedSettingsSheet> {
       Navigator.pop(context);
     } on Object catch (error) {
       if (!mounted) return;
-      showErrorSnackBar(context, error);
+      setState(() => _saveError = friendlyError(error));
     } finally {
       _finishOperation(_FeedSettingsOperation.save);
     }
@@ -1449,26 +1386,6 @@ class _FeedSettingsSheetState extends ConsumerState<FeedSettingsSheet> {
     }
   }
 
-  Future<void> _unsubscribe() async {
-    if (_busy) return;
-    setState(() => _operation = _FeedSettingsOperation.unsubscribe);
-    if (!await confirmUnsubscribe(context, widget.feed) || !mounted) {
-      _finishOperation(_FeedSettingsOperation.unsubscribe);
-      return;
-    }
-    try {
-      await removeSubscription(ref, widget.feed);
-      if (!mounted) return;
-      setState(() => _operation = null);
-      Navigator.pop(context, true);
-    } on Object catch (error) {
-      if (!mounted) return;
-      showErrorSnackBar(context, error);
-    } finally {
-      _finishOperation(_FeedSettingsOperation.unsubscribe);
-    }
-  }
-
   void _finishOperation(_FeedSettingsOperation operation) {
     if (mounted && _operation == operation) {
       setState(() => _operation = null);
@@ -1496,17 +1413,13 @@ class _PrivateAccessDialogState extends State<_PrivateAccessDialog> {
   late final TextEditingController _url = TextEditingController(
     text: widget.initialUrl,
   );
-  final _username = TextEditingController();
-  final _password = TextEditingController();
-  final _bearer = TextEditingController();
+  final _credentials = FeedCredentials();
   String? _error;
 
   @override
   void dispose() {
     _url.dispose();
-    _username.dispose();
-    _password.dispose();
-    _bearer.dispose();
+    _credentials.dispose();
     super.dispose();
   }
 
@@ -1516,13 +1429,17 @@ class _PrivateAccessDialogState extends State<_PrivateAccessDialog> {
       title: const Text('Update private access'),
       content: SingleChildScrollView(
         child: SizedBox(
-          width: 440,
+          width: AppSizes.dialogWidth,
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
               TextField(
                 controller: _url,
                 keyboardType: TextInputType.url,
+                enableSuggestions: false,
+                minLines: 1,
+                maxLines: 3,
+                textInputAction: TextInputAction.done,
                 autocorrect: false,
                 decoration: const InputDecoration(
                   labelText: 'Private feed URL',
@@ -1538,38 +1455,7 @@ class _PrivateAccessDialogState extends State<_PrivateAccessDialog> {
                 ),
               ),
               const SizedBox(height: AppSpacing.md),
-              TextField(
-                controller: _username,
-                autocorrect: false,
-                decoration: const InputDecoration(
-                  labelText: 'Username (Basic auth)',
-                ),
-              ),
-              const SizedBox(height: AppSpacing.sm),
-              TextField(
-                controller: _password,
-                obscureText: true,
-                enableSuggestions: false,
-                autocorrect: false,
-                decoration: const InputDecoration(labelText: 'Password'),
-              ),
-              Padding(
-                padding: const EdgeInsets.symmetric(vertical: AppSpacing.sm),
-                child: Text(
-                  'OR',
-                  style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                    color: AppConstants.secondaryText,
-                    letterSpacing: 1.2,
-                  ),
-                ),
-              ),
-              TextField(
-                controller: _bearer,
-                obscureText: true,
-                enableSuggestions: false,
-                autocorrect: false,
-                decoration: const InputDecoration(labelText: 'Bearer token'),
-              ),
+              FeedCredentialFields(credentials: _credentials),
               if (_error != null) ...[
                 const SizedBox(height: AppSpacing.md),
                 InlineErrorView(
@@ -1596,9 +1482,6 @@ class _PrivateAccessDialogState extends State<_PrivateAccessDialog> {
 
   void _submit() {
     final rawUrl = _url.text.trim();
-    final username = _username.text.trim();
-    final password = _password.text;
-    final bearer = _bearer.text.trim();
     final uri = Uri.tryParse(rawUrl);
     if (uri == null ||
         !const {'http', 'https'}.contains(uri.scheme.toLowerCase()) ||
@@ -1607,23 +1490,15 @@ class _PrivateAccessDialogState extends State<_PrivateAccessDialog> {
       setState(() => _error = 'Enter a valid HTTP or HTTPS feed URL.');
       return;
     }
-    if (username.isNotEmpty != password.isNotEmpty) {
-      setState(
-        () => _error = 'Basic authentication needs a username and password.',
-      );
-      return;
-    }
-    if (username.isNotEmpty && bearer.isNotEmpty) {
-      setState(
-        () => _error = 'Use Basic authentication or a bearer token, not both.',
-      );
+    if (_credentials.error case final error?) {
+      setState(() => _error = error);
       return;
     }
     Navigator.pop(context, (
       url: rawUrl,
-      username: username,
-      password: password,
-      bearer: bearer,
+      username: _credentials.username.text.trim(),
+      password: _credentials.password.text,
+      bearer: _credentials.bearer.text.trim(),
     ));
   }
 }

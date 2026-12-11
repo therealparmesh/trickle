@@ -22,11 +22,13 @@ import 'package:trickle/data/database/app_database.dart';
 import 'package:trickle/data/network/safe_network_client.dart';
 import 'package:trickle/data/repositories/article_repository.dart';
 import 'package:trickle/data/repositories/feed_repository.dart';
+import 'package:trickle/data/repositories/episode_extras_repository.dart';
 import 'package:trickle/data/repositories/settings_repository.dart';
 import 'package:trickle/data/security/private_feed_store.dart';
 import 'package:trickle/features/player/trickle_audio_handler.dart';
 import 'package:trickle/data/repositories/playback_source_resolver.dart';
 import 'package:trickle/presentation/app_shell.dart';
+import 'package:trickle/presentation/pages/downloads_page.dart';
 import 'package:trickle/presentation/pages/episode_page.dart';
 import 'package:trickle/presentation/pages/feed_detail_page.dart';
 import 'package:trickle/presentation/pages/home_page.dart';
@@ -34,6 +36,7 @@ import 'package:trickle/presentation/pages/player_page.dart';
 import 'package:trickle/presentation/pages/podcasts_page.dart';
 import 'package:trickle/presentation/pages/queue_page.dart';
 import 'package:trickle/presentation/pages/reader_page.dart';
+import 'package:trickle/presentation/pages/settings_page.dart';
 import 'package:trickle/presentation/widgets/common.dart';
 import 'package:trickle/presentation/widgets/add_feed_dialog.dart';
 import 'package:trickle/presentation/widgets/content_list_controls.dart';
@@ -51,6 +54,181 @@ void main() {
       ..addFont(rootBundle.load('assets/fonts/SpaceGrotesk-700.ttf'));
     await font.load();
   });
+
+  testWidgets('OPML choices stay reachable in landscape at large text', (
+    tester,
+  ) async {
+    final db = AppDatabase.forTesting(NativeDatabase.memory());
+    await tester.binding.setSurfaceSize(const Size(700, 320));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          settingsRepositoryProvider.overrideWithValue(SettingsRepository(db)),
+        ],
+        child: MaterialApp(
+          theme: TrickleTheme.dark,
+          builder: (context, child) => MediaQuery(
+            data: MediaQuery.of(context)
+                .copyWith(textScaler: const TextScaler.linear(2)),
+            child: child!,
+          ),
+          home: const SettingsPage(),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final export = find.text('Export OPML');
+    await tester.scrollUntilVisible(
+      export,
+      180,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(export);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
+    final last = find.text('All subscriptions');
+    await tester.ensureVisible(last);
+    await tester.pump();
+    expect(last.hitTestable(), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump(const Duration(milliseconds: 1));
+    await db.close();
+    await tester.pump(const Duration(milliseconds: 1));
+  });
+
+  testWidgets(
+    'downloads keep actions accessible and retire completed progress bars',
+    (tester) async {
+      final now = DateTime.utc(2026, 10, 2);
+      final episode = Episode(
+        id: 'episode',
+        feedId: 'feed',
+        title: 'An episode with a longer title',
+        enclosureUrl: 'https://example.test/episode.mp3',
+        discoveredAt: now,
+        explicit: false,
+        played: false,
+        starred: false,
+        automationApplied: true,
+        queueAutomationApplied: false,
+      );
+      final download = MediaDownload(
+        episodeId: episode.id,
+        taskId: 'task',
+        status: DownloadState.complete.index,
+        bytesDownloaded: 100,
+        totalBytes: 100,
+        automatic: false,
+        keep: true,
+        updatedAt: now,
+      );
+      await tester.binding.setSurfaceSize(const Size(320, 800));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            downloadsProvider.overrideWith(
+              (_) => Stream.value([
+                download,
+                download.copyWith(
+                  episodeId: 'running',
+                  taskId: 'second',
+                  status: DownloadState.running.index,
+                  bytesDownloaded: 50,
+                ),
+              ]),
+            ),
+            downloadedEpisodesProvider.overrideWith(
+              (_) => Stream.value({episode.id: episode}),
+            ),
+            feedProvider.overrideWith((_, _) => Stream.value(null)),
+            currentMediaProvider.overrideWith((_) => Stream.value(null)),
+            playbackStateProvider.overrideWith(
+              (_) => Stream.value(PlaybackState()),
+            ),
+            remoteImagesProvider.overrideWith((_) => Stream.value(false)),
+          ],
+          child: MaterialApp(
+            theme: TrickleTheme.dark,
+            builder: (context, child) => MediaQuery(
+              data: MediaQuery.of(context)
+                  .copyWith(textScaler: const TextScaler.linear(2)),
+              child: child!,
+            ),
+            home: const DownloadsPage(),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final menu = find.byTooltip('Download actions').first;
+      expect(
+        tester.getTopLeft(menu).dy,
+        greaterThanOrEqualTo(
+          tester.getBottomLeft(find.textContaining('Downloaded')).dy,
+        ),
+      );
+      await tester.tap(menu);
+      await tester.pumpAndSettle();
+      expect(find.text('Allow automatic removal'), findsOneWidget);
+      await tester.tapAt(const Offset(10, 10));
+      await tester.pumpAndSettle();
+      expect(
+        tester
+            .widget<LinearProgressIndicator>(
+              find.byType(LinearProgressIndicator),
+            )
+            .value,
+        .5,
+      );
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'search, filters and sort share the page edges and control height',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(390, 844));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final search = TextEditingController();
+      addTearDown(search.dispose);
+      for (final count in [3, 4]) {
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: TrickleTheme.dark,
+            home: Scaffold(
+              body: ContentListControls<int>(
+                searchController: search,
+                searchHint: 'Search',
+                onSearchChanged: (_) {},
+                filter: 0,
+                filterOptions: [
+                  for (var i = 0; i < count; i++)
+                    AdaptiveFilterOption(i, 'Item $i'),
+                ],
+                onFilterChanged: (_) {},
+                sort: ContentSort.newest,
+                onSortChanged: (_) {},
+              ),
+            ),
+          ),
+        );
+        final field = tester.getRect(find.byType(SearchBar));
+        final filter = tester.getRect(find.byType(AdaptiveFilterControl<int>));
+        final sort = tester.getRect(find.byTooltip('Sort items'));
+        expect(field.left, AppSpacing.lg);
+        expect(field.right, 390 - AppSpacing.lg);
+        expect(filter.left, field.left);
+        expect(sort.right, field.right);
+        expect(filter.top - field.bottom, AppSpacing.sm);
+        expect(sort.left - filter.right, AppSpacing.sm);
+        expect(filter.height, greaterThanOrEqualTo(AppSizes.control));
+        expect(filter.height, sort.height);
+      }
+    },
+  );
 
   testWidgets('list controls remain operable at accessibility text sizes', (
     tester,
@@ -253,6 +431,67 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets(
+    'the player changes transcript language and clears its old search',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(500, 1700));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            currentMediaProvider.overrideWith(
+              (_) => Stream.value(
+                const MediaItem(id: 'episode', title: 'Example'),
+              ),
+            ),
+            playbackStateProvider.overrideWith(
+              (_) => Stream.value(PlaybackState()),
+            ),
+            playbackPositionProvider.overrideWith(
+              (_) => Stream.value(Duration.zero),
+            ),
+            playbackDurationProvider.overrideWith(
+              (_) => Stream.value(const Duration(minutes: 10)),
+            ),
+            speedProvider.overrideWith((_) => Stream.value(100)),
+            sleepTimerStatusProvider.overrideWith(
+              (_) => Stream.value(const SleepTimerStatus.off()),
+            ),
+            episodeProvider.overrideWith((_, _) => Stream.value(null)),
+            bookmarksProvider.overrideWith((_, _) => Stream.value(const [])),
+            transcriptOptionsProvider.overrideWith(
+              (_, _) => Stream.value(const [
+                (id: 'en', label: 'en · VTT'),
+                (id: 'fr', label: 'fr · SRT'),
+              ]),
+            ),
+            transcriptProvider.overrideWith(
+              (_, key) async => TranscriptDocument([
+                TranscriptSegment(text: key.$2 == 'fr' ? 'Bonjour' : 'Hello'),
+              ]),
+            ),
+          ],
+          child: MaterialApp(
+            theme: TrickleTheme.dark,
+            home: const PlayerPage(),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Transcript'));
+      await tester.pumpAndSettle();
+      expect(find.text('Hello'), findsOneWidget);
+      await tester.enterText(find.byType(SearchBar), 'Hello');
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Automatic'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('2. fr · SRT').last);
+      await tester.pumpAndSettle();
+      expect(find.text('Bonjour'), findsOneWidget);
+      expect(find.text('Hello'), findsNothing);
+    },
+  );
+
   testWidgets('whitespace artwork URL remains a local placeholder', (
     tester,
   ) async {
@@ -361,7 +600,7 @@ void main() {
   testWidgets(
     'source artwork shares recent thumbnails and honors remote images',
     (tester) async {
-      final feed = _readerFeed(
+      final feed = _testFeed(
         id: 'videos',
         title: 'Videos',
         category: null,
@@ -545,6 +784,88 @@ void main() {
   );
 
   testWidgets(
+    'podcast tabs keep the header fixed and restore their own scroll positions',
+    (tester) async {
+      final podcasts = List.generate(
+        36,
+        (index) => _testFeed(
+          id: 'podcast-$index',
+          title: 'Podcast $index',
+          now: DateTime.utc(2026),
+          kind: FeedKind.podcast,
+        ),
+      );
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            feedsProvider.overrideWith((_) => Stream.value(podcasts)),
+            podcastEpisodesProvider.overrideWith(
+              (_, _) => Stream.value(const []),
+            ),
+            remoteImagesProvider.overrideWith((_) => Stream.value(false)),
+          ],
+          child: MaterialApp(
+            theme: TrickleTheme.dark,
+            home: const PodcastsPage(initialPodcasts: true),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final tabs = find.byType(AdaptiveTabBar);
+      final before = tester.getRect(tabs);
+      await tester.drag(
+        find.byType(CustomScrollView).first,
+        const Offset(0, -370),
+      );
+      await tester.pumpAndSettle();
+      expect(tester.getRect(tabs), before);
+      final anchor = find.text('Podcast 6');
+      final position = tester.getTopLeft(anchor);
+      await tester.tap(find.widgetWithText(Tab, 'Episodes'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(Tab, 'Podcasts'));
+      await tester.pumpAndSettle();
+      expect(tester.getTopLeft(anchor), position);
+    },
+  );
+
+  testWidgets(
+    'Home keeps the title, Search and Settings fixed while the library scrolls',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(390, 460));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            recentEpisodesProvider.overrideWith((_) => Stream.value(const [])),
+            feedsProvider.overrideWith((_) => Stream.value(const [])),
+            newEpisodeCountProvider.overrideWith((_) => Stream.value(0)),
+            unreadArticleCountProvider.overrideWith((_) => Stream.value(0)),
+            recentArticlesProvider.overrideWith((_) => Stream.value(const [])),
+          ],
+          child: MaterialApp(theme: TrickleTheme.dark, home: const HomePage()),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final controls = [
+        find.text('trickle'),
+        find.bySemanticsLabel('Search'),
+        find.bySemanticsLabel('Settings'),
+      ];
+      final before = controls.map(tester.getRect).toList();
+      final library = find.text('Library');
+      final original = tester.getTopLeft(library).dy;
+      await tester.drag(library, const Offset(0, -160));
+      await tester.pumpAndSettle();
+      expect(tester.getTopLeft(library).dy, lessThan(original));
+      expect(controls.map(tester.getRect), orderedEquals(before));
+      for (final control in controls.skip(1)) {
+        expect(control.hitTestable(), findsOneWidget);
+      }
+    },
+  );
+
+  testWidgets(
     'home places its library grid between episodes and recent feed items at large text sizes',
     (tester) async {
       await tester.binding.setSurfaceSize(const Size(393, 3000));
@@ -614,22 +935,11 @@ void main() {
     await tester.binding.setSurfaceSize(const Size(393, 852));
     addTearDown(() => tester.binding.setSurfaceSize(null));
     final now = DateTime.utc(2026, 7, 23);
-    final feed = Feed(
+    final feed = _testFeed(
       id: 'feed',
       title: 'Example Podcast',
-      feedUrl: 'https://example.test/feed.xml',
-      kind: FeedKind.podcast.index,
-      protocol: FeedProtocol.syndication.index,
-      subscribed: true,
-      isPrivate: false,
-      autoDownload: false,
-      autoDownloadLimit: 3,
-      notifications: false,
-      introSkipMs: 0,
-      outroSkipMs: 0,
-      autoQueue: false,
-      createdAt: now,
-      updatedAt: now,
+      kind: FeedKind.podcast,
+      now: now,
     );
     final episodes = List.generate(
       4,
@@ -1135,24 +1445,8 @@ void main() {
     await tester.binding.setSurfaceSize(const Size(393, 1800));
     addTearDown(() => tester.binding.setSurfaceSize(null));
     final now = DateTime.utc(2026, 8, 14);
-    Feed source(String id, String title, String? category) => Feed(
-      id: id,
-      title: title,
-      feedUrl: 'https://example.test/$id.xml',
-      category: category,
-      kind: FeedKind.reader.index,
-      protocol: FeedProtocol.syndication.index,
-      subscribed: true,
-      isPrivate: false,
-      autoDownload: false,
-      autoDownloadLimit: 3,
-      notifications: false,
-      introSkipMs: 0,
-      outroSkipMs: 0,
-      autoQueue: false,
-      createdAt: now,
-      updatedAt: now,
-    );
+    Feed source(String id, String title, String? category) =>
+        _testFeed(id: id, title: title, category: category, now: now);
     final feeds = [
       source('space', 'Space Journal', 'Science and Emerging Technology'),
       source('lab', 'Lab Notes', 'science and emerging technology'),
@@ -1225,13 +1519,13 @@ void main() {
     );
     final now = DateTime.utc(2026, 8, 15);
     final feeds = [
-      _readerFeed(
+      _testFeed(
         id: 'science-one',
         title: 'First source',
         category: 'Science',
         now: now,
       ),
-      _readerFeed(
+      _testFeed(
         id: 'science-two',
         title: 'Second source',
         category: 'science',
@@ -1317,7 +1611,7 @@ void main() {
       privateFeeds: PrivateFeedStore(),
     );
     final now = DateTime.utc(2026, 8, 20);
-    final science = _readerFeed(
+    final science = _testFeed(
       id: 'science',
       title: 'Science source',
       category: 'Science',
@@ -1403,10 +1697,17 @@ void main() {
     await tester.pump();
     expect(find.text('1 selected'), findsOneWidget);
     await tester.enterText(find.byType(TextField).last, 'Culture');
+    addTearDown(tester.view.resetViewInsets);
+    tester.view.viewInsets = FakeViewPadding(
+      bottom: 380 * tester.view.devicePixelRatio,
+    );
     await tester.pumpAndSettle();
+    expect(find.text('Culture'), findsOneWidget);
+    expect(tester.takeException(), isNull);
     final moveButton = find.widgetWithText(FilledButton, 'Move');
     await tester.ensureVisible(moveButton);
     await tester.tap(moveButton);
+    tester.view.resetViewInsets();
     await tester.pumpAndSettle();
 
     expect((await database.feedById('science'))?.category, 'Culture');
@@ -1435,7 +1736,7 @@ void main() {
       privateFeeds: PrivateFeedStore(),
     );
     final now = DateTime.utc(2026, 8, 20);
-    final feed = _readerFeed(
+    final feed = _testFeed(
       id: 'reader',
       title: 'Signal source',
       category: 'Science',
@@ -1491,7 +1792,7 @@ void main() {
     final database = AppDatabase.forTesting(NativeDatabase.memory());
     final now = DateTime.now();
     final year = now.year - 1;
-    final feed = _readerFeed(
+    final feed = _testFeed(
       id: 'reader',
       title: 'A publisher with a long name',
       category: null,
@@ -1560,22 +1861,11 @@ void main() {
     tester,
   ) async {
     final now = DateTime.utc(2026, 7, 29);
-    final feed = Feed(
+    final feed = _testFeed(
       id: 'podcast',
       title: 'Podcast',
-      feedUrl: 'https://example.test/podcast.xml',
-      kind: FeedKind.podcast.index,
-      protocol: FeedProtocol.syndication.index,
-      subscribed: true,
-      isPrivate: false,
-      autoDownload: false,
-      autoDownloadLimit: 3,
-      notifications: false,
-      introSkipMs: 0,
-      outroSkipMs: 0,
-      autoQueue: false,
-      createdAt: now,
-      updatedAt: now,
+      kind: FeedKind.podcast,
+      now: now,
     );
     await tester.pumpWidget(
       ProviderScope(
@@ -2042,7 +2332,7 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('subscribed button confirms podcast and feed removal', (
+  testWidgets('feed and podcast settings expose the URL and confirm removal', (
     tester,
   ) async {
     final semantics = tester.ensureSemantics();
@@ -2094,33 +2384,29 @@ void main() {
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 100));
 
-      final label = find.text('Subscribed');
-      final tapTarget = find.ancestor(
-        of: label,
-        matching: find.byType(InkWell),
-      );
-      expect(label, findsOneWidget);
-      expect(tapTarget, findsOneWidget);
-      expect(
-        find.ancestor(of: label, matching: find.byType(AppBar)),
-        findsNothing,
+      expect(find.text('Subscribed'), findsNothing);
+      expect(find.text('Unsubscribe'), findsNothing);
+      final settings = find.byTooltip(
+        entry.noun == 'podcast' ? 'Podcast settings' : 'Feed settings',
       );
       expect(
-        tester.getTopLeft(find.byKey(const ValueKey('subscription-pill'))).dx,
-        lessThan(80),
+        tester.getSize(settings).height,
+        greaterThanOrEqualTo(AppSizes.control),
       );
-      expect(tester.getSize(tapTarget).height, greaterThanOrEqualTo(48));
+      await tester.tap(settings);
+      await tester.pumpAndSettle();
+      final address = find.widgetWithText(TextField, 'Feed URL');
       expect(
-        tester.getSize(find.byKey(const ValueKey('subscription-pill'))).height,
-        28,
+        tester.widget<TextField>(address).controller!.text,
+        'https://example.test/${entry.id}.xml',
       );
-      expect(find.textContaining('· SUBSCRIBED'), findsNothing);
-
-      await tester.tap(label);
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 300));
+      expect(tester.widget<TextField>(address).readOnly, isFalse);
+      await tester.ensureVisible(find.text('Unsubscribe'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Unsubscribe'));
+      await tester.pumpAndSettle();
       expect(find.text('Unsubscribe from this ${entry.noun}?'), findsOneWidget);
-      expect(find.text('Unsubscribe'), findsOneWidget);
+      expect(find.widgetWithText(FilledButton, 'Unsubscribe'), findsOneWidget);
 
       await tester.tap(find.text('Cancel'));
       await tester.pump();
@@ -2150,12 +2436,8 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 100));
 
-    final largeLabel = find.text('Subscribed');
-    expect(largeLabel, findsOneWidget);
-    expect(
-      find.ancestor(of: largeLabel, matching: find.byType(AppBar)),
-      findsNothing,
-    );
+    expect(find.byTooltip('Podcast settings'), findsOneWidget);
+    expect(find.text('Signal Podcast'), findsOneWidget);
     expect(tester.takeException(), isNull);
 
     await tester.pumpWidget(const SizedBox.shrink());
@@ -2331,7 +2613,7 @@ void main() {
     );
 
     expect(find.byType(LoadingView), findsOneWidget);
-    expect(find.text('Nothing is Up next'), findsNothing);
+    expect(find.text('Up next is empty'), findsNothing);
 
     queue.addError(StateError('unavailable'));
     await tester.pump();
@@ -2339,7 +2621,7 @@ void main() {
 
     expect(find.text('Couldn’t load Up next'), findsOneWidget);
     expect(find.text('Try again'), findsOneWidget);
-    expect(find.text('Nothing is Up next'), findsNothing);
+    expect(find.text('Up next is empty'), findsNothing);
   });
 
   testWidgets('Up next cancels a drag when the queue changes underneath it', (
@@ -2972,22 +3254,11 @@ void main() {
     await tester.binding.setSurfaceSize(const Size(320, 640));
     addTearDown(() => tester.binding.setSurfaceSize(null));
     final now = DateTime.utc(2026, 7, 21);
-    final feed = Feed(
+    final feed = _testFeed(
       id: 'videos',
       title: 'Signal Videos',
       feedUrl: 'https://www.youtube.com/feeds/videos.xml?channel_id=UC_x5XG1OV2P6uZZ5FSM9Ttw',
-      kind: FeedKind.reader.index,
-      protocol: FeedProtocol.syndication.index,
-      subscribed: true,
-      isPrivate: false,
-      autoDownload: false,
-      autoDownloadLimit: 3,
-      notifications: false,
-      introSkipMs: 0,
-      outroSkipMs: 0,
-      autoQueue: false,
-      createdAt: now,
-      updatedAt: now,
+      now: now,
     );
     final article = Article(
       id: 'video',
@@ -3183,6 +3454,12 @@ void main() {
     );
     await tester.pumpAndSettle();
 
+    expect(find.text('View podcast'), findsNothing);
+    await database
+        .update(database.feeds)
+        .write(const FeedsCompanion(subscribed: Value(false)));
+    await tester.pumpAndSettle();
+    expect(find.text('View podcast'), findsOneWidget);
     expect(find.text('A complete episode title'), findsOneWidget);
     expect(find.text('Signal Podcast'), findsOneWidget);
     expect(find.text('Play'), findsOneWidget);
@@ -3254,23 +3531,12 @@ void main() {
   ) async {
     final semantics = tester.ensureSemantics();
     final now = DateTime.utc(2026, 7, 17);
-    final feed = Feed(
+    final feed = _testFeed(
       id: 'podcast',
       title: 'Signal',
-      feedUrl: 'https://example.test/podcast.xml',
       author: 'Publisher',
-      kind: FeedKind.podcast.index,
-      protocol: FeedProtocol.syndication.index,
-      subscribed: true,
-      isPrivate: false,
-      autoDownload: false,
-      autoDownloadLimit: 3,
-      notifications: false,
-      introSkipMs: 0,
-      outroSkipMs: 0,
-      autoQueue: false,
-      createdAt: now,
-      updatedAt: now,
+      kind: FeedKind.podcast,
+      now: now,
     );
 
     await tester.pumpWidget(
@@ -3280,7 +3546,7 @@ void main() {
         ],
         child: MaterialApp(
           theme: TrickleTheme.dark,
-          home: Scaffold(body: PodcastTile(feed)),
+          home: Scaffold(body: SubscriptionTile(feed)),
         ),
       ),
     );
@@ -3529,18 +3795,22 @@ Feed _privateFeed() {
   );
 }
 
-Feed _readerFeed({
+Feed _testFeed({
   required String id,
   required String title,
-  required String? category,
   required DateTime now,
+  FeedKind kind = FeedKind.reader,
+  String? category,
+  String? feedUrl,
+  String? author,
 }) {
   return Feed(
     id: id,
     title: title,
-    feedUrl: 'https://example.test/$id.xml',
+    feedUrl: feedUrl ?? 'https://example.test/$id.xml',
+    author: author,
     category: category,
-    kind: FeedKind.reader.index,
+    kind: kind.index,
     protocol: FeedProtocol.syndication.index,
     subscribed: true,
     isPrivate: false,

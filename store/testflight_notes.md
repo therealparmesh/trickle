@@ -2,9 +2,15 @@
 
 ## What's new
 
-Try sharing several feed links into trickle before opening it. Confirm each link can be reviewed. Refresh a library with muted and unmuted subscriptions and check that notifications count only new items from the subscriptions you enabled.
+Scroll Home and try Search and Settings. Scroll down in Podcasts, Feeds, or Saved, switch tabs and return to the same row.
 
-Export a local backup containing a private podcast, bookmarks, playback progress, queue entries, and cached transcripts. Restore it on a fresh install and reconnect the private feed in its settings. After refreshing, check that the restored history still belongs to the same episodes.
+Open a feed or podcast and tap the sliders. Change its URL, then check your saved items and playback progress. Try a duplicate URL and a broken address. Both should leave the original subscription intact. Unsubscribe in settings, open a retained item, and use View feed or View podcast to subscribe again.
+
+Upgrade with an existing library, then restore the same backup twice and refresh. Check that each episode and article appears once and that downloads, listening progress, bookmarks, saved articles, and the order of Up next survive.
+
+Change a podcast URL to a private address, then restore a backup from before the move. Confirm the podcast appears once and keeps its private address.
+
+Try sharing a private article and confirm the share sheet shows only its title. Change a feed’s settings or unsubscribe, then restore an older backup and check that the more recent choice sticks. On iPhone, try opening trickle from a cold start and returning from the background after sharing a link into it.
 
 ## What to test
 
@@ -77,7 +83,7 @@ Please test the combined podcast and feed flow:
 - During an active import, reopen Settings and tap Import OPML; it should rejoin the operation rather than open another picker
 - Import and export each OPML scope: Podcasts, Feeds, and All subscriptions. Reimport a mixed export and verify each source appears once in the correct collection with its category. Empty podcast feeds must remain podcasts on refresh
 - In a podcast and a feed, search with different capitalization, switch filters, change newest/oldest sorting, load another page, and verify the list and count stay consistent without a full-screen loading flash
-- Open a timed VTT, SRT, or JSON transcript, search it, tap a result, and verify playback seeks to that segment. A plain transcript should remain searchable and selectable without a seek affordance
+- On an episode with multiple transcripts, choose a language and format. Switch back to Automatic and check that it tries another source if the first fails. Search a timed VTT, SRT, or JSON transcript and tap a result to seek. Plain text should remain searchable and selectable without a seek button
 - Export and restore a local backup; verify Nostr profiles, post attachments, saved articles, audio progress, queue entries, bookmarks, settings, and tokenized private feed URLs survive, while sign-in headers and downloaded files are absent. While a restore is active, leave and reopen Settings, tap Restore local backup again, and confirm it rejoins the same restore without another picker or duplicate data
 - Check a large library backup with more than 50 MiB of expanded data, reader text-size settings, and cached article bodies. Older version 1 and 2 backups should still restore. An incomplete or damaged ZIP must fail without changing the library
 - Lock the screen during playback and verify system media controls

@@ -11,6 +11,7 @@ import 'package:just_audio/just_audio.dart';
 
 import '../../core/constants.dart';
 import '../../core/errors.dart';
+import '../../core/serial_operations.dart';
 import '../../core/playback_rules.dart';
 import '../../data/database/app_database.dart';
 import '../../data/repositories/playback_source_resolver.dart';
@@ -136,10 +137,10 @@ final class TrickleAudioHandler extends BaseAudioHandler with SeekHandler {
   int _currentOutroSkipMs = 0;
   bool _disposed = false;
   bool _restoringLibrary = false;
-  Future<void> _playerOperationTail = Future<void>.value();
-  Future<void> _queueOperationTail = Future<void>.value();
-  Future<void> _progressOperationTail = Future<void>.value();
-  Future<void> _sessionOperationTail = Future<void>.value();
+  final _playerOperations = SerialOperations();
+  final _queueOperations = SerialOperations();
+  final _progressOperations = SerialOperations();
+  final _sessionOperations = SerialOperations();
   ({int generation, int transport, Future<void> future})? _playbackRecovery;
   Map<String, int> _queueIndexes = const {};
   int _playbackResolutionGeneration = 0;
@@ -285,7 +286,7 @@ final class TrickleAudioHandler extends BaseAudioHandler with SeekHandler {
       _throwIfDisposed();
       await session.configure(_podcastAudioSessionConfiguration);
       _throwIfDisposed();
-      await _serializePlayerOperation(() async {
+      await _playerOperations.run(() async {
         final speed = await _settings.speed();
         _throwIfDisposed();
         _speedPercent = speed;
@@ -468,7 +469,7 @@ final class TrickleAudioHandler extends BaseAudioHandler with SeekHandler {
 
   Future<bool> prepareWebVideoPlayback(int intent) async {
     if (!isWebVideoPlaybackCurrent(intent)) return false;
-    await _serializePlayerOperation(() async {
+    await _playerOperations.run(() async {
       if (isWebVideoPlaybackCurrent(intent)) await _player?.pause();
     });
     if (!isWebVideoPlaybackCurrent(intent)) return false;
@@ -498,7 +499,7 @@ final class TrickleAudioHandler extends BaseAudioHandler with SeekHandler {
   Future<void> suspendWebVideoAudioSession(int intent) async {
     final session = _session;
     if (session == null || !isWebVideoPlaybackCurrent(intent)) return;
-    await _queueSessionOperation(() async {
+    await _sessionOperations.run(() async {
       if (!isWebVideoPlaybackCurrent(intent)) return false;
       return session.setActive(false);
     });
@@ -513,7 +514,7 @@ final class TrickleAudioHandler extends BaseAudioHandler with SeekHandler {
     _webVideoIntentRevision = null;
     final session = _session;
     if (session == null) return;
-    await _queueSessionOperation(() async {
+    await _sessionOperations.run(() async {
       if (_mediaIntentRevision != intent || _webVideoIntentRevision != null) {
         return false;
       }
@@ -579,7 +580,7 @@ final class TrickleAudioHandler extends BaseAudioHandler with SeekHandler {
         generation == _episodeSelectionGeneration &&
         _isAudioPlaybackIntentCurrent(intent);
     try {
-      final item = await _serializeQueueOperation(() async {
+      final item = await _queueOperations.run(() async {
         if (!isCurrent()) return null;
         await _persistProgress();
         final item = await _mediaItemForEpisode(episodeId);
@@ -626,7 +627,7 @@ final class TrickleAudioHandler extends BaseAudioHandler with SeekHandler {
 
   Future<void> playNextEpisode(String episodeId) async {
     _requireLibraryReady();
-    await _serializeQueueOperation(() async {
+    await _queueOperations.run(() async {
       final item = await _mediaItemForEpisode(episodeId);
       if (item == null) return;
       final items = [...queue.value]
@@ -638,7 +639,7 @@ final class TrickleAudioHandler extends BaseAudioHandler with SeekHandler {
 
   Future<void> addEpisodeToQueue(String episodeId) async {
     _requireLibraryReady();
-    await _serializeQueueOperation(() async {
+    await _queueOperations.run(() async {
       if (_queueIndexes.containsKey(episodeId)) return;
       final item = await _mediaItemForEpisode(episodeId);
       if (item != null) await _writeQueue([...queue.value, item]);
@@ -729,7 +730,7 @@ final class TrickleAudioHandler extends BaseAudioHandler with SeekHandler {
       await recoverPlaybackIfNeeded();
       return;
     }
-    await _serializePlayerOperation(() async {
+    await _playerOperations.run(() async {
       if (_canActivatePlayback(
         expectedLoadGeneration,
         expectedTransportRevision,
@@ -765,7 +766,7 @@ final class TrickleAudioHandler extends BaseAudioHandler with SeekHandler {
     if (player == null) return;
     final transport = _transportRevision;
     final generation = _loadGeneration;
-    await _serializePlayerOperation(player.pause);
+    await _playerOperations.run(player.pause);
     if (_disposed ||
         transport != _transportRevision ||
         generation != _loadGeneration) {
@@ -783,7 +784,7 @@ final class TrickleAudioHandler extends BaseAudioHandler with SeekHandler {
 
   Future<void> _stop({bool checkpoint = true}) async {
     _cancelPendingInterruptionResume();
-    final progress = checkpoint ? _persistProgress() : _progressOperationTail;
+    final progress = checkpoint ? _persistProgress() : _progressOperations.idle;
     _loadedEpisodeId = null;
     _buffered = Duration.zero;
     _checkpointTimer?.cancel();
@@ -794,7 +795,7 @@ final class TrickleAudioHandler extends BaseAudioHandler with SeekHandler {
     _disarmPlaybackRecovery();
     _invalidateLoad();
     _currentItemStarted = false;
-    await _serializePlayerOperation(() async => _player?.stop());
+    await _playerOperations.run(() async => _player?.stop());
     try {
       await progress;
     } on Object {
@@ -837,7 +838,7 @@ final class TrickleAudioHandler extends BaseAudioHandler with SeekHandler {
         mediaItem.value?.id != episodeId) {
       return;
     }
-    await _serializePlayerOperation(() async {
+    await _playerOperations.run(() async {
       if (generation != _loadGeneration ||
           !_hasCurrentSource ||
           mediaItem.value?.id != episodeId) {
@@ -920,7 +921,7 @@ final class TrickleAudioHandler extends BaseAudioHandler with SeekHandler {
   @override
   Future<void> addQueueItem(MediaItem mediaItem) async {
     _requireLibraryReady();
-    await _serializeQueueOperation(() async {
+    await _queueOperations.run(() async {
       if (_queueIndexes.containsKey(mediaItem.id)) return;
       await _writeQueue([...queue.value, mediaItem]);
     });
@@ -930,7 +931,7 @@ final class TrickleAudioHandler extends BaseAudioHandler with SeekHandler {
   Future<void> removeQueueItem(MediaItem mediaItem) async {
     _requireLibraryReady();
     final intent = (media: _mediaIntentRevision, transport: _transportRevision);
-    final oldIndex = await _serializeQueueOperation(() async {
+    final oldIndex = await _queueOperations.run(() async {
       final index = _queueIndexes[mediaItem.id];
       if (index != null) await _writeQueue([...queue.value]..removeAt(index));
       return index;
@@ -956,12 +957,12 @@ final class TrickleAudioHandler extends BaseAudioHandler with SeekHandler {
     _requireLibraryReady();
     final seen = <String>{};
     final items = queue.where((item) => seen.add(item.id)).toList();
-    await _serializeQueueOperation(() => _writeQueue(items));
+    await _queueOperations.run(() => _writeQueue(items));
   }
 
   Future<void> reorderQueue(List<MediaItem> displayed, int from, int to) async {
     _requireLibraryReady();
-    await _serializeQueueOperation(() async {
+    await _queueOperations.run(() async {
       final current = queue.value;
       if (from == to || !sameQueueOrder(displayed, current)) return;
       final items = [...current];
@@ -984,7 +985,7 @@ final class TrickleAudioHandler extends BaseAudioHandler with SeekHandler {
   Future<void> clearQueue() async {
     _requireLibraryReady();
     final transport = _transportRevision;
-    await _serializeQueueOperation(() => _writeQueue([], clearPending: true));
+    await _queueOperations.run(() => _writeQueue([], clearPending: true));
     if (transport == _transportRevision) await stop();
   }
 
@@ -995,7 +996,7 @@ final class TrickleAudioHandler extends BaseAudioHandler with SeekHandler {
     final percent = scaled.round();
     if (!AppConstants.allowedSpeeds.contains(percent)) return;
     _requireLibraryReady();
-    await _serializePlayerOperation(() async {
+    await _playerOperations.run(() async {
       _throwIfDisposed();
       final player = _player;
       try {
@@ -1089,7 +1090,7 @@ final class TrickleAudioHandler extends BaseAudioHandler with SeekHandler {
       }
     }
     _requireLibraryReady();
-    final episodeFound = await _serializeProgressOperation(
+    final episodeFound = await _progressOperations.run(
       () => _database.transaction(() async {
         final episode = await _database.episodeById(episodeId);
         if (episode == null) return false;
@@ -1153,7 +1154,7 @@ final class TrickleAudioHandler extends BaseAudioHandler with SeekHandler {
     _currentOutroSkipMs = 0;
     final replacingItem = mediaItem.value?.id != item.id;
     try {
-      await _serializePlayerOperation(() async {
+      await _playerOperations.run(() async {
         if (generation == _loadGeneration) await _player?.pause();
       });
       if (generation != _loadGeneration) return;
@@ -1186,64 +1187,62 @@ final class TrickleAudioHandler extends BaseAudioHandler with SeekHandler {
       _currentOutroSkipMs = feed?.outroSkipMs ?? 0;
       await initialize();
       if (generation != _loadGeneration || _disposed) return;
-      final nativeDuration = await _serializePlayerOperation<Duration?>(
-        () async {
-          if (generation != _loadGeneration || _disposed) return null;
-          final player = _player!;
-          final cancelled = Completer<void>();
-          _cancelNativeLoad = cancelled;
+      final nativeDuration = await _playerOperations.run<Duration?>(() async {
+        if (generation != _loadGeneration || _disposed) return null;
+        final player = _player!;
+        final cancelled = Completer<void>();
+        _cancelNativeLoad = cancelled;
 
-          Future<Duration?> prepare() async {
-            final duration = source.isLocal
-                ? await player.setFilePath(source.resource)
-                : await player.setUrl(
-                    source.resource,
-                    headers: source.headers.isEmpty ? null : source.headers,
-                  );
-            if (cancelled.isCompleted) return null;
-            await player.setSpeed(_speedPercent / 100);
-            if (cancelled.isCompleted) return null;
-            final effectiveDuration = effectivePlaybackDuration(
-              nativeDuration: duration ?? Duration.zero,
-              fallbackDuration: (item.duration ?? Duration.zero) > Duration.zero
-                  ? item.duration
-                  : Duration(milliseconds: progress?.durationMs ?? 0),
-            );
-            if (progress != null &&
-                progress.positionMs > 0 &&
-                !progress.completed &&
-                !episode.played &&
+        Future<Duration?> prepare() async {
+          final duration = source.isLocal
+              ? await player.setFilePath(source.resource)
+              : await player.setUrl(
+                  source.resource,
+                  headers: source.headers.isEmpty ? null : source.headers,
+                );
+          if (cancelled.isCompleted) return null;
+          await player.setSpeed(_speedPercent / 100);
+          if (cancelled.isCompleted) return null;
+          final effectiveDuration = effectivePlaybackDuration(
+            nativeDuration: duration ?? Duration.zero,
+            fallbackDuration: (item.duration ?? Duration.zero) > Duration.zero
+                ? item.duration
+                : Duration(milliseconds: progress?.durationMs ?? 0),
+          );
+          if (progress != null &&
+              progress.positionMs > 0 &&
+              !progress.completed &&
+              !episode.played &&
+              (effectiveDuration <= Duration.zero ||
+                  progress.positionMs < effectiveDuration.inMilliseconds)) {
+            await player.seek(Duration(milliseconds: progress.positionMs));
+          } else {
+            final intro = Duration(milliseconds: feed?.introSkipMs ?? 0);
+            if (intro > Duration.zero &&
                 (effectiveDuration <= Duration.zero ||
-                    progress.positionMs < effectiveDuration.inMilliseconds)) {
-              await player.seek(Duration(milliseconds: progress.positionMs));
-            } else {
-              final intro = Duration(milliseconds: feed?.introSkipMs ?? 0);
-              if (intro > Duration.zero &&
-                  (effectiveDuration <= Duration.zero ||
-                      intro < effectiveDuration)) {
-                await player.seek(intro);
-              }
+                    intro < effectiveDuration)) {
+              await player.seek(intro);
             }
-            return duration;
           }
+          return duration;
+        }
 
-          try {
-            return await Future.any<Duration?>([
-              prepare(),
-              cancelled.future.then((_) => null),
-            ]).timeout(AppConstants.audioSourceLoadTimeout);
-          } on TimeoutException {
-            if (!cancelled.isCompleted) cancelled.complete();
-            rethrow;
-          } finally {
-            _cancelNativeLoad = null;
-            if (cancelled.isCompleted) {
-              // Reset just_audio's playlist before the next transport command.
-              await player.setAudioSources(const [], preload: false);
-            }
+        try {
+          return await Future.any<Duration?>([
+            prepare(),
+            cancelled.future.then((_) => null),
+          ]).timeout(AppConstants.audioSourceLoadTimeout);
+        } on TimeoutException {
+          if (!cancelled.isCompleted) cancelled.complete();
+          rethrow;
+        } finally {
+          _cancelNativeLoad = null;
+          if (cancelled.isCompleted) {
+            // Reset just_audio's playlist before the next transport command.
+            await player.setAudioSources(const [], preload: false);
           }
-        },
-      );
+        }
+      });
       if (generation != _loadGeneration) return;
       _pendingLoadEpisodeId = null;
       _loadedEpisodeId = item.id;
@@ -1325,9 +1324,9 @@ final class TrickleAudioHandler extends BaseAudioHandler with SeekHandler {
       return;
     }
     final standalone = completed.extras?['standalone'] == true;
-    final completedIndex = await _serializeQueueOperation(() async {
+    final completedIndex = await _queueOperations.run(() async {
       final index = _queueIndexes[completed.id];
-      final rows = await _serializeProgressOperation(
+      final rows = await _progressOperations.run(
         () => _database.transaction(() async {
           await _markEpisodePlayed(
             completed.id,
@@ -1380,7 +1379,7 @@ final class TrickleAudioHandler extends BaseAudioHandler with SeekHandler {
     final media = _mediaIntentRevision;
     _disarmPlaybackRecovery();
     _setPlayIntent(_loadGeneration, requested: false);
-    await _serializePlayerOperation(() async {
+    await _playerOperations.run(() async {
       if (isCurrent()) await _player?.pause();
     });
     if (!isCurrent()) return;
@@ -1417,7 +1416,7 @@ final class TrickleAudioHandler extends BaseAudioHandler with SeekHandler {
     }
   }
 
-  Future<void> _applyPodcastVolume() => _serializePlayerOperation(() async {
+  Future<void> _applyPodcastVolume() => _playerOperations.run(() async {
     if (!_disposed) {
       await _player?.setVolume(
         _sleepVolume * (_duckedForInterruption ? 0.3 : 1),
@@ -1464,7 +1463,7 @@ final class TrickleAudioHandler extends BaseAudioHandler with SeekHandler {
     }
     final duration = _effectiveDuration;
     final startedSource = _hasCurrentSource && _currentItemStarted;
-    return _serializeProgressOperation(() async {
+    return _progressOperations.run(() async {
       final newlyCompleted = await _database.transaction(() async {
         final episode = await _database.episodeById(id);
         if (episode == null) return false;
@@ -1509,24 +1508,6 @@ final class TrickleAudioHandler extends BaseAudioHandler with SeekHandler {
         customEvent.add({'type': 'completed', 'episodeId': id});
       }
     });
-  }
-
-  Future<T> _serializeProgressOperation<T>(Future<T> Function() operation) {
-    final completer = Completer<T>();
-    final previous = _progressOperationTail;
-    _progressOperationTail = () async {
-      try {
-        await previous;
-      } on Object {
-        // A failed checkpoint must not prevent later progress from persisting.
-      }
-      try {
-        completer.complete(await operation());
-      } on Object catch (error, stackTrace) {
-        completer.completeError(error, stackTrace);
-      }
-    }();
-    return completer.future;
   }
 
   int _currentQueueIndex(List<MediaItem> items) {
@@ -1599,7 +1580,7 @@ final class TrickleAudioHandler extends BaseAudioHandler with SeekHandler {
   }
 
   Future<void> reloadQueueFromDatabase() {
-    return _serializeQueueOperation(() async {
+    return _queueOperations.run(() async {
       await _restoreQueue();
       _broadcastState();
     });
@@ -1616,13 +1597,13 @@ final class TrickleAudioHandler extends BaseAudioHandler with SeekHandler {
       await _stop(checkpoint: playing);
       mediaItem.add(null);
       await _completionTail;
-      await _serializeQueueOperation(() async {
+      await _queueOperations.run(() async {
         await restore();
         await _restoreQueue();
         _broadcastState();
       });
       // The player is stopped; its next source load applies the restored speed.
-      await _serializePlayerOperation(() async {
+      await _playerOperations.run(() async {
         final restoredSpeed = await _settings.speed();
         _throwIfDisposed();
         _speedPercent = restoredSpeed;
@@ -1668,7 +1649,7 @@ final class TrickleAudioHandler extends BaseAudioHandler with SeekHandler {
       if (removed.contains(mediaItem.value?.id)) mediaItem.add(null);
       // The database already removed these entries. Rewriting Up next here
       // could discard entries the audio handler has not loaded yet.
-      await _serializeQueueOperation(() async {
+      await _queueOperations.run(() async {
         _publishQueue(
           queue.value.where((item) => !removed.contains(item.id)).toList(),
         );
@@ -1709,15 +1690,6 @@ final class TrickleAudioHandler extends BaseAudioHandler with SeekHandler {
       for (var index = 0; index < items.length; index++) items[index].id: index,
     };
     queue.add(items.map(_applyArtworkPreference).toList());
-  }
-
-  Future<T> _serializeQueueOperation<T>(Future<T> Function() operation) {
-    final next = _queueOperationTail.then((_) => operation());
-    _queueOperationTail = next.then<void>(
-      (_) {},
-      onError: (Object _, StackTrace _) {},
-    );
-    return next;
   }
 
   Future<void> _resumeAfterInterruption(int generation) async {
@@ -1912,7 +1884,7 @@ final class TrickleAudioHandler extends BaseAudioHandler with SeekHandler {
         if (!_playbackRecoveryAvailable) _setPlaybackError();
         return;
       }
-      await _serializePlayerOperation(() async {
+      await _playerOperations.run(() async {
         if (transport == _transportRevision &&
             _needsPlaybackRecovery(generation, episodeId)) {
           _startPlayer(player, generation, transport);
@@ -1956,7 +1928,7 @@ final class TrickleAudioHandler extends BaseAudioHandler with SeekHandler {
     if (checkpoint && _currentItemStarted) _runDetached(_persistProgress());
     final player = _player;
     if (player != null && player.playing) {
-      _runDetached(_serializePlayerOperation(player.pause));
+      _runDetached(_playerOperations.run(player.pause));
     }
     _loadedEpisodeId = null;
     _disarmPlaybackRecovery();
@@ -1982,7 +1954,7 @@ final class TrickleAudioHandler extends BaseAudioHandler with SeekHandler {
   }) {
     final session = _session;
     if (session == null) return Future<bool>.value(true);
-    return _queueSessionOperation(() {
+    return _sessionOperations.run(() {
       if (!_podcastSessionIntentIsCurrent(
         expectedMediaIntent: expectedMediaIntent,
         expectedTransportRevision: expectedTransportRevision,
@@ -1999,7 +1971,7 @@ final class TrickleAudioHandler extends BaseAudioHandler with SeekHandler {
   }) {
     final session = _session;
     if (session == null) return Future<bool>.value(true);
-    return _queueSessionOperation(() async {
+    return _sessionOperations.run(() async {
       if (!_podcastSessionIntentIsCurrent(
         expectedTransportRevision: expectedTransportRevision,
       )) {
@@ -2018,7 +1990,7 @@ final class TrickleAudioHandler extends BaseAudioHandler with SeekHandler {
   Future<bool> _configureWebVideoSession(int intent, {required bool activate}) {
     final session = _session;
     if (session == null) return Future<bool>.value(true);
-    return _queueSessionOperation(() async {
+    return _sessionOperations.run(() async {
       if (!isWebVideoPlaybackCurrent(intent)) return false;
       await session.configure(_videoAudioSessionConfiguration);
       if (!isWebVideoPlaybackCurrent(intent)) return false;
@@ -2038,42 +2010,6 @@ final class TrickleAudioHandler extends BaseAudioHandler with SeekHandler {
             expectedMediaIntent == _mediaIntentRevision) &&
         (expectedTransportRevision == null ||
             expectedTransportRevision == _transportRevision);
-  }
-
-  Future<T> _serializePlayerOperation<T>(Future<T> Function() operation) {
-    final completer = Completer<T>();
-    final previous = _playerOperationTail;
-    _playerOperationTail = () async {
-      try {
-        await previous;
-      } on Object {
-        // A failed player call must not block the next transport command.
-      }
-      try {
-        completer.complete(await operation());
-      } on Object catch (error, stackTrace) {
-        completer.completeError(error, stackTrace);
-      }
-    }();
-    return completer.future;
-  }
-
-  Future<T> _queueSessionOperation<T>(Future<T> Function() operation) {
-    final completer = Completer<T>();
-    final previous = _sessionOperationTail;
-    _sessionOperationTail = () async {
-      try {
-        await previous;
-      } on Object {
-        // A failed activation must not block the next transport command.
-      }
-      try {
-        completer.complete(await operation());
-      } on Object catch (error, stackTrace) {
-        completer.completeError(error, stackTrace);
-      }
-    }();
-    return completer.future;
   }
 
   void _throwIfDisposed() {
@@ -2199,7 +2135,7 @@ final class TrickleAudioHandler extends BaseAudioHandler with SeekHandler {
       }
     }
     try {
-      await _playerOperationTail;
+      await _playerOperations.idle;
     } on Object {
       // A failed player call does not prevent its resources being released.
     }
@@ -2212,10 +2148,10 @@ final class TrickleAudioHandler extends BaseAudioHandler with SeekHandler {
       }
     }
     await _completionTail;
-    await _queueOperationTail;
+    await _queueOperations.idle;
     try {
       await _setPodcastSessionActive(false);
-      await _sessionOperationTail;
+      await _sessionOperations.idle;
     } on Object {
       // Native session failures must not prevent player disposal.
     }

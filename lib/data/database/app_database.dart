@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:drift/drift.dart';
+import 'package:drift/extensions/native.dart';
 import 'package:drift/native.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
@@ -32,6 +33,36 @@ final class SearchIndexEntry {
   final bool preserveBody;
 }
 
+extension FeedRevisions on Feed {
+  // Drift stores whole seconds. Advance at least one tick so a request for
+  // the previous source cannot overwrite an edit made in the same second.
+  DateTime nextFeedRevision(DateTime now) {
+    final next = updatedAt.add(const Duration(seconds: 1));
+    return now.isAfter(next) ? now : next;
+  }
+
+  int get preferenceRevision =>
+      preferencesUpdatedMs ?? updatedAt.millisecondsSinceEpoch;
+  static int forSubscription(Feed? existing, DateTime now, String? category) {
+    if (existing == null) return now.millisecondsSinceEpoch;
+    if (!existing.subscribed ||
+        (category != null && existing.category != category)) {
+      return existing.nextPreferenceRevision(now);
+    }
+    return existing.preferenceRevision;
+  }
+
+  int nextPreferenceRevision(DateTime now) =>
+      _nextRevision(preferenceRevision, now);
+  int nextAddressRevision(DateTime now) =>
+      _nextRevision(addressUpdatedMs ?? 0, now);
+
+  static int _nextRevision(int previous, DateTime now) {
+    final stamp = now.millisecondsSinceEpoch;
+    return stamp > previous ? stamp : previous + 1;
+  }
+}
+
 class Feeds extends Table {
   TextColumn get id => text()();
   TextColumn get title => text()();
@@ -56,6 +87,9 @@ class Feeds extends Table {
       boolean().withDefault(const Constant(false))();
   IntColumn get introSkipMs => integer().withDefault(const Constant(0))();
   IntColumn get outroSkipMs => integer().withDefault(const Constant(0))();
+  // User choices have their own clock. A refresh also advances updatedAt.
+  IntColumn get preferencesUpdatedMs => integer().nullable()();
+  IntColumn get addressUpdatedMs => integer().nullable()();
   BoolColumn get autoQueue => boolean().withDefault(const Constant(false))();
   DateTimeColumn get createdAt => dateTime()();
   DateTimeColumn get updatedAt => dateTime()();
@@ -219,6 +253,7 @@ class MediaDownloads extends Table {
   TextColumn get filePath => text().nullable()();
   IntColumn get bytesDownloaded => integer().withDefault(const Constant(0))();
   IntColumn get totalBytes => integer().nullable()();
+  BoolColumn get automatic => boolean().withDefault(const Constant(false))();
   BoolColumn get keep => boolean().withDefault(const Constant(false))();
   DateTimeColumn get updatedAt => dateTime()();
 
@@ -238,6 +273,7 @@ class Chapters extends Table {
 }
 
 class Transcripts extends Table {
+  TextColumn get language => text().nullable()();
   TextColumn get id => text()();
   TextColumn get episodeId =>
       text().references(Episodes, #id, onDelete: KeyAction.cascade)();
@@ -301,7 +337,14 @@ class SearchCaches extends Table {
   ],
 )
 class AppDatabase extends _$AppDatabase {
-  static const safeVariableBatchSize = 400;
+  /// Keep bound parameters below SQLite's limit, including queries that
+  /// match IDs against both the original and canonical columns.
+  static Iterable<List<String>> idBatches(List<String> ids) sync* {
+    const size = 400;
+    for (var start = 0; start < ids.length; start += size) {
+      yield ids.sublist(start, (start + size).clamp(0, ids.length));
+    }
+  }
 
   AppDatabase() : super(_openConnection());
 
@@ -340,7 +383,7 @@ class AppDatabase extends _$AppDatabase {
       );
 
   @override
-  int get schemaVersion => 11;
+  int get schemaVersion => 13;
 
   @override
   MigrationStrategy get migration => MigrationStrategy(
@@ -351,9 +394,11 @@ class AppDatabase extends _$AppDatabase {
       await _createSearchIndex();
     },
     onUpgrade: (migrator, from, to) async {
-      if (from < 1 || from >= 11 || to != 11) {
+      if (from < 1 || from >= schemaVersion || to != schemaVersion) {
         throw StateError('Unsupported database migration from $from to $to.');
       }
+      await migrator.addColumn(feeds, feeds.addressUpdatedMs);
+      if (from >= 12) return;
       if (from < 3) {
         await customStatement('DROP INDEX IF EXISTS idx_articles_unread');
         await customStatement('DROP INDEX IF EXISTS idx_episodes_automation');
@@ -421,6 +466,15 @@ class AppDatabase extends _$AppDatabase {
         });
       }
       if (from < 10) await migrator.createTable(nostrDeletions);
+      await transaction(() async {
+        await migrator.addColumn(feeds, feeds.preferencesUpdatedMs);
+        await migrator.addColumn(mediaDownloads, mediaDownloads.automatic);
+        await migrator.addColumn(transcripts, transcripts.language);
+        await customStatement(
+          'UPDATE feeds SET preferences_updated_ms = updated_at * 1000',
+        );
+      });
+      if (from >= 11) return;
       await migrator.addColumn(episodes, episodes.webpageUrl);
       await reindexCachedTranscripts();
       await customStatement(
@@ -1094,6 +1148,21 @@ class AppDatabase extends _$AppDatabase {
     return _episodesForFeedQuery(feedId, limit: limit).get();
   }
 
+  List<Join> _episodeJoins(EpisodeFeedFilter filter) => [
+    if (filter == EpisodeFeedFilter.inProgress)
+      innerJoin(
+        playbackProgresses,
+        playbackProgresses.episodeId.equalsExp(episodes.id),
+        useColumns: false,
+      ),
+    if (filter == EpisodeFeedFilter.downloaded)
+      innerJoin(
+        mediaDownloads,
+        mediaDownloads.episodeId.equalsExp(episodes.id),
+        useColumns: false,
+      ),
+  ];
+
   Stream<List<Episode>> watchFilteredEpisodesForFeed({
     required String feedId,
     required int limit,
@@ -1101,18 +1170,8 @@ class AppDatabase extends _$AppDatabase {
     required EpisodeFeedFilter filter,
     String query = '',
   }) {
-    final statement = select(episodes).join([
-      if (filter == EpisodeFeedFilter.inProgress)
-        leftOuterJoin(
-          playbackProgresses,
-          playbackProgresses.episodeId.equalsExp(episodes.id),
-        ),
-      if (filter == EpisodeFeedFilter.downloaded)
-        leftOuterJoin(
-          mediaDownloads,
-          mediaDownloads.episodeId.equalsExp(episodes.id),
-        ),
-    ])..where(_episodeFilter(feedId, filter, query));
+    final statement = select(episodes).join(_episodeJoins(filter))
+      ..where(_episodeFilter(feedId, filter, query));
     statement
       ..orderBy([
         sort == ContentSort.newest
@@ -1135,21 +1194,9 @@ class AppDatabase extends _$AppDatabase {
     String query = '',
   }) {
     final count = episodes.id.count();
-    final statement =
-        selectOnly(episodes).join([
-            if (filter == EpisodeFeedFilter.inProgress)
-              leftOuterJoin(
-                playbackProgresses,
-                playbackProgresses.episodeId.equalsExp(episodes.id),
-              ),
-            if (filter == EpisodeFeedFilter.downloaded)
-              leftOuterJoin(
-                mediaDownloads,
-                mediaDownloads.episodeId.equalsExp(episodes.id),
-              ),
-          ])
-          ..addColumns([count])
-          ..where(_episodeFilter(feedId, filter, query));
+    final statement = selectOnly(episodes).join(_episodeJoins(filter))
+      ..addColumns([count])
+      ..where(_episodeFilter(feedId, filter, query));
     return statement.watchSingle().map((row) => row.read(count) ?? 0);
   }
 
@@ -1163,8 +1210,8 @@ class AppDatabase extends _$AppDatabase {
     if (normalizedQuery.isNotEmpty) {
       selection =
           selection &
-          (episodes.title.lower().contains(normalizedQuery) |
-              episodes.description.lower().contains(normalizedQuery));
+          (episodes.title.containsCase(normalizedQuery) |
+              episodes.description.containsCase(normalizedQuery));
     }
     return selection &
         (switch (filter) {
@@ -1258,9 +1305,9 @@ class AppDatabase extends _$AppDatabase {
     final normalized = query.trim().toLowerCase();
     if (normalized.isNotEmpty) {
       clauses.add(
-        '(LOWER(title) LIKE ? OR LOWER(summary) LIKE ? OR LOWER(author) LIKE ?)',
+        '(moor_contains(title, ?) OR moor_contains(summary, ?) OR moor_contains(author, ?))',
       );
-      variables.addAll(List.generate(3, (_) => Variable('%$normalized%')));
+      variables.addAll(List.generate(3, (_) => Variable(normalized)));
     }
     if (filter == ArticleFeedFilter.unread) clauses.add('read_at IS NULL');
     if (filter == ArticleFeedFilter.saved) clauses.add('starred = 1');

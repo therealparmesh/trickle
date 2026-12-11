@@ -6,6 +6,7 @@ import 'package:html/parser.dart' as html_parser;
 import 'package:uuid/uuid.dart';
 
 import '../../core/constants.dart';
+import '../../core/errors.dart';
 import '../../core/url_identity.dart';
 import '../database/app_database.dart';
 import '../network/safe_network_client.dart';
@@ -78,29 +79,90 @@ final class EpisodeExtrasRepository {
     }
   }
 
-  Future<TranscriptDocument?> transcript(String episodeId) async {
-    final rows = await (_database.select(
-      _database.transcripts,
-    )..where((row) => row.episodeId.equals(episodeId))).get();
+  Stream<List<TranscriptOption>> transcriptOptions(String episodeId) {
+    final t = _database.transcripts;
+    return (_database.selectOnly(t)
+          ..addColumns([t.id, t.mimeType, t.language, t.url])
+          ..where(t.episodeId.equals(episodeId))
+          ..orderBy([
+            OrderingTerm.asc(t.language),
+            OrderingTerm.asc(t.mimeType),
+            OrderingTerm.asc(t.id),
+          ]))
+        .map((row) {
+          final language = row.read(t.language);
+          final format = _format(row.read(t.mimeType), row.read(t.url)!);
+          return (
+            id: row.read(t.id)!,
+            label: [
+              if (language != null && language.isNotEmpty) language,
+              format.name.toUpperCase(),
+            ].join(' · '),
+          );
+        })
+        .watch()
+        .distinct(listEquals);
+  }
+
+  Future<TranscriptDocument?> transcript(
+    String episodeId, {
+    String? trackId,
+  }) async {
+    final rows =
+        await (_database.select(_database.transcripts)..where(
+              (row) =>
+                  row.episodeId.equals(episodeId) &
+                  (trackId == null
+                      ? const Constant(true)
+                      : row.id.equals(trackId)),
+            ))
+            .get();
     if (rows.isEmpty) return null;
+    final episode = await _database.episodeById(episodeId);
+    if (episode == null) return null;
+    int priority(Transcript row) => row.content?.isNotEmpty == true
+        ? -1
+        : _format(row.mimeType, row.url).index;
     rows.sort((left, right) {
-      final type = _transcriptPriority(left.mimeType)
-          .compareTo(_transcriptPriority(right.mimeType));
-      return type == 0 ? left.url.compareTo(right.url) : type;
+      final order = priority(left).compareTo(priority(right));
+      return order == 0 ? left.url.compareTo(right.url) : order;
     });
-    final selected = rows.firstWhere(
-      (row) => row.content?.isNotEmpty == true,
-      orElse: () => rows.first,
-    );
+    final elapsed = Stopwatch()..start();
+    for (final row in rows) {
+      final remaining = AppConstants.contentRequestTimeout - elapsed.elapsed;
+      try {
+        return await _loadTranscript(
+          episode,
+          row,
+          rows.length > 1 && remaining > AppConstants.interactiveRequestTimeout
+              ? AppConstants.interactiveRequestTimeout
+              : remaining,
+        );
+      } on Object {
+        if (row == rows.last ||
+            elapsed.elapsed >= AppConstants.contentRequestTimeout) {
+          rethrow;
+        }
+      }
+    }
+    return null;
+  }
+
+  Future<TranscriptDocument> _loadTranscript(
+    Episode episode,
+    Transcript selected,
+    Duration timeout,
+  ) async {
     final freshAfter = DateTime.now().toUtc().subtract(const Duration(days: 7));
-    final cached = decodeCachedTranscript(selected.content);
+    final decoded = decodeCachedTranscript(selected.content);
+    final cached = decoded != null && decoded.segments.isNotEmpty
+        ? decoded
+        : null;
     if (cached != null &&
         selected.content?.startsWith(transcriptCachePrefix) == true &&
         selected.fetchedAt?.isAfter(freshAfter) == true) {
       return cached;
     }
-    final episode = await _database.episodeById(episodeId);
-    if (episode == null) return null;
     final transcriptUri = Uri.parse(selected.url);
     late final Map<String, Object?> payload;
     try {
@@ -108,6 +170,7 @@ final class EpisodeExtrasRepository {
         transcriptUri,
         headers: await _headersFor(episode, transcriptUri),
         maxBytes: AppConstants.transcriptLimitBytes,
+        totalTimeout: timeout,
       );
       payload = await compute(_parseTranscriptPayload, (
         document.text,
@@ -119,6 +182,12 @@ final class EpisodeExtrasRepository {
       rethrow;
     }
     final transcript = TranscriptDocument.fromPayload(payload);
+    if (transcript.segments.isEmpty) {
+      if (cached != null) return cached;
+      throw const FeedParseException(
+        'This transcript contains no readable text.',
+      );
+    }
     final content = '$transcriptCachePrefix${jsonEncode(payload)}';
     await _database.transaction(() async {
       final updated =
@@ -130,7 +199,7 @@ final class EpisodeExtrasRepository {
               fetchedAt: Value(DateTime.now().toUtc()),
             ),
           );
-      if (updated > 0) await _database.indexEpisodeTranscript(episodeId);
+      if (updated > 0) await _database.indexEpisodeTranscript(episode.id);
     });
     return transcript;
   }
@@ -163,21 +232,33 @@ final class EpisodeExtrasRepository {
     }
     return null;
   }
+}
 
-  int _transcriptPriority(String? mimeType) {
-    final type = mimeType?.toLowerCase() ?? '';
-    if (type.contains('json')) return 0;
-    if (type.contains('vtt')) return 1;
-    if (type.contains('srt')) return 2;
-    if (type.startsWith('text/')) return 3;
-    return 4;
+typedef TranscriptOption = ({String id, String label});
+
+enum _TranscriptFormat { json, vtt, srt, text }
+
+_TranscriptFormat _format(String? mimeType, String url) {
+  final type = mimeType?.toLowerCase() ?? '';
+  final path = Uri.tryParse(url)?.path.toLowerCase() ?? '';
+  if (type.contains('json') || path.endsWith('.json')) {
+    return _TranscriptFormat.json;
   }
+  if (type.contains('vtt') || path.endsWith('.vtt')) {
+    return _TranscriptFormat.vtt;
+  }
+  if (type.contains('srt') ||
+      type.contains('subrip') ||
+      path.endsWith('.srt')) {
+    return _TranscriptFormat.srt;
+  }
+  return _TranscriptFormat.text;
 }
 
 Map<String, Object?> _parseTranscriptPayload((String, String?, String) input) {
   final (source, mimeType, url) = input;
-  final type = mimeType?.toLowerCase() ?? '';
-  if (type.contains('json') || url.toLowerCase().endsWith('.json')) {
+  final format = _format(mimeType, url);
+  if (format == _TranscriptFormat.json) {
     try {
       final decoded = jsonDecode(source);
       final rawSegments = decoded is Map
@@ -190,14 +271,12 @@ Map<String, Object?> _parseTranscriptPayload((String, String?, String) input) {
             .toList();
         return {'segments': segments};
       }
-    } on Object {
-      // Malformed JSON is still useful as a plain-text transcript.
+    } on FormatException {
+      // Let automatic selection try the next publisher-supplied source.
     }
+    return {'segments': <Object>[]};
   }
-  if (type.contains('vtt') ||
-      type.contains('srt') ||
-      url.toLowerCase().endsWith('.vtt') ||
-      url.toLowerCase().endsWith('.srt')) {
+  if (format == _TranscriptFormat.vtt || format == _TranscriptFormat.srt) {
     final segments = <Map<String, Object?>>[];
     for (final block
         in source.replaceAll('\r\n', '\n').split(RegExp(r'\n\s*\n'))) {
@@ -222,7 +301,7 @@ Map<String, Object?> _parseTranscriptPayload((String, String?, String) input) {
       if (endMs != null) segment['endMs'] = endMs;
       segments.add(segment);
     }
-    if (segments.isNotEmpty) return {'segments': segments};
+    return {'segments': segments};
   }
   final text = html_parser.parseFragment(source).text?.trim() ?? source.trim();
   return {
@@ -273,6 +352,7 @@ int? _timestampMs(String value) {
   if (hours < 0 ||
       minutes < 0 ||
       minutes >= 60 ||
+      !seconds.isFinite ||
       seconds < 0 ||
       seconds >= 60) {
     return null;

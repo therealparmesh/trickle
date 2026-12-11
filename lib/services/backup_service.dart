@@ -1,4 +1,3 @@
-import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:ui' show Rect;
@@ -17,6 +16,7 @@ import '../core/formatters.dart';
 import '../core/nostr_identifier.dart';
 import '../core/url_identity.dart';
 import '../data/database/app_database.dart';
+import '../data/database/stored_item.dart';
 import '../data/nostr/nostr_event.dart';
 import '../data/security/private_feed_store.dart';
 import 'backup_archive.dart';
@@ -214,23 +214,8 @@ final class BackupService {
     return needsAccess;
   }
 
-  Future<BackupResult?> pickAndImport() {
-    final active = _activeImport;
-    if (active != null) return active;
-    final future = _pickAndImport();
-    _activeImport = future;
-    unawaited(
-      future.then<void>(
-        (_) => _clearActiveImport(future),
-        onError: (Object _, StackTrace _) => _clearActiveImport(future),
-      ),
-    );
-    return future;
-  }
-
-  void _clearActiveImport(Future<BackupResult?> future) {
-    if (identical(_activeImport, future)) _activeImport = null;
-  }
+  Future<BackupResult?> pickAndImport() => _activeImport ??= _pickAndImport()
+      .whenComplete(() => _activeImport = null);
 
   Future<BackupResult?> _pickAndImport() async {
     XFile? picked;

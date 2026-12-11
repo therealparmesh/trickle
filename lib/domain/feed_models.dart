@@ -81,7 +81,9 @@ final class ParsedArticle {
 }
 
 final class ParsedTranscript {
-  const ParsedTranscript({required this.url, this.mimeType});
+  const ParsedTranscript({required this.url, this.mimeType, this.language});
+
+  final String? language;
 
   final Uri url;
   final String? mimeType;

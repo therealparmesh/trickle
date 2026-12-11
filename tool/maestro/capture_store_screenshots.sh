@@ -3,12 +3,8 @@ set -euo pipefail
 
 readonly script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 readonly project_dir="$(cd "$script_dir/../.." && pwd)"
-readonly simulator_id="${1:-$(xcrun simctl list devices booted -j | plutil -extract devices raw -o - - | sed -n 's/.*"udid" : "\([^"]*\)".*/\1/p' | head -1)}"
-
-if [[ -z "$simulator_id" ]]; then
-  echo "No booted iOS Simulator found." >&2
-  exit 1
-fi
+source "$script_dir/simulator.sh"
+simulator_id="$(screenshot_simulator "${1:-}")"
 if ! command -v maestro >/dev/null 2>&1; then
   echo "Maestro is required. Install it with: brew install mobile-dev-inc/tap/maestro" >&2
   exit 1
@@ -50,6 +46,7 @@ xcrun simctl status_bar "$simulator_id" override \
 )
 
 readonly destination_dir="$project_dir/store/apple/screenshots"
+mkdir "$capture_dir/verified"
 for name in 01-home 02-podcast 03-episode 04-unread 05-reader; do
   source="$(find "$capture_dir" -type f -path "*/takeScreenshot/store/apple/screenshots/$name.png" -print -quit)"
   if [[ -z "$source" ]]; then
@@ -61,7 +58,8 @@ for name in 01-home 02-podcast 03-episode 04-unread 05-reader; do
     echo "$name.png is not 1320x2868." >&2
     exit 1
   fi
-  cp "$source" "$destination_dir/$name.png"
+  cp "$source" "$capture_dir/verified/$name.png"
 done
+cp "$capture_dir/verified/"*.png "$destination_dir/"
 
 echo "Updated the five copyright-safe App Store screenshots."

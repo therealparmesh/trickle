@@ -24,6 +24,27 @@ final class HomePage extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    return Scaffold(
+      body: AppBackdrop(
+        child: Column(
+          children: [
+            const _HomeToolbar(),
+            Expanded(
+              child: RefreshIndicator(
+                onRefresh: () => refreshAllFeeds(context, ref),
+                child: CustomScrollView(
+                  physics: const AlwaysScrollableScrollPhysics(),
+                  slivers: _content(context, ref),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  List<Widget> _content(BuildContext context, WidgetRef ref) {
     final episodes = ref.watch(recentEpisodesProvider);
     final articles = ref.watch(recentArticlesProvider);
     final newEpisodeCount = ref.watch(newEpisodeCountProvider).value;
@@ -31,163 +52,148 @@ final class HomePage extends ConsumerWidget {
     final hasPodcasts =
         ref.watch(podcastFeedsProvider).value?.isNotEmpty == true;
     final hasFeeds = ref.watch(readerFeedsProvider).value?.isNotEmpty == true;
-    return Scaffold(
-      body: AppBackdrop(
-        child: RefreshIndicator(
-          onRefresh: () => refreshAllFeeds(context, ref),
-          child: CustomScrollView(
-            physics: const AlwaysScrollableScrollPhysics(),
-            slivers: [
-              SliverToBoxAdapter(child: _HomeToolbar()),
-              if (episodes.value?.isNotEmpty == true)
-                SliverToBoxAdapter(
-                  child: _SeeAll(
-                    label: 'See all episodes',
-                    onPressed: () => context.push('/podcasts'),
+    return [
+      if (episodes.value?.isNotEmpty == true)
+        SliverToBoxAdapter(
+          child: _SeeAll(
+            label: 'See all episodes',
+            onPressed: () => context.push('/podcasts'),
+          ),
+        ),
+      episodes.when(
+        data: (items) => items.isEmpty
+            ? SliverToBoxAdapter(
+                child: _HomeEmptyCard(
+                  message: hasPodcasts
+                      ? 'No episodes yet. Check your podcasts for refresh errors.'
+                      : 'Find a podcast to start listening',
+                  color: AppConstants.cyan,
+                  icon: hasPodcasts
+                      ? Icons.podcasts_rounded
+                      : Icons.add_circle_outline_rounded,
+                  onTap: () => context.push(
+                    hasPodcasts ? '/podcasts?tab=podcasts' : '/podcast-search',
                   ),
                 ),
-              episodes.when(
-                data: (items) => items.isEmpty
-                    ? SliverToBoxAdapter(
-                        child: _HomeEmptyCard(
-                          message: hasPodcasts
-                              ? 'No episodes yet. Check your podcasts for refresh errors.'
-                              : 'Find a podcast to start listening',
-                          color: AppConstants.cyan,
-                          icon: hasPodcasts
-                              ? Icons.podcasts_rounded
-                              : Icons.add_circle_outline_rounded,
-                          onTap: () => context.push(
-                            hasPodcasts
-                                ? '/podcasts?tab=podcasts'
-                                : '/podcast-search',
-                          ),
-                        ),
-                      )
-                    : SliverToBoxAdapter(child: _RecentStrip(episodes: items)),
-                loading: () => const SliverToBoxAdapter(
-                  child: SizedBox(
-                    height: 272,
-                    child: LoadingView(label: 'Loading episodes'),
-                  ),
-                ),
-                error: (error, _) => SliverToBoxAdapter(
-                  child: ErrorView(
-                    friendlyError(error),
-                    title: 'Couldn’t load episodes',
-                    onRetry: () => ref.invalidate(recentEpisodesProvider),
-                  ),
-                ),
-              ),
-              SliverToBoxAdapter(
-                child: SectionHeader(
-                  'Library',
-                  action: 'Add',
-                  actionIcon: Icons.add_rounded,
-                  actionSemanticLabel: 'Add to library',
-                  onAction: () =>
-                      showAddFeedSheet(context, includePodcasts: true),
-                ),
-              ),
-              SliverToBoxAdapter(
-                child: LibraryShortcutGrid(
-                  children: [
-                    LibraryShortcut(
-                      icon: Icons.podcasts_rounded,
-                      label: 'Podcasts',
-                      badge: newEpisodeCount,
-                      badgeNoun: 'new episode',
-                      onTap: () => context.push('/podcasts?tab=podcasts'),
-                    ),
-                    LibraryShortcut(
-                      icon: Icons.dynamic_feed_outlined,
-                      label: 'Feeds',
-                      badge: unreadFeedItemCount,
-                      badgeNoun: 'unread item',
-                      color: AppConstants.magenta,
-                      onTap: () => context.push('/reader?tab=feeds'),
-                    ),
-                    LibraryShortcut(
-                      icon: Icons.queue_music_rounded,
-                      label: 'Up next',
-                      onTap: () => context.push('/queue'),
-                    ),
-                    LibraryShortcut(
-                      icon: Icons.arrow_downward_rounded,
-                      label: 'Downloads',
-                      onTap: () => context.push('/downloads'),
-                    ),
-                    LibraryShortcut(
-                      icon: Icons.bookmark_outline_rounded,
-                      label: 'Saved episodes',
-                      onTap: () => context.push('/saved'),
-                    ),
-                    LibraryShortcut(
-                      icon: Icons.bookmark_outline_rounded,
-                      label: 'Saved articles',
-                      color: AppConstants.magenta,
-                      onTap: () => context.push('/saved?tab=articles'),
-                    ),
-                  ],
-                ),
-              ),
-              if (articles.value?.isNotEmpty == true)
-                SliverToBoxAdapter(
-                  child: _SeeAll(
-                    label: 'See all feed items',
-                    onPressed: () => context.push('/reader?filter=all'),
-                  ),
-                ),
-              articles.when(
-                data: (items) => items.isEmpty
-                    ? SliverToBoxAdapter(
-                        child: _HomeEmptyCard(
-                          message: hasFeeds
-                              ? 'No feed items yet. Check your feeds for refresh errors.'
-                              : 'Add a feed to start reading',
-                          color: AppConstants.magenta,
-                          icon: hasFeeds
-                              ? Icons.dynamic_feed_outlined
-                              : Icons.add_circle_outline_rounded,
-                          onTap: () async {
-                            if (hasFeeds) {
-                              await context.push<void>('/reader?tab=feeds');
-                            } else {
-                              await showDialog<void>(
-                                context: context,
-                                builder: (_) => const AddFeedDialog(),
-                              );
-                            }
-                          },
-                        ),
-                      )
-                    : StableSliverList(
-                        items: items,
-                        itemId: (item) => item.id,
-                        itemBuilder: (context, item) => ArticleTile(item),
-                      ),
-                loading: () => const SliverToBoxAdapter(
-                  child: SizedBox(
-                    height: 100,
-                    child: LoadingView(label: 'Loading feed items'),
-                  ),
-                ),
-                error: (error, _) => SliverToBoxAdapter(
-                  child: ErrorView(
-                    friendlyError(error),
-                    title: 'Couldn’t load feed items',
-                    onRetry: () => ref.invalidate(recentArticlesProvider),
-                  ),
-                ),
-              ),
-              const SliverPadding(
-                padding: EdgeInsets.only(bottom: AppSpacing.xl),
-              ),
-            ],
+              )
+            : SliverToBoxAdapter(child: _RecentStrip(episodes: items)),
+        loading: () => const SliverToBoxAdapter(
+          child: SizedBox(
+            height: 272,
+            child: LoadingView(label: 'Loading episodes'),
+          ),
+        ),
+        error: (error, _) => SliverToBoxAdapter(
+          child: ErrorView(
+            friendlyError(error),
+            title: 'Couldn’t load episodes',
+            onRetry: () => ref.invalidate(recentEpisodesProvider),
           ),
         ),
       ),
-    );
+      SliverToBoxAdapter(
+        child: SectionHeader(
+          'Library',
+          action: 'Add',
+          actionIcon: Icons.add_rounded,
+          actionSemanticLabel: 'Add to library',
+          onAction: () => showAddFeedSheet(context, includePodcasts: true),
+        ),
+      ),
+      SliverToBoxAdapter(
+        child: LibraryShortcutGrid(
+          children: [
+            LibraryShortcut(
+              icon: Icons.podcasts_rounded,
+              label: 'Podcasts',
+              badge: newEpisodeCount,
+              badgeNoun: 'new episode',
+              onTap: () => context.push('/podcasts?tab=podcasts'),
+            ),
+            LibraryShortcut(
+              icon: Icons.dynamic_feed_outlined,
+              label: 'Feeds',
+              badge: unreadFeedItemCount,
+              badgeNoun: 'unread item',
+              color: AppConstants.magenta,
+              onTap: () => context.push('/reader?tab=feeds'),
+            ),
+            LibraryShortcut(
+              icon: Icons.queue_music_rounded,
+              label: 'Up next',
+              onTap: () => context.push('/queue'),
+            ),
+            LibraryShortcut(
+              icon: Icons.arrow_downward_rounded,
+              label: 'Downloads',
+              onTap: () => context.push('/downloads'),
+            ),
+            LibraryShortcut(
+              icon: Icons.bookmark_outline_rounded,
+              label: 'Saved episodes',
+              onTap: () => context.push('/saved'),
+            ),
+            LibraryShortcut(
+              icon: Icons.bookmark_outline_rounded,
+              label: 'Saved articles',
+              color: AppConstants.magenta,
+              onTap: () => context.push('/saved?tab=articles'),
+            ),
+          ],
+        ),
+      ),
+      if (articles.value?.isNotEmpty == true)
+        SliverToBoxAdapter(
+          child: _SeeAll(
+            label: 'See all feed items',
+            accent: AppConstants.magenta,
+            onPressed: () => context.push('/reader?filter=all'),
+          ),
+        ),
+      articles.when(
+        data: (items) => items.isEmpty
+            ? SliverToBoxAdapter(
+                child: _HomeEmptyCard(
+                  message: hasFeeds
+                      ? 'No feed items yet. Check your feeds for refresh errors.'
+                      : 'Add a feed to start reading',
+                  color: AppConstants.magenta,
+                  icon: hasFeeds
+                      ? Icons.dynamic_feed_outlined
+                      : Icons.add_circle_outline_rounded,
+                  onTap: () async {
+                    if (hasFeeds) {
+                      await context.push<void>('/reader?tab=feeds');
+                    } else {
+                      await showDialog<void>(
+                        context: context,
+                        builder: (_) => const AddFeedDialog(),
+                      );
+                    }
+                  },
+                ),
+              )
+            : StableSliverList(
+                items: items,
+                itemId: (item) => item.id,
+                itemBuilder: (context, item) => ArticleTile(item),
+              ),
+        loading: () => const SliverToBoxAdapter(
+          child: SizedBox(
+            height: 100,
+            child: LoadingView(label: 'Loading feed items'),
+          ),
+        ),
+        error: (error, _) => SliverToBoxAdapter(
+          child: ErrorView(
+            friendlyError(error),
+            title: 'Couldn’t load feed items',
+            onRetry: () => ref.invalidate(recentArticlesProvider),
+          ),
+        ),
+      ),
+      const SliverPadding(padding: EdgeInsets.only(bottom: AppSpacing.xl)),
+    ];
   }
 }
 
@@ -233,6 +239,8 @@ final class _HomeEmptyCard extends StatelessWidget {
 }
 
 final class _HomeToolbar extends StatelessWidget {
+  const _HomeToolbar();
+
   @override
   Widget build(BuildContext context) {
     return SafeArea(
@@ -507,7 +515,7 @@ final class _RecentEpisodeCard extends ConsumerWidget {
                                 EpisodeArtwork(
                                   episode: episode,
                                   size: AppSizes.control,
-                                  radius: 4,
+                                  radius: AppSpacing.xs,
                                 ),
                                 const SizedBox(width: AppSpacing.md),
                                 Expanded(child: source),
@@ -522,7 +530,7 @@ final class _RecentEpisodeCard extends ConsumerWidget {
                             EpisodeArtwork(
                               episode: episode,
                               size: AppSizes.control,
-                              radius: 4,
+                              radius: AppSpacing.xs,
                             ),
                             const SizedBox(width: AppSpacing.md),
                             Expanded(
@@ -569,7 +577,12 @@ final class _RecentEpisodeCard extends ConsumerWidget {
 }
 
 final class _SeeAll extends StatelessWidget {
-  const _SeeAll({required this.label, required this.onPressed});
+  const _SeeAll({
+    required this.label,
+    required this.onPressed,
+    this.accent = AppConstants.cyan,
+  });
+  final Color accent;
 
   final String label;
   final VoidCallback onPressed;
@@ -590,7 +603,11 @@ final class _SeeAll extends StatelessWidget {
           button: true,
           excludeSemantics: true,
           onTap: onPressed,
-          child: TextButton(onPressed: onPressed, child: Text(label)),
+          child: TextButton(
+            style: TextButton.styleFrom(foregroundColor: accent),
+            onPressed: onPressed,
+            child: Text(label),
+          ),
         ),
       ),
     );

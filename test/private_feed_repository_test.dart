@@ -426,6 +426,10 @@ void main() {
       expect(retained.subscribed, isFalse);
       expect(retained.isPrivate, isTrue);
       expect(cached.enclosureUrl, 'private-media://${cached.id}');
+      final transcript = await (database.select(
+        database.transcripts,
+      )..where((row) => row.episodeId.equals(cached.id))).getSingle();
+      expect(transcript.url, 'https://example.test/transcript');
       expect(
         await privateFeeds.readMediaUrl(cached.id),
         preview.feed.episodes.single.enclosureUrl,
@@ -1596,6 +1600,192 @@ void main() {
       18000,
     );
   });
+
+  Future<void> changeAddress(
+    Feed feed,
+    String to, {
+    bool forcePrivate = false,
+  }) => repository.updateFeedSettings(
+    feed.id,
+    addressChange: (from: feed.feedUrl, to: to, forcePrivate: forcePrivate),
+    autoDownload: feed.autoDownload,
+    autoDownloadLimit: feed.autoDownloadLimit,
+    notifications: true,
+    introSkipMs: feed.introSkipMs,
+    outroSkipMs: feed.outroSkipMs,
+    autoQueue: feed.autoQueue,
+    category: 'News',
+  );
+
+  test(
+    'changing a podcast URL skips automation for the back catalog only',
+    () async {
+      network.close();
+      final adapter = _RotatingFeedAdapter();
+      network = SafeNetworkClient.forTesting(
+        Dio()..httpClientAdapter = adapter,
+        addressValidator: (_) async {},
+      );
+      repository = FeedRepository(
+        database: database,
+        network: network,
+        privateFeeds: privateFeeds,
+      );
+      final feed = await repository.subscribe(
+        'https://example.test/original.xml',
+      );
+      await database
+          .update(database.feeds)
+          .write(
+            const FeedsCompanion(
+              autoQueue: Value(true),
+              autoDownload: Value(true),
+            ),
+          );
+      adapter.episodeNumbers = [42, 41];
+      await changeAddress(
+        (await database.feedById(feed.id))!,
+        'https://example.test/moved.xml',
+      );
+      final catalog = await database.select(database.episodes).get();
+      expect(catalog, hasLength(2));
+      expect(catalog.every((episode) => episode.automationApplied), isTrue);
+
+      adapter.episodeNumbers = [43, 42, 41];
+      expect(
+        await repository.refreshFeed((await database.feedById(feed.id))!),
+        isTrue,
+      );
+      final refreshed = await database.select(database.episodes).get();
+      expect(refreshed, hasLength(3));
+      final pending = refreshed.where((episode) => !episode.automationApplied);
+      expect(catalog.map((e) => e.id), isNot(contains(pending.single.id)));
+    },
+  );
+
+  test(
+    'moving an article feed keeps the same saved item and saves preferences',
+    () async {
+      final feed = await repository.subscribe(
+        'https://example.test/articles.xml',
+      );
+      final article = await database.select(database.articles).getSingle();
+      await database
+          .update(database.articles)
+          .write(const ArticlesCompanion(starred: Value(true)));
+      const url = 'https://news.example.test/articles.xml';
+      await changeAddress(feed, url);
+      final updated = await database.select(database.feeds).getSingle();
+      expect(updated.id, feed.id);
+      expect(updated.feedUrl, url);
+      expect(updated.category, 'News');
+      expect(updated.notifications, isTrue);
+      final saved = await database.select(database.articles).getSingle();
+      expect(saved.id, article.id);
+      expect(saved.starred, isTrue);
+      await expectLater(
+        changeAddress(feed, 'https://stale.example.test/articles.xml'),
+        throwsA(isA<FeedParseException>()),
+      );
+      expect((await database.feedById(feed.id))!.feedUrl, url);
+    },
+  );
+
+  test('podcast URL changes preserve progress and migrate signed URLs to secure storage', () async {
+    final feed = await repository.subscribe('https://example.test/feed.xml');
+    final episode = await database.select(database.episodes).getSingle();
+    await database
+        .into(database.playbackProgresses)
+        .insert(
+          PlaybackProgressesCompanion.insert(
+            episodeId: episode.id,
+            positionMs: const Value(1234),
+            updatedAt: DateTime.now(),
+          ),
+        );
+    await changeAddress(feed, 'example.test/moved.xml');
+    final moved = await database.select(database.feeds).getSingle();
+    expect(moved.feedUrl, 'https://example.test/moved.xml');
+    const signed = 'https://example.test/moved.xml?token=SECRET';
+    await changeAddress(moved, signed);
+    final updated = await database.select(database.feeds).getSingle();
+    expect(updated.id, feed.id);
+    expect(updated.isPrivate, isTrue);
+    expect(updated.feedUrl, startsWith('private://'));
+    expect(
+      (await privateFeeds.read(updated.credentialRef!))!.url.toString(),
+      signed,
+    );
+    expect(
+      (await database.select(database.episodes).getSingle()).id,
+      episode.id,
+    );
+    expect(
+      (await database.watchPlaybackProgressForEpisode(episode.id).first)
+          ?.positionMs,
+      1234,
+    );
+  });
+
+  test('invalid, duplicate and mismatched sources leave URLs and preferences unchanged', () async {
+    final feed = await repository.subscribe('https://example.test/feed.xml');
+    final other = await repository.subscribe('https://example.test/other.xml');
+    for (final url in [
+      '',
+      'https://user:pass@example.test/private',
+      'https://example.test/articles.xml',
+      'https://example.test/retired.xml',
+      other.feedUrl,
+    ]) {
+      await expectLater(
+        changeAddress(feed, url),
+        throwsA(isA<TrickleException>()),
+      );
+      expect(await database.feedById(feed.id), feed);
+    }
+    final reader = await repository.subscribe(
+      'https://example.test/articles.xml',
+    );
+    await expectLater(
+      changeAddress(reader, 'https://example.test/podcast.xml'),
+      throwsA(isA<FeedParseException>()),
+    );
+    expect(await database.feedById(reader.id), reader);
+  });
+
+  test(
+    'URL edits can protect an opaque path and reject a discovered duplicate',
+    () async {
+      final feed = await repository.subscribe('https://example.test/old.xml');
+      final other = await repository.subscribe('https://example.test/feed.xml');
+      final dio = Dio()
+        ..httpClientAdapter = _FeedAdapter(feedPage: '/discover');
+      network.close();
+      network = SafeNetworkClient.forTesting(
+        dio,
+        addressValidator: (_) async {},
+      );
+      repository = FeedRepository(
+        database: database,
+        network: network,
+        privateFeeds: privateFeeds,
+      );
+      await expectLater(
+        changeAddress(feed, 'https://example.test/discover'),
+        throwsA(isA<FeedParseException>()),
+      );
+      expect(await database.feedById(feed.id), feed);
+      expect(await database.feedById(other.id), other);
+      const address = 'https://example.test/personal/opaque/feed.xml';
+      await changeAddress(feed, address, forcePrivate: true);
+      final updated = (await database.feedById(feed.id))!;
+      expect(updated.feedUrl, startsWith('private://'));
+      expect(
+        (await privateFeeds.read(updated.credentialRef!))!.url.toString(),
+        address,
+      );
+    },
+  );
 
   test('updates private access without replacing local state', () async {
     final feed = await repository.subscribe(

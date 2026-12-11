@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../app/app_providers.dart';
 import '../../core/constants.dart';
 import '../../core/errors.dart';
+import '../../core/serial_operations.dart';
 import '../../services/opml_service.dart';
 import '../widgets/common.dart';
 
@@ -25,7 +26,7 @@ final class SettingsPage extends ConsumerStatefulWidget {
 
 class _SettingsPageState extends ConsumerState<SettingsPage> {
   final Set<_SettingsAction> _busyActions = {};
-  Future<void> _settingsWriteTail = Future<void>.value();
+  final _settingsWrites = SerialOperations();
   String? _refreshProgress;
   String? _opmlProgress;
 
@@ -36,8 +37,6 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
     final refreshState = ref.watch(refreshIntervalProvider);
     final imagesState = ref.watch(remoteImagesProvider);
     final readerScaleState = ref.watch(readerTextScaleProvider);
-    final audio = ref.read(audioHandlerProvider);
-    final downloads = ref.read(downloadCoordinatorProvider);
     final settings = ref.read(settingsRepositoryProvider);
     final speed = speedState.value ?? AppConstants.defaultSpeed;
     final autoDelete = autoDeleteState.value ?? AutoDeletePolicy.after1Day;
@@ -58,12 +57,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
           child: ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: 760),
             child: ListView(
-              padding: const EdgeInsets.fromLTRB(
-                AppSpacing.lg,
-                AppSpacing.sm,
-                AppSpacing.lg,
-                48,
-              ),
+              padding: AppInsets.page,
               children: [
                 if (settingsError != null)
                   InlineErrorView(
@@ -81,8 +75,10 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                       const SizedBox(height: AppSpacing.sm),
                       PlaybackSpeedSelector(
                         selected: speed,
-                        onSelected: (value) =>
-                            _runSilent(() => audio.setSpeed(value / 100)),
+                        onSelected: (value) async {
+                          final audio = ref.read(audioHandlerProvider);
+                          await _runSilent(() => audio.setSpeed(value / 100));
+                        },
                       ),
                       const SizedBox(height: AppSpacing.lg),
                       AdaptiveDropdownField<AutoDeletePolicy>(
@@ -102,6 +98,9 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                             .toList(),
                         onChanged: (value) async {
                           if (value == null) return;
+                          final downloads = ref.read(
+                            downloadCoordinatorProvider,
+                          );
                           await _runSilent(() async {
                             await settings.setAutoDelete(value);
                             await downloads.cleanupPlayed();
@@ -426,13 +425,8 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
   }
 
   Future<void> _runSilent(Future<void> Function() action) async {
-    final result = _settingsWriteTail.then((_) => action());
-    _settingsWriteTail = result.then<void>(
-      (_) {},
-      onError: (Object _, StackTrace _) {},
-    );
     try {
-      await result;
+      await _settingsWrites.run(action);
     } on Object catch (error) {
       if (mounted) showErrorSnackBar(context, error);
     }
@@ -450,10 +444,13 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
   Future<OpmlScope?> _chooseOpmlScope({bool importing = false}) {
     return showModalBottomSheet<OpmlScope>(
       context: context,
-      showDragHandle: true,
+      useRootNavigator: true,
+      useSafeArea: true,
+      isScrollControlled: true,
       builder: (context) => SafeArea(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
+        child: ListView(
+          shrinkWrap: true,
+          padding: EdgeInsets.zero,
           children: [
             ListTile(
               title: Text(

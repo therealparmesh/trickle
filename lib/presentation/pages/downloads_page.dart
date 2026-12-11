@@ -8,6 +8,7 @@ import '../../core/errors.dart';
 import '../../core/formatters.dart';
 import '../../data/database/app_database.dart';
 import '../widgets/common.dart';
+import '../widgets/item_actions_menu.dart';
 import '../widgets/stable_sliver_list.dart';
 import '../widgets/episode_playback_button.dart';
 
@@ -83,12 +84,7 @@ final class _DownloadsPageState extends ConsumerState<DownloadsPage> {
                           ),
                         ),
                         SliverPadding(
-                          padding: const EdgeInsets.fromLTRB(
-                            AppSpacing.lg,
-                            0,
-                            AppSpacing.lg,
-                            AppSpacing.xxl,
-                          ),
+                          padding: const EdgeInsets.only(bottom: AppSpacing.xl),
                           sliver: StableSliverList(
                             items: items,
                             itemId: (item) => item.episodeId,
@@ -120,34 +116,16 @@ final class _DownloadsPageState extends ConsumerState<DownloadsPage> {
   Future<void> _runBulkAction(_DownloadsAction action) async {
     if (_busy) return;
     final removeAll = action == _DownloadsAction.removeAll;
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: Text(
-          removeAll ? 'Remove all downloads?' : 'Remove played downloads?',
-        ),
-        content: Text(
-          removeAll
-              ? 'Current downloads will be canceled. Episodes remain in your library.'
-              : 'Played downloads marked Keep will remain on this device.',
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context, false),
-            child: const Text('Cancel'),
-          ),
-          FilledButton(
-            style: FilledButton.styleFrom(
-              backgroundColor: AppConstants.danger,
-              foregroundColor: AppConstants.background,
-            ),
-            onPressed: () => Navigator.pop(context, true),
-            child: const Text('Remove'),
-          ),
-        ],
-      ),
+    final confirmed = await confirmAction(
+      context,
+      title: removeAll ? 'Remove all downloads?' : 'Remove played downloads?',
+      message: removeAll
+          ? 'Current downloads will be canceled. Episodes remain in your library.'
+          : 'Played downloads marked Keep will remain on this device.',
+      confirmLabel: 'Remove',
+      destructive: true,
     );
-    if (confirmed != true || !mounted) return;
+    if (!confirmed || !mounted) return;
     setState(() => _busy = true);
     try {
       final coordinator = ref.read(downloadCoordinatorProvider);
@@ -208,7 +186,9 @@ final class _StorageSummary extends StatelessWidget {
   }
 }
 
-final class _DownloadRow extends ConsumerStatefulWidget {
+enum _DownloadAction { pause, resume, keep, delete }
+
+final class _DownloadRow extends ConsumerWidget {
   _DownloadRow(this.download, {required this.episode})
     : super(key: ValueKey(download.episodeId));
 
@@ -216,41 +196,85 @@ final class _DownloadRow extends ConsumerStatefulWidget {
   final Episode? episode;
 
   @override
-  ConsumerState<_DownloadRow> createState() => _DownloadRowState();
-}
-
-final class _DownloadRowState extends ConsumerState<_DownloadRow>
-    with AutomaticKeepAliveClientMixin {
-  bool _busy = false;
-  bool _menuOpen = false;
-
-  @override
-  bool get wantKeepAlive => _busy || _menuOpen;
-
-  void _setMenuOpen(bool value) {
-    _menuOpen = value;
-    updateKeepAlive();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    super.build(context);
-    final download = widget.download;
-    final episode = widget.episode;
+  Widget build(BuildContext context, WidgetRef ref) {
+    final value = episode;
     final state = DownloadState
         .values[download.status.clamp(0, DownloadState.values.length - 1)];
     final total = download.totalBytes ?? 0;
-    final progress = total <= 0
-        ? null
-        : (download.bytesDownloaded / total).clamp(0.0, 1.0);
-    Widget row(Episode? value, {String? fallbackTitle}) => ListTile(
-      contentPadding: const EdgeInsets.symmetric(horizontal: AppSpacing.sm),
+    final showProgress =
+        total > 0 &&
+        (state == DownloadState.running || state == DownloadState.paused);
+    final stackActions =
+        MediaQuery.sizeOf(context).width < 360 ||
+        MediaQuery.textScalerOf(context).scale(16) > 24;
+    final actions = Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        if (value != null) EpisodePlaybackButton(episode: value),
+        ItemActionsMenu<_DownloadAction>(
+          tooltip: 'Download actions',
+          icon: Icons.more_vert_rounded,
+          onSelected: (action) {
+            final coordinator = ref.read(downloadCoordinatorProvider);
+            final id = download.episodeId;
+            return switch (action) {
+              _DownloadAction.pause => coordinator.pause(id),
+              _DownloadAction.resume => coordinator.resume(id),
+              _DownloadAction.keep => coordinator.setKeep(id, !download.keep),
+              _DownloadAction.delete => coordinator.delete(id),
+            };
+          },
+          itemBuilder: (_) => [
+            if (state == DownloadState.running || state == DownloadState.queued)
+              const PopupMenuItem(
+                value: _DownloadAction.pause,
+                child: Text('Pause'),
+              ),
+            if (state == DownloadState.paused ||
+                state == DownloadState.failed ||
+                state == DownloadState.canceled)
+              PopupMenuItem(
+                value: _DownloadAction.resume,
+                child: Text(
+                  state == DownloadState.paused
+                      ? 'Resume download'
+                      : 'Retry download',
+                ),
+              ),
+            if (state == DownloadState.complete)
+              PopupMenuItem(
+                value: _DownloadAction.keep,
+                child: Text(
+                  download.keep ? 'Allow automatic removal' : 'Keep download',
+                ),
+              ),
+            PopupMenuItem(
+              value: _DownloadAction.delete,
+              child: Text(
+                state == DownloadState.running || state == DownloadState.queued
+                    ? 'Cancel download'
+                    : 'Remove download',
+              ),
+            ),
+          ],
+        ),
+      ],
+    );
+    return ListTile(
+      contentPadding: const EdgeInsets.symmetric(
+        horizontal: AppSpacing.lg,
+        vertical: AppSpacing.xs,
+      ),
       onTap: value == null ? null : () => context.push('/episode/${value.id}'),
       leading: value == null
-          ? const Artwork(size: AppSizes.artwork, radius: 4)
-          : EpisodeArtwork(episode: value, size: AppSizes.artwork, radius: 4),
+          ? const Artwork(size: AppSizes.artwork, radius: AppSpacing.xs)
+          : EpisodeArtwork(
+              episode: value,
+              size: AppSizes.artwork,
+              radius: AppSpacing.xs,
+            ),
       title: EpisodeTitle(
-        title: value?.title ?? fallbackTitle ?? 'Unavailable episode',
+        title: value?.title ?? 'Unavailable episode',
         explicit: value?.explicit ?? false,
         maxLines: 2,
       ),
@@ -258,95 +282,19 @@ final class _DownloadRowState extends ConsumerState<_DownloadRow>
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text(_stateLabel(state, download)),
-          if (progress != null) ...[
+          if (showProgress) ...[
             const SizedBox(height: AppSpacing.sm),
-            LinearProgressIndicator(value: progress, minHeight: 3),
+            LinearProgressIndicator(
+              value: (download.bytesDownloaded / total).clamp(0.0, 1.0),
+              minHeight: 3,
+            ),
           ],
+          if (stackActions)
+            Align(alignment: Alignment.centerRight, child: actions),
         ],
       ),
-      trailing: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          if (value != null) EpisodePlaybackButton(episode: value),
-          PopupMenuButton<String>(
-            tooltip: 'Download actions',
-            enabled: !_busy,
-            icon: _busy
-                ? const SizedBox.square(
-                    dimension: AppSizes.progressIndicator,
-                    child: CircularProgressIndicator(strokeWidth: 2),
-                  )
-                : const Icon(Icons.more_vert_rounded),
-            onSelected: (action) => _runAction(action, download),
-            onOpened: () => _setMenuOpen(true),
-            onCanceled: () => _setMenuOpen(false),
-            itemBuilder: (_) => [
-              if (state == DownloadState.running ||
-                  state == DownloadState.queued)
-                const PopupMenuItem(value: 'pause', child: Text('Pause')),
-              if (state == DownloadState.paused ||
-                  state == DownloadState.failed)
-                PopupMenuItem(
-                  value: 'resume',
-                  child: Text(
-                    state == DownloadState.paused
-                        ? 'Resume download'
-                        : 'Retry download',
-                  ),
-                ),
-              if (state == DownloadState.canceled)
-                const PopupMenuItem(
-                  value: 'resume',
-                  child: Text('Retry download'),
-                ),
-              if (state == DownloadState.complete)
-                PopupMenuItem(
-                  value: 'keep',
-                  child: Text(
-                    download.keep ? 'Allow automatic removal' : 'Keep download',
-                  ),
-                ),
-              PopupMenuItem(
-                value: 'delete',
-                child: Text(
-                  state == DownloadState.running ||
-                          state == DownloadState.queued
-                      ? 'Cancel download'
-                      : 'Remove download',
-                ),
-              ),
-            ],
-          ),
-        ],
-      ),
+      trailing: stackActions ? null : actions,
     );
-    return row(episode, fallbackTitle: 'Unavailable episode');
-  }
-
-  Future<void> _runAction(String action, MediaDownload download) async {
-    if (_busy) return;
-    setState(() => _busy = true);
-    _setMenuOpen(false);
-    try {
-      final coordinator = ref.read(downloadCoordinatorProvider);
-      switch (action) {
-        case 'pause':
-          await coordinator.pause(download.episodeId);
-        case 'resume':
-          await coordinator.resume(download.episodeId);
-        case 'keep':
-          await coordinator.setKeep(download.episodeId, !download.keep);
-        case 'delete':
-          await coordinator.delete(download.episodeId);
-      }
-    } on Object catch (error) {
-      if (mounted) showErrorSnackBar(context, error);
-    } finally {
-      if (mounted) {
-        setState(() => _busy = false);
-        updateKeepAlive();
-      }
-    }
   }
 
   String _stateLabel(DownloadState state, MediaDownload download) {

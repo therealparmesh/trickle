@@ -5,7 +5,6 @@ import 'package:sqlite3/sqlite3.dart';
 import 'package:trickle/core/content_filters.dart';
 import 'package:trickle/core/constants.dart';
 import 'package:trickle/data/database/app_database.dart';
-import 'package:trickle/services/notification_service.dart';
 
 void main() {
   late AppDatabase database;
@@ -20,26 +19,125 @@ void main() {
 
   tearDown(() => database.close());
 
-  test('refresh notifications count only new items in eligible subscriptions', () async {
-    await database.customStatement(
-      "INSERT INTO feeds(id,title,feed_url,created_at,updated_at,notifications) VALUES ('feed','Feed','https://example.test',1,1,1), ('muted','Muted','https://muted.test',1,1,0)",
-    );
-    Future<void> addArticle(String id, String feed) => database.customStatement(
-      'INSERT INTO articles(id,feed_id,title,discovered_at) VALUES (?,?,?,100)',
-      [id, feed, id],
-    );
-    await addArticle('already-seen', 'feed');
-    final now = DateTime.fromMillisecondsSinceEpoch(100999, isUtc: true);
-    final window = await RefreshNotificationWindow.open(database, now: now);
-    await addArticle('new', 'feed');
-    await addArticle('silent', 'muted');
-    await database.customStatement(
-      "INSERT INTO episodes(id,feed_id,title,enclosure_url,discovered_at) VALUES ('new','feed','New','https://example.test/new.mp3',100)",
-    );
-    expect(await window.counts(), (episodes: 1, articles: 1));
-    final next = await RefreshNotificationWindow.open(database, now: now);
-    expect(await next.counts(), (episodes: 0, articles: 0));
+  test('ID batches preserve every ID across SQLite parameter boundaries', () {
+    for (final count in [0, 1, 400, 401, 800, 801]) {
+      final ids = List.generate(count, (i) => 'id-$i');
+      final batches = AppDatabase.idBatches(ids).toList();
+      expect(batches.expand((batch) => batch), orderedEquals(ids));
+      expect(
+        batches.map((batch) => batch.length),
+        everyElement(inInclusiveRange(1, 400)),
+      );
+    }
   });
+
+  test(
+    'source filters match Unicode case and treat SQL wildcards literally',
+    () async {
+      await database.customStatement(
+        "INSERT INTO feeds(id,title,feed_url,created_at,updated_at) VALUES ('feed','Feed','https://example.test',1,1)",
+      );
+      await database.customStatement(
+        "INSERT INTO articles(id,feed_id,title,discovered_at) VALUES ('item','feed','ÉCOLE 1000',1)",
+      );
+      await database.customStatement(
+        "INSERT INTO episodes(id,feed_id,title,enclosure_url,discovered_at) VALUES ('item','feed','ÉCOLE 1000','https://example.test/item.mp3',1)",
+      );
+      for (final (query, count) in [
+        ('école', 1),
+        ('ÉCOLE', 1),
+        ('100%', 0),
+        ('_', 0),
+      ]) {
+        expect(
+          await database
+              .watchFilteredArticles(
+                feedId: 'feed',
+                limit: 10,
+                sort: ContentSort.newest,
+                filter: ArticleFeedFilter.all,
+                query: query,
+              )
+              .first,
+          hasLength(count),
+        );
+        expect(
+          await database
+              .watchFilteredEpisodeCountForFeed(
+                feedId: 'feed',
+                filter: EpisodeFeedFilter.all,
+                query: query,
+              )
+              .first,
+          count,
+        );
+      }
+    },
+  );
+
+  test(
+    'version 12 upgrade keeps feed addresses and preference revisions',
+    () async {
+      await database.close();
+      final db = sqlite3.openInMemory();
+      addTearDown(db.close);
+      AppDatabase open() => AppDatabase.forTesting(
+        NativeDatabase.opened(db, closeUnderlyingOnClose: false),
+      );
+      database = open();
+      await database.customStatement(
+        "INSERT INTO feeds(id,title,feed_url,created_at,updated_at,preferences_updated_ms) VALUES ('id','Feed','https://example.test/feed',1,10,5000)",
+      );
+      await database.close();
+      db.execute('ALTER TABLE feeds DROP COLUMN address_updated_ms');
+      db.userVersion = 12;
+      database = open();
+      final feed = await database.select(database.feeds).getSingle();
+      expect(feed.feedUrl, 'https://example.test/feed');
+      expect(feed.preferencesUpdatedMs, 5000);
+      expect(feed.addressUpdatedMs, isNull);
+    },
+  );
+
+  test(
+    'version 11 upgrade keeps preferences, downloads and transcript text',
+    () async {
+      await database.close();
+      final db = sqlite3.openInMemory();
+      addTearDown(db.close);
+      AppDatabase open() => AppDatabase.forTesting(
+        NativeDatabase.opened(db, closeUnderlyingOnClose: false),
+      );
+      database = open();
+      await database.customStatement(
+        "INSERT INTO feeds(id,title,feed_url,created_at,updated_at,notifications) VALUES ('feed','Feed','https://example.test',1,10,1)",
+      );
+      await database.customStatement(
+        "INSERT INTO episodes(id,feed_id,title,enclosure_url,discovered_at) VALUES ('item','feed','Item','https://example.test/item.mp3',1)",
+      );
+      await database.customStatement(
+        "INSERT INTO media_downloads(episode_id,task_id,updated_at) VALUES ('item','task',1)",
+      );
+      await database.customStatement(
+        "INSERT INTO transcripts(id,episode_id,url,content) VALUES ('t','item','https://example.test/t','Text')",
+      );
+      await database.close();
+      _removeVersion12Columns(db);
+      db.userVersion = 11;
+      database = open();
+      final feed = await database.select(database.feeds).getSingle();
+      expect(feed.preferencesUpdatedMs, 10000);
+      expect(feed.notifications, isTrue);
+      expect(
+        (await database.select(database.mediaDownloads).getSingle()).automatic,
+        isFalse,
+      );
+      expect(
+        (await database.select(database.transcripts).getSingle()).content,
+        'Text',
+      );
+    },
+  );
 
   test(
     'source artwork is bounded, ordered, and excludes content warnings',
@@ -219,6 +317,7 @@ void main() {
         "INSERT INTO queue_entries(id,episode_id,sort_key,added_at) VALUES ('queued','episode',1024,1)",
       );
       await database.close();
+      _removeVersion12Columns(underlying);
       underlying.execute('ALTER TABLE episodes DROP COLUMN webpage_url');
       underlying.execute('DROP TABLE nostr_deletions');
       underlying.userVersion = 9;
@@ -1197,7 +1296,15 @@ void main() {
   });
 }
 
+void _removeVersion12Columns(Database database) {
+  database.execute('ALTER TABLE feeds DROP COLUMN address_updated_ms');
+  database.execute('ALTER TABLE feeds DROP COLUMN preferences_updated_ms');
+  database.execute('ALTER TABLE media_downloads DROP COLUMN automatic');
+  database.execute('ALTER TABLE transcripts DROP COLUMN language');
+}
+
 void _removeRefreshIdentitySchema(Database database) {
+  _removeVersion12Columns(database);
   database.execute('ALTER TABLE episodes DROP COLUMN webpage_url');
   database.execute('DROP TABLE nostr_deletions');
   for (final table in ['episodes', 'articles']) {

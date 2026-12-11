@@ -12,6 +12,7 @@ Future<void> showAddFeedSheet(
 }) async {
   final choice = await showModalBottomSheet<_AddFeedChoice>(
     context: context,
+    useRootNavigator: true,
     useSafeArea: true,
     isScrollControlled: true,
     builder: (context) => SafeArea(

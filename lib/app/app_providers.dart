@@ -335,9 +335,14 @@ final chaptersProvider = FutureProvider.autoDispose
     .family<List<Chapter>, String>(
       (ref, id) => ref.watch(episodeExtrasProvider).chapters(id),
     );
+final transcriptOptionsProvider = StreamProvider.autoDispose
+    .family<List<TranscriptOption>, String>(
+      (ref, id) => ref.watch(episodeExtrasProvider).transcriptOptions(id),
+    );
 final transcriptProvider = FutureProvider.autoDispose
-    .family<TranscriptDocument?, String>(
-      (ref, id) => ref.watch(episodeExtrasProvider).transcript(id),
+    .family<TranscriptDocument?, (String, String?)>(
+      (ref, key) =>
+          ref.watch(episodeExtrasProvider).transcript(key.$1, trackId: key.$2),
     );
 final episodeShowNotesProvider = FutureProvider.autoDispose
     .family<ExtractedArticle?, String>((ref, episodeId) async {

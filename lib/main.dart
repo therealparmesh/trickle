@@ -25,6 +25,7 @@ import 'features/downloads/download_coordinator.dart';
 import 'features/player/trickle_audio_handler.dart';
 import 'services/background_refresh_service.dart';
 import 'services/backup_service.dart';
+import 'services/library_repair.dart';
 import 'services/notification_service.dart';
 import 'services/opml_service.dart';
 import 'services/sync_coordinator.dart';
@@ -178,6 +179,12 @@ Future<_TrickleRuntime> _createRuntime() async {
     network = await SafeNetworkClient.create();
     final privateFeeds = PrivateFeedStore();
     await _prepareSecureStoreForInstall(privateFeeds);
+    try {
+      await mergeLegacyDuplicates(database, privateFeeds);
+    } on Object {
+      // This optional repair is atomic and can retry on the next launch.
+      debugPrint('Library cleanup deferred until the next launch.');
+    }
     final settings = SettingsRepository(database);
     final nostr = NostrRepository(database: database, network: network);
     final feedRepository = FeedRepository(

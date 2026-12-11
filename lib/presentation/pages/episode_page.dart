@@ -8,6 +8,7 @@ import '../../core/formatters.dart';
 import '../../data/database/app_database.dart';
 import '../episode_actions.dart';
 import '../playback_presentation.dart';
+import '../sharing.dart';
 import '../widgets/common.dart';
 import '../widgets/design_system.dart';
 import '../widgets/episode_actions_button.dart';
@@ -34,7 +35,10 @@ final class EpisodePage extends ConsumerWidget {
             tooltip: 'Share episode',
             onPressed: value == null
                 ? null
-                : () => _run(context, () => shareEpisode(context, value, feed)),
+                : () => runUiAction(
+                    context,
+                    () => shareEpisode(context, value, feed),
+                  ),
             icon: const Icon(Icons.share_rounded),
           ),
           if (value != null) EpisodeActionsButton(episode: value),
@@ -60,17 +64,6 @@ final class EpisodePage extends ConsumerWidget {
         ),
       ),
     );
-  }
-
-  Future<void> _run(
-    BuildContext context,
-    Future<void> Function() action,
-  ) async {
-    try {
-      await action();
-    } on Object catch (error) {
-      if (context.mounted) showErrorSnackBar(context, error);
-    }
   }
 }
 
@@ -110,27 +103,23 @@ class _EpisodeBodyState extends ConsumerState<_EpisodeBody> {
 
     return SelectionArea(
       child: ListView(
-        padding: const EdgeInsets.fromLTRB(
-          AppSpacing.lg,
-          AppSpacing.md,
-          AppSpacing.lg,
-          56,
-        ),
+        padding: AppInsets.page,
         children: [
           LayoutBuilder(
             builder: (context, constraints) {
               final wide = constraints.maxWidth >= 620;
+              final artworkSize = wide ? 240.0 : 224.0;
               final artwork = ConstrainedBox(
                 constraints: BoxConstraints(
-                  maxWidth: wide ? 240 : 220,
-                  maxHeight: wide ? 240 : 220,
+                  maxWidth: artworkSize,
+                  maxHeight: artworkSize,
                 ),
                 child: SignalMediaFrame(
                   child: AspectRatio(
                     aspectRatio: 1,
                     child: EpisodeArtwork(
                       episode: episode,
-                      size: wide ? 228 : 208,
+                      size: artworkSize - AppSpacing.lg,
                       radius: AppSpacing.sm,
                     ),
                   ),
@@ -168,6 +157,8 @@ class _EpisodeBodyState extends ConsumerState<_EpisodeBody> {
                           ?.copyWith(color: AppConstants.secondaryText),
                     ),
                   ],
+                  if (feed != null && !feed.subscribed)
+                    RetainedSourceLink(feed),
                   if (progressFraction != null) ...[
                     const SizedBox(height: AppSpacing.lg),
                     LinearProgressIndicator(

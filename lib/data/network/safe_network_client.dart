@@ -146,12 +146,7 @@ final class SafeNetworkClient {
     }
     final stopwatch = Stopwatch()..start();
     final uri = requested.replace(scheme: 'https');
-    final validator = _addressValidator;
-    if (validator == null) {
-      await _validatePublicHttps(uri, totalTimeout);
-    } else {
-      await validator(uri).timeout(totalTimeout);
-    }
+    await _validateAddress(uri, totalTimeout);
     final remaining = _remaining(totalTimeout, stopwatch);
     final connector = _webSocketConnector;
     if (connector != null) {
@@ -187,13 +182,7 @@ final class SafeNetworkClient {
     var requestHeaders = Map<String, String>.of(headers);
     var canKeepRedirectTarget = !current.hasQuery;
     for (var redirects = 0; redirects <= 5; redirects++) {
-      final dnsBudget = _remaining(totalTimeout, stopwatch);
-      final validator = _addressValidator;
-      if (validator == null) {
-        await _validatePublicHttps(current, dnsBudget);
-      } else {
-        await validator(current).timeout(dnsBudget);
-      }
+      await _validateAddress(current, _remaining(totalTimeout, stopwatch));
       final cancelToken = CancelToken();
       var deadlineExpired = false;
       var bodyRead = false;
@@ -202,16 +191,10 @@ final class SafeNetworkClient {
         cancelToken.cancel('request deadline exceeded');
       });
       try {
-        final response = await _dio.get<ResponseBody>(
-          current.toString(),
-          cancelToken: cancelToken,
-          options: Options(
-            headers: requestHeaders,
-            responseType: ResponseType.stream,
-            followRedirects: false,
-            receiveDataWhenStatusError: true,
-            validateStatus: (status) => status != null,
-          ),
+        final response = await _requestStream(
+          current,
+          requestHeaders,
+          cancelToken,
         );
         final status = response.statusCode ?? 0;
         final flattenedHeaders = <String, String>{
@@ -251,16 +234,7 @@ final class SafeNetworkClient {
               }.contains(name.toLowerCase()),
             );
           }
-          if (!sameOrigin(current, next)) {
-            requestHeaders = Map<String, String>.of(requestHeaders)
-              ..removeWhere(
-                (name, _) => const {
-                  'authorization',
-                  'cookie',
-                  'proxy-authorization',
-                }.contains(name.toLowerCase()),
-              );
-          }
+          requestHeaders = _redirectHeaders(current, next, requestHeaders);
           current = next;
           continue;
         }
@@ -344,13 +318,7 @@ final class SafeNetworkClient {
     var redirects = 0;
     var useRange = true;
     while (true) {
-      final dnsBudget = _remaining(totalTimeout, stopwatch);
-      final validator = _addressValidator;
-      if (validator == null) {
-        await _validatePublicHttps(current, dnsBudget);
-      } else {
-        await validator(current).timeout(dnsBudget);
-      }
+      await _validateAddress(current, _remaining(totalTimeout, stopwatch));
       final cancelToken = CancelToken();
       var deadlineExpired = false;
       final timer = Timer(_remaining(totalTimeout, stopwatch), () {
@@ -358,17 +326,10 @@ final class SafeNetworkClient {
         cancelToken.cancel('request deadline exceeded');
       });
       try {
-        final response = await _dio.get<ResponseBody>(
-          current.toString(),
-          cancelToken: cancelToken,
-          options: Options(
-            headers: {...requestHeaders, if (useRange) 'Range': 'bytes=0-0'},
-            responseType: ResponseType.stream,
-            followRedirects: false,
-            receiveDataWhenStatusError: true,
-            validateStatus: (status) => status != null,
-          ),
-        );
+        final response = await _requestStream(current, {
+          ...requestHeaders,
+          if (useRange) 'Range': 'bytes=0-0',
+        }, cancelToken);
         final status = response.statusCode ?? 0;
         if (status >= 300 && status < 400) {
           final location = response.headers.value('location');
@@ -384,16 +345,7 @@ final class SafeNetworkClient {
           }
           redirects++;
           final next = normalizeHttps(current.resolve(location));
-          if (!sameOrigin(current, next)) {
-            requestHeaders = Map<String, String>.of(requestHeaders)
-              ..removeWhere(
-                (name, _) => const {
-                  'authorization',
-                  'cookie',
-                  'proxy-authorization',
-                }.contains(name.toLowerCase()),
-              );
-          }
+          requestHeaders = _redirectHeaders(current, next, requestHeaders);
           current = next;
           useRange = true;
           continue;
@@ -438,6 +390,41 @@ final class SafeNetworkClient {
         }
       }
     }
+  }
+
+  Future<void> _validateAddress(Uri uri, Duration timeout) =>
+      _addressValidator?.call(uri).timeout(timeout) ??
+      _validatePublicHttps(uri, timeout);
+
+  Future<Response<ResponseBody>> _requestStream(
+    Uri uri,
+    Map<String, String> headers,
+    CancelToken cancelToken,
+  ) => _dio.get<ResponseBody>(
+    uri.toString(),
+    cancelToken: cancelToken,
+    options: Options(
+      headers: headers,
+      responseType: ResponseType.stream,
+      followRedirects: false,
+      receiveDataWhenStatusError: true,
+      validateStatus: (status) => status != null,
+    ),
+  );
+
+  Map<String, String> _redirectHeaders(
+    Uri current,
+    Uri next,
+    Map<String, String> headers,
+  ) {
+    if (sameOrigin(current, next)) return headers;
+    return Map.of(headers)..removeWhere(
+      (name, _) => const {
+        'authorization',
+        'cookie',
+        'proxy-authorization',
+      }.contains(name.toLowerCase()),
+    );
   }
 
   Uri normalizeHttps(Uri input) {

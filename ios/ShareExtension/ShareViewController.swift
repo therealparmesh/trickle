@@ -8,8 +8,12 @@ final class ShareViewController: SLComposeServiceViewController {
 
   private let acceptedTypes = [UTType.url.identifier, UTType.plainText.identifier]
 
+  private var comment: String {
+    (contentText ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+  }
+
   override func isContentValid() -> Bool {
-    if !(contentText ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return true }
+    if !comment.isEmpty { return true }
     return attachments.contains { provider in
       acceptedTypes.contains { provider.hasItemConformingToTypeIdentifier($0) }
     }
@@ -17,14 +21,10 @@ final class ShareViewController: SLComposeServiceViewController {
 
   override func didSelectPost() {
     Task { @MainActor in
-      let comment = (contentText ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
       var parts = comment.isEmpty ? [] : [comment]
       for attachment in attachments {
-        for type in acceptedTypes where attachment.hasItemConformingToTypeIdentifier(type) {
-          if let value = await loadSharedValue(from: attachment, type: type), !value.isEmpty {
-            parts.append(value)
-            break
-          }
+        if let text = await sharedText(from: attachment) {
+          parts.append(text)
         }
       }
       guard !parts.isEmpty else {
@@ -48,6 +48,15 @@ final class ShareViewController: SLComposeServiceViewController {
   override func presentationAnimationDidFinish() {
     super.presentationAnimationDidFinish()
     placeholder = "Feed or website address"
+  }
+
+  private func sharedText(from provider: NSItemProvider) async -> String? {
+    for type in acceptedTypes where provider.hasItemConformingToTypeIdentifier(type) {
+      if let value = await loadSharedValue(from: provider, type: type), !value.isEmpty {
+        return value
+      }
+    }
+    return nil
   }
 
   private func loadSharedValue(from provider: NSItemProvider, type: String) async -> String? {

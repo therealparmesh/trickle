@@ -6,8 +6,8 @@
 - On-device name: trickle
 - Apple ID: 6792352845
 - Bundle ID: com.parmscript.trickle
-- Version: 1.3.8
-- Build: 81
+- Version: 1.3.9
+- Build: 85
 
 ## Name
 
@@ -23,7 +23,7 @@ Play podcasts and read RSS, Atom, JSON, YouTube, and Nostr feeds
 
 ## Promotional text
 
-Take your library with you. Local backups preserve private podcast history, bookmarks, and cached transcripts when you move to a new device.
+Pick up where you left off. Restore your subscriptions, listening progress, bookmarks, and saved articles from a local backup.
 
 ## Description
 
@@ -99,11 +99,15 @@ The checked-in 1320×2868 iPhone images use the original fictional fixtures. Fol
 - Distribution: Public App Store
 - Release option: Manually release after App Review approval
 
-## Version 1.3.8 release notes
+## Version 1.3.9 release notes
 
-Moving to a new device? Local backups now preserve listening progress, bookmarks, and queue entries for podcasts that require sign-in. Reconnect the feed in its settings to resume updates. Backups also include cached episode transcripts.
+You can now change a feed or podcast URL in settings without losing saved items or playback progress. Unsubscribe is in the same place, and saved items link back to subscriptions you’ve left.
 
-Sharing links into trickle is more reliable, including when several links arrive before you open the app. Large libraries load more efficiently, and refresh notifications count only new items from subscriptions with notifications enabled.
+Search and Settings stay at the top as you scroll Home. Switch tabs in Podcasts, Feeds, or Saved without losing your place.
+
+trickle now merges duplicate episodes and articles created by some earlier backup restores. It keeps your bookmarks, saved items, listening progress, and place in Up next.
+
+Restoring a backup better protects private feeds and respects more recent subscription changes. Sharing an article from a private feed now sends just the title.
 
 ## Privacy declarations
 

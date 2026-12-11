@@ -2,9 +2,58 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:intl/intl.dart';
 import 'package:trickle/core/formatters.dart';
 import 'package:trickle/core/playback_rules.dart';
+import 'package:trickle/core/progress_operation.dart';
 import 'package:trickle/core/url_identity.dart';
 
 void main() {
+  test('a caller joining during progress shares the result and gets the latest update', () async {
+    final operation = ProgressOperation<int>();
+    final updates = <int>[];
+    Future<int>? joined;
+    final first = operation.run(
+      (report) async {
+        report(1, 2);
+        report(2, 2);
+        return 42;
+      },
+      onProgress: (_, _) {
+        joined ??= operation.run(
+          (_) async => fail('started twice'),
+          onProgress: (completed, _) => updates.add(completed),
+        );
+      },
+    );
+    expect(joined, same(first));
+    expect(await first, 42);
+    expect(updates, [1, 2]);
+    expect(
+      await operation.run((report) async {
+        report(1, 1);
+        return 10;
+      }),
+      10,
+    );
+    expect(updates, [1, 2]);
+  });
+
+  test(
+    'failed progress operations discard previous listeners and progress',
+    () async {
+      final operation = ProgressOperation<void>();
+      final updates = <int>[];
+      final failed = operation.run((report) {
+        report(1, 2);
+        throw StateError('cancelled');
+      }, onProgress: (completed, _) => updates.add(completed));
+      await expectLater(failed, throwsStateError);
+      await operation.run(
+        (report) async => report(2, 2),
+        onProgress: (completed, _) => updates.add(completed),
+      );
+      expect(updates, [1, 2]);
+    },
+  );
+
   test('item timestamps switch from elapsed time to the date at 24 hours', () {
     Intl.withLocale('en_US', () {
       final now = DateTime(2026, 11, 7, 12);

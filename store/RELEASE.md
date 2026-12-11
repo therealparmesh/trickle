@@ -33,6 +33,14 @@ flutter build appbundle --release
 flutter build ios --release --no-codesign
 ```
 
+Run Flutter tests and platform builds in sequence in the same checkout. They share generated assets. For the native iOS tests, have Flutter prepare the simulator build first so the generated Swift package uses the app’s deployment target. Set `SIMULATOR_UDID` to the chosen device.
+
+```sh
+flutter build ios --simulator --debug --no-pub
+xcodebuild test -workspace ios/Runner.xcworkspace -scheme Runner \
+  -destination "platform=iOS Simulator,id=$SIMULATOR_UDID" -only-testing:RunnerTests
+```
+
 The Android bundle and iOS build commands prove both release targets compile without requiring publisher credentials. They do not produce store-uploadable signed artifacts.
 
 Use JDK 17 or 21 for Android builds and lint. JDK 26 is not supported by the current Android toolchain; GitHub Actions pins JDK 17, and local release verification uses JDK 21.
@@ -92,7 +100,7 @@ The iOS target is iPhone-only. The five 1320×2868 images in `store/apple/screen
 tool/maestro/capture_store_screenshots.sh [simulator-udid]
 ```
 
-The command seeds only the selected simulator's app data, fixes the capture environment, verifies every image is 1320×2868, and replaces all five checked-in files only after the Maestro flow passes. Fixture logic and artwork are not bundled into the released app.
+Pass a simulator UDID when more than one iOS simulator is running. The command seeds only the selected simulator's app data, fixes the capture environment, verifies every image is 1320×2868, and replaces all five checked-in files only after the Maestro flow passes. Fixture logic and artwork are not bundled into the released app.
 
 In App Store Connect, use `store/metadata.md` and `store/app_review_notes.md`, answer App Privacy as no data collected by the developer, and publish that response before submitting a version. Provide the verified hosted privacy and support URLs, complete age-rating and content-rights answers, attach the current screenshots, provide review contact details, and test the uploaded build using `store/testflight_notes.md`.
 
@@ -112,9 +120,10 @@ In App Store Connect, use `store/metadata.md` and `store/app_review_notes.md`, a
 - Sleep timer: cancel during the fade and confirm the podcast keeps playing. If system audio has lowered the podcast volume, canceling the timer should keep it lowered until the interruption ends. The podcast timer must not pause video playback.
 - Playback speed: change speed while listening, start another episode, and restart the app. The selected speed should agree with playback throughout. Restore a backup with a different speed and verify it applies on the next play.
 - Replay: start a played episode, pause after listening partway, and reopen the app. The replay should appear in In progress and return paused at its saved position. A failed attempt to replay it must not clear Played.
-- Subscriptions: complete catalog previews before subscription and after in-place unsubscribe, concurrent row-level catalog subscriptions, catalog recognition of public podcasts imported through OPML, capitalization-stable search, automatic podcast/feed classification with mismatch feedback, public/private direct URLs, query/path credentials, website discovery with multiple advertised feeds, system share-in with editable confirmation, Nostr `npub`/`nprofile`, malformed feeds, redirects, UTF-8/UTF-16 OPML import, reader-category OPML folder round-trips, one OPML scope chooser for podcasts, feeds, or all compatible subscriptions, versioned local backup/restore with duplicate-picker protection and actionable picker/read failures, and unsubscribe cleanup with retained saved or in-progress items
+- Subscriptions: complete catalog previews before subscription and after unsubscribing in podcast settings, concurrent row-level catalog subscriptions, catalog recognition of public podcasts imported through OPML, capitalization-stable search, automatic podcast/feed classification with mismatch feedback, public/private direct URLs, query/path credentials, website discovery with multiple advertised feeds, system share-in with editable confirmation, Nostr `npub`/`nprofile`, malformed feeds, redirects, UTF-8/UTF-16 OPML import, reader-category OPML folder round-trips, one OPML scope chooser for podcasts, feeds, or all compatible subscriptions, versioned local backup/restore with duplicate-picker protection and actionable picker/read failures, and unsubscribe cleanup with retained saved or in-progress items
 - Reader: RSS, Atom, JSON Feed, YouTube channel and playlist discovery, verified Nostr root posts without replies or reposts, relay timeouts, early closure, conflicting duplicate IDs, stale-response rejection, category assignment while subscribing and from source details, bulk category moves, confirmed category merges, category unread counts, category timelines and bulk-read actions, per-source search/filter/sort, persistent text size, offline saved article text, Markdown, content warnings, post attachments, native post audio, direct post video, unread/read/saved state, reader extraction, preview images, local search, remote-image toggle, sharing, and external links
 - Reader layout: ordinary HTML5 pages with omitted optional closing tags, tables, nested lists, linked images, code blocks, large text, and long articles. A long feed summary must still fetch the page; a short cached article must reopen offline. Failed refresh must keep the last readable text. Private image headers must not reach unrelated hosts
+- Feed addresses: edit a public URL and verify the same saved items and queue entries remain. Check duplicate, wrong-type, and failed addresses leave the existing URL and settings untouched. Check that private access stays separate and Nostr profiles are read-only.
 - Resubscription: unsubscribe from a public feed, a retained private podcast, or a Nostr profile during a slow refresh, then add it again. The new refresh must not wait for the old response. Saved items must remain, and the old response must not overwrite the new subscription.
 - Nostr video: play an attachment through a redirected or fallback URL. Open video player should return to that session. If a refreshed post removes the attachment, the player must close even when the post stays in the feed.
 - Nostr refresh: an older signed edit must not replace a newer one. A relay that still returns a deleted post must not bring it back, but an edit published after an address deletion should appear. Importing an older backup must not restore a locally deleted post or reattach media removed by a newer edit. Saved state can still merge into a surviving post.

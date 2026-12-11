@@ -1,15 +1,11 @@
-import 'dart:async';
-
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:go_router/go_router.dart';
 
 import '../../app/app_providers.dart';
 import '../../core/constants.dart';
 import '../../core/content_filters.dart';
 import '../../core/errors.dart';
 import '../../core/feed_category.dart';
-import '../../core/youtube_support.dart';
 import '../../data/database/app_database.dart';
 import '../widgets/common.dart';
 import '../widgets/content_tiles.dart';
@@ -37,17 +33,13 @@ final class ReaderPage extends ConsumerStatefulWidget {
 
 class _ReaderPageState extends ConsumerState<ReaderPage>
     with SingleTickerProviderStateMixin {
-  static const _pageSize = 100;
   late final TabController _tabs;
   late int _tabIndex;
   late _ReaderFilter _filter;
-  int _limit = _pageSize;
   bool _confirmingMarkRead = false;
   bool _markingAllRead = false;
   bool _organizingFeeds = false;
-  final TextEditingController _search = TextEditingController();
-  Timer? _searchDebounce;
-  String _query = '';
+  late final _list = ContentListController(() => setState(() {}));
   String _category = '';
   ContentSort _sort = ContentSort.newest;
 
@@ -66,8 +58,7 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
 
   @override
   void dispose() {
-    _searchDebounce?.cancel();
-    _search.dispose();
+    _list.dispose();
     _tabs.removeListener(_onTabChanged);
     _tabs.dispose();
     super.dispose();
@@ -79,6 +70,7 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
       appBar: AppBar(
         title: const PageTitle('Feeds'),
         bottom: AdaptiveTabBar(
+          accent: AppConstants.magenta,
           controller: _tabs,
           tabs: const [
             Tab(text: 'Feed items'),
@@ -105,7 +97,10 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
         ],
       ),
       body: AppBackdrop(
-        child: TabBarView(controller: _tabs, children: [_articles(), _feeds()]),
+        child: LibraryTabView(
+          controller: _tabs,
+          children: [_articles(), _feeds()],
+        ),
       ),
     );
   }
@@ -136,10 +131,10 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
     final page = (
       feedId: null,
       category: selectedCategory,
-      limit: _limit,
+      limit: _list.limit,
       sort: _sort,
       filter: filter,
-      query: _query,
+      query: _list.query,
     );
     final articles = ref.watch(filteredArticlesProvider(page));
     final total =
@@ -149,7 +144,7 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
                 feedId: null,
                 category: selectedCategory,
                 filter: filter,
-                query: _query,
+                query: _list.query,
               )),
             )
             .value ??
@@ -195,14 +190,14 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
                       ],
                       onChanged: (value) => setState(() {
                         _category = feedCategoryIdentity(value) ?? '';
-                        _limit = _pageSize;
+                        _list.resetPage();
                       }),
                     ),
                   ),
                 ContentListControls<_ReaderFilter>(
-                  searchController: _search,
+                  searchController: _list.search,
                   searchHint: 'Search feed items…',
-                  onSearchChanged: _scheduleSearch,
+                  onSearchChanged: _list.scheduleSearch,
                   filter: _filter,
                   filterOptions: const [
                     AdaptiveFilterOption(_ReaderFilter.unread, 'Unread'),
@@ -211,18 +206,18 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
                   ],
                   onFilterChanged: (value) => setState(() {
                     _filter = value;
-                    _limit = _pageSize;
+                    _list.resetPage();
                   }),
                   sort: _sort,
                   onSortChanged: (value) => setState(() {
                     _sort = value;
-                    _limit = _pageSize;
+                    _list.resetPage();
                   }),
                   accent: AppConstants.magenta,
                 ),
                 if (_filter == _ReaderFilter.unread &&
-                    _search.text.trim().isEmpty &&
-                    _query.isEmpty &&
+                    _list.search.text.trim().isEmpty &&
+                    _list.query.isEmpty &&
                     selectedUnread > 0)
                   Padding(
                     padding: const EdgeInsets.fromLTRB(
@@ -263,14 +258,14 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
                 ? SliverToBoxAdapter(
                     child: EmptyState(
                       icon: Icons.auto_stories_outlined,
-                      title: _query.isNotEmpty
+                      title: _list.query.isNotEmpty
                           ? 'No matching feed items'
                           : switch (_filter) {
                               _ReaderFilter.unread => 'All caught up',
                               _ReaderFilter.all => 'No feed items yet',
                               _ReaderFilter.starred => 'No saved feed items',
                             },
-                      message: _query.isNotEmpty
+                      message: _list.query.isNotEmpty
                           ? 'Try another search or filter.'
                           : selectedCategory == null
                           ? switch (_filter) {
@@ -285,13 +280,21 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
                     ),
                   )
                 : StableSliverList(
-                    key: ValueKey((_filter, _sort, _query, selectedCategory)),
+                    key: ValueKey((
+                      _filter,
+                      _sort,
+                      _list.query,
+                      selectedCategory,
+                    )),
                     items: items,
                     itemId: (item) => item.id,
                     itemBuilder: (context, item) => ArticleTile(item),
                   ),
             loading: () => const SliverToBoxAdapter(
-              child: SizedBox(height: 220, child: LoadingView()),
+              child: SizedBox(
+                height: AppSizes.loadingHeight,
+                child: LoadingView(),
+              ),
             ),
             error: (error, _) => SliverToBoxAdapter(
               child: ErrorView(
@@ -310,7 +313,7 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
                   AppSpacing.xs,
                 ),
                 child: OutlinedButton.icon(
-                  onPressed: () => setState(() => _limit += _pageSize),
+                  onPressed: () => setState(_list.loadMore),
                   icon: const Icon(Icons.expand_more_rounded),
                   label: Text('Load more · ${total - items.length} remaining'),
                 ),
@@ -355,20 +358,6 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
     );
   }
 
-  void _scheduleSearch(String value) {
-    _searchDebounce?.cancel();
-    setState(() {});
-    _searchDebounce = Timer(AppConstants.localSearchDebounce, () {
-      if (!mounted) return;
-      final normalized = value.trim().replaceAll(RegExp(r'\s+'), ' ');
-      if (normalized == _query) return;
-      setState(() {
-        _query = normalized;
-        _limit = _pageSize;
-      });
-    });
-  }
-
   void _onTabChanged() {
     if (_tabs.index == _tabIndex) return;
     setState(() => _tabIndex = _tabs.index);
@@ -380,6 +369,7 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
     if (feeds.isEmpty) return;
     final move = await showModalBottomSheet<_FeedCategoryMove>(
       context: context,
+      useRootNavigator: true,
       isScrollControlled: true,
       builder: (_) => _OrganizeFeedsSheet(feeds: feeds),
     );
@@ -407,37 +397,20 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
   Future<void> _markAllRead(String? category) async {
     if (_markingAllRead || _confirmingMarkRead) return;
     setState(() => _confirmingMarkRead = true);
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: Text(
-          category == null ? 'Mark everything read?' : 'Mark category read?',
-        ),
-        content: Text(
-          category == null
-              ? 'Every unread feed item will leave the Unread view.'
-              : 'Every unread item in $category will leave the Unread view.',
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context, false),
-            child: const Text('Cancel'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(context, true),
-            child: Text(
-              category == null ? 'Mark all read' : 'Mark category read',
-            ),
-          ),
-        ],
-      ),
+    final confirmed = await confirmAction(
+      context,
+      title: category == null ? 'Mark everything read?' : 'Mark category read?',
+      message: category == null
+          ? 'Every unread feed item will leave the Unread view.'
+          : 'Every unread item in $category will leave the Unread view.',
+      confirmLabel: category == null ? 'Mark all read' : 'Mark category read',
     );
     if (!mounted) return;
     setState(() {
       _confirmingMarkRead = false;
-      _markingAllRead = confirmed == true;
+      _markingAllRead = confirmed;
     });
-    if (confirmed != true) return;
+    if (!confirmed) return;
     try {
       await ref
           .read(feedRepositoryProvider)
@@ -471,7 +444,8 @@ final class _FeedListState extends ConsumerState<_FeedList> {
     return CustomScrollView(
       physics: const AlwaysScrollableScrollPhysics(),
       slivers: [
-        const SliverPadding(padding: EdgeInsets.only(top: AppSpacing.md)),
+        if (!showHeaders)
+          const SliverPadding(padding: EdgeInsets.only(top: AppSpacing.sm)),
         for (final group in groups) ...[
           if (showHeaders)
             SliverToBoxAdapter(
@@ -487,23 +461,17 @@ final class _FeedListState extends ConsumerState<_FeedList> {
                     : null,
               ),
             ),
-          SliverPadding(
-            padding: const EdgeInsets.symmetric(horizontal: AppSpacing.lg),
+          StableSliverList(
             key: ValueKey(group.category),
-            sliver: StableSliverList(
-              items: group.feeds,
-              itemId: (item) => item.id,
-              itemBuilder: (context, item) => Padding(
-                padding: const EdgeInsets.only(bottom: AppSpacing.sm),
-                child: _FeedRow(
-                  item,
-                  unreadCount: widget.unreadCounts[item.id] ?? 0,
-                ),
-              ),
+            items: group.feeds,
+            itemId: (item) => item.id,
+            itemBuilder: (context, item) => SubscriptionTile(
+              item,
+              unreadCount: widget.unreadCounts[item.id] ?? 0,
             ),
           ),
         ],
-        const SliverPadding(padding: EdgeInsets.only(bottom: AppSpacing.lg)),
+        const SliverPadding(padding: EdgeInsets.only(bottom: AppSpacing.xl)),
       ],
     );
   }
@@ -543,27 +511,15 @@ final class _FeedListState extends ConsumerState<_FeedList> {
         .length;
     final destination = existingTarget ?? renamed;
     if (existingTarget != null) {
-      final confirmed = await showDialog<bool>(
-        context: context,
-        builder: (context) => AlertDialog(
-          title: const Text('Merge categories?'),
-          content: Text(
+      final confirmed = await confirmAction(
+        context,
+        title: 'Merge categories?',
+        message:
             '$existingTarget already exists. Move $sourceCount '
             '${sourceCount == 1 ? 'feed' : 'feeds'} from $currentName into it?',
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(context, false),
-              child: const Text('Cancel'),
-            ),
-            FilledButton(
-              onPressed: () => Navigator.pop(context, true),
-              child: const Text('Merge'),
-            ),
-          ],
-        ),
+        confirmLabel: 'Merge',
       );
-      if (!mounted || confirmed != true) return;
+      if (!mounted || !confirmed) return;
     }
 
     setState(() => _renamingCategory = feedCategoryIdentity(currentName));
@@ -621,6 +577,7 @@ final class _RenameCategoryDialogState extends State<_RenameCategoryDialog> {
 
   @override
   Widget build(BuildContext context) => AlertDialog(
+    scrollable: true,
     title: const Text('Rename category'),
     content: TextField(
       controller: _controller,
@@ -739,160 +696,133 @@ final class _OrganizeFeedsSheetState extends State<_OrganizeFeedsSheet> {
         curve: Curves.easeOut,
         padding: EdgeInsets.fromLTRB(
           AppSpacing.lg,
-          AppSpacing.lg,
+          0,
           AppSpacing.lg,
           AppSpacing.lg + MediaQuery.viewInsetsOf(context).bottom,
         ),
         child: FractionallySizedBox(
           heightFactor: 0.9,
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Row(
+          child: LayoutBuilder(
+            builder: (context, constraints) {
+              final header = Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  Expanded(
-                    child: Text(
-                      'Organize feeds',
-                      style: Theme.of(context).textTheme.titleLarge,
-                    ),
+                  Wrap(
+                    alignment: WrapAlignment.spaceBetween,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    spacing: AppSpacing.sm,
+                    children: [
+                      Text(
+                        'Organize feeds',
+                        style: Theme.of(context).textTheme.titleLarge,
+                      ),
+                      TextButton(
+                        onPressed: () => setState(() {
+                          if (allSelected) {
+                            _selected.clear();
+                          } else {
+                            _selected.addAll(
+                              widget.feeds.map((feed) => feed.id),
+                            );
+                          }
+                        }),
+                        child: Text(
+                          allSelected ? 'Deselect all' : 'Select all',
+                        ),
+                      ),
+                    ],
                   ),
-                  TextButton(
-                    onPressed: () => setState(() {
-                      if (allSelected) {
-                        _selected.clear();
+                  Text(
+                    '${_selected.length} selected',
+                    style: Theme.of(context).textTheme.bodySmall
+                        ?.copyWith(color: AppConstants.secondaryText),
+                  ),
+                  const SizedBox(height: AppSpacing.sm),
+                ],
+              );
+              final rows = SliverList.builder(
+                itemCount: widget.feeds.length,
+                itemBuilder: (context, index) {
+                  final feed = widget.feeds[index];
+                  final selected = _selected.contains(feed.id);
+                  return CheckboxListTile(
+                    value: selected,
+                    onChanged: (value) => setState(() {
+                      if (value == true) {
+                        _selected.add(feed.id);
                       } else {
-                        _selected.addAll(widget.feeds.map((feed) => feed.id));
+                        _selected.remove(feed.id);
                       }
                     }),
-                    child: Text(allSelected ? 'Deselect all' : 'Select all'),
-                  ),
-                ],
-              ),
-              Text(
-                '${_selected.length} selected',
-                style: Theme.of(context).textTheme.bodySmall
-                    ?.copyWith(color: AppConstants.secondaryText),
-              ),
-              const SizedBox(height: AppSpacing.sm),
-              Expanded(
-                child: ListView.builder(
-                  itemCount: widget.feeds.length,
-                  itemBuilder: (context, index) {
-                    final feed = widget.feeds[index];
-                    final selected = _selected.contains(feed.id);
-                    return CheckboxListTile(
-                      value: selected,
-                      onChanged: (value) => setState(() {
-                        if (value == true) {
-                          _selected.add(feed.id);
-                        } else {
-                          _selected.remove(feed.id);
-                        }
-                      }),
-                      controlAffinity: ListTileControlAffinity.leading,
-                      activeColor: AppConstants.magenta,
-                      title: Text(
-                        feed.title,
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                      subtitle: Text(
-                        normalizeFeedCategory(feed.category) ?? 'Uncategorized',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                    );
-                  },
-                ),
-              ),
-              const SizedBox(height: AppSpacing.md),
-              FeedCategoryField(
-                controller: _category,
-                focusNode: _categoryFocus,
-                options: options,
-                helperText: 'Choose a category or clear it for Uncategorized.',
-              ),
-              const SizedBox(height: AppSpacing.md),
-              OverflowBar(
-                alignment: MainAxisAlignment.end,
-                spacing: AppSpacing.sm,
+                    controlAffinity: ListTileControlAffinity.leading,
+                    activeColor: AppConstants.magenta,
+                    title: Text(
+                      feed.title,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                    subtitle: Text(
+                      normalizeFeedCategory(feed.category) ?? 'Uncategorized',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  );
+                },
+              );
+              final footer = Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  TextButton(
-                    onPressed: () => Navigator.pop(context),
-                    child: const Text('Cancel'),
+                  const SizedBox(height: AppSpacing.md),
+                  FeedCategoryField(
+                    controller: _category,
+                    focusNode: _categoryFocus,
+                    options: options,
+                    helperText:
+                        'Choose a category or clear it for Uncategorized.',
                   ),
-                  FilledButton(
-                    onPressed: _selected.isEmpty
-                        ? null
-                        : () => Navigator.pop(context, (
-                            feedIds: Set.unmodifiable(_selected),
-                            category: normalizeFeedCategory(_category.text),
-                          )),
-                    child: const Text('Move'),
+                  const SizedBox(height: AppSpacing.md),
+                  OverflowBar(
+                    alignment: MainAxisAlignment.end,
+                    spacing: AppSpacing.sm,
+                    children: [
+                      TextButton(
+                        onPressed: () => Navigator.pop(context),
+                        child: const Text('Cancel'),
+                      ),
+                      FilledButton(
+                        onPressed: _selected.isEmpty
+                            ? null
+                            : () => Navigator.pop(context, (
+                                feedIds: Set.unmodifiable(_selected),
+                                category: normalizeFeedCategory(_category.text),
+                              )),
+                        child: const Text('Move'),
+                      ),
+                    ],
                   ),
                 ],
-              ),
-            ],
+              );
+              return Column(
+                children: [
+                  Expanded(
+                    child: CustomScrollView(
+                      slivers: [
+                        SliverToBoxAdapter(child: header),
+                        rows,
+                      ],
+                    ),
+                  ),
+                  ConstrainedBox(
+                    constraints: BoxConstraints(
+                      maxHeight: constraints.maxHeight * 0.6,
+                    ),
+                    child: SingleChildScrollView(primary: false, child: footer),
+                  ),
+                ],
+              );
+            },
           ),
         ),
-      ),
-    );
-  }
-}
-
-final class _FeedRow extends StatelessWidget {
-  const _FeedRow(this.feed, {required this.unreadCount});
-
-  final Feed feed;
-  final int unreadCount;
-
-  @override
-  Widget build(BuildContext context) {
-    final youtubeKind = youtubeFeedKind(Uri.tryParse(feed.feedUrl));
-    final isNostr = feed.protocol == FeedProtocol.nostr.index;
-    final author = feed.author?.trim();
-    final kindLabel =
-        feed.refreshError ??
-        (isNostr
-            ? 'Nostr profile'
-            : youtubeKind != null
-            ? switch (youtubeKind) {
-                YouTubeFeedKind.channel => 'YouTube channel',
-                YouTubeFeedKind.playlist => 'YouTube playlist',
-              }
-            : author?.isNotEmpty == true &&
-                  author!.toLowerCase() != feed.title.trim().toLowerCase()
-            ? author
-            : 'RSS feed');
-    final subtitle = feed.refreshError != null || unreadCount == 0
-        ? kindLabel
-        : '$unreadCount unread · $kindLabel';
-    return AppCard(
-      padding: EdgeInsets.zero,
-      child: ListTile(
-        onTap: () => context.push('/feed/${feed.id}'),
-        contentPadding: const EdgeInsets.symmetric(
-          horizontal: AppSpacing.sm,
-          vertical: AppSpacing.sm,
-        ),
-        leading: FeedArtwork(feed: feed, size: AppSizes.artwork, radius: 4),
-        title: Text(
-          feed.title,
-          maxLines: 2,
-          overflow: TextOverflow.ellipsis,
-          style: const TextStyle(fontWeight: FontWeight.w700),
-        ),
-        subtitle: Text(
-          subtitle,
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-          style: TextStyle(
-            color: feed.refreshError == null
-                ? AppConstants.secondaryText
-                : AppConstants.danger,
-          ),
-        ),
-        trailing: const Icon(Icons.chevron_right_rounded),
       ),
     );
   }

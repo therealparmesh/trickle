@@ -261,6 +261,27 @@ class $FeedsTable extends Feeds with TableInfo<$FeedsTable, Feed> {
     requiredDuringInsert: false,
     defaultValue: const Constant(0),
   );
+  static const VerificationMeta _preferencesUpdatedMsMeta =
+      const VerificationMeta('preferencesUpdatedMs');
+  @override
+  late final GeneratedColumn<int> preferencesUpdatedMs = GeneratedColumn<int>(
+    'preferences_updated_ms',
+    aliasedName,
+    true,
+    type: DriftSqlType.int,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _addressUpdatedMsMeta = const VerificationMeta(
+    'addressUpdatedMs',
+  );
+  @override
+  late final GeneratedColumn<int> addressUpdatedMs = GeneratedColumn<int>(
+    'address_updated_ms',
+    aliasedName,
+    true,
+    type: DriftSqlType.int,
+    requiredDuringInsert: false,
+  );
   static const VerificationMeta _autoQueueMeta = const VerificationMeta(
     'autoQueue',
   );
@@ -322,6 +343,8 @@ class $FeedsTable extends Feeds with TableInfo<$FeedsTable, Feed> {
     notifications,
     introSkipMs,
     outroSkipMs,
+    preferencesUpdatedMs,
+    addressUpdatedMs,
     autoQueue,
     createdAt,
     updatedAt,
@@ -503,6 +526,24 @@ class $FeedsTable extends Feeds with TableInfo<$FeedsTable, Feed> {
         ),
       );
     }
+    if (data.containsKey('preferences_updated_ms')) {
+      context.handle(
+        _preferencesUpdatedMsMeta,
+        preferencesUpdatedMs.isAcceptableOrUnknown(
+          data['preferences_updated_ms']!,
+          _preferencesUpdatedMsMeta,
+        ),
+      );
+    }
+    if (data.containsKey('address_updated_ms')) {
+      context.handle(
+        _addressUpdatedMsMeta,
+        addressUpdatedMs.isAcceptableOrUnknown(
+          data['address_updated_ms']!,
+          _addressUpdatedMsMeta,
+        ),
+      );
+    }
     if (data.containsKey('auto_queue')) {
       context.handle(
         _autoQueueMeta,
@@ -626,6 +667,14 @@ class $FeedsTable extends Feeds with TableInfo<$FeedsTable, Feed> {
         DriftSqlType.int,
         data['${effectivePrefix}outro_skip_ms'],
       )!,
+      preferencesUpdatedMs: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}preferences_updated_ms'],
+      ),
+      addressUpdatedMs: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}address_updated_ms'],
+      ),
       autoQueue: attachedDatabase.typeMapping.read(
         DriftSqlType.bool,
         data['${effectivePrefix}auto_queue'],
@@ -670,6 +719,8 @@ class Feed extends DataClass implements Insertable<Feed> {
   final bool notifications;
   final int introSkipMs;
   final int outroSkipMs;
+  final int? preferencesUpdatedMs;
+  final int? addressUpdatedMs;
   final bool autoQueue;
   final DateTime createdAt;
   final DateTime updatedAt;
@@ -696,6 +747,8 @@ class Feed extends DataClass implements Insertable<Feed> {
     required this.notifications,
     required this.introSkipMs,
     required this.outroSkipMs,
+    this.preferencesUpdatedMs,
+    this.addressUpdatedMs,
     required this.autoQueue,
     required this.createdAt,
     required this.updatedAt,
@@ -745,6 +798,12 @@ class Feed extends DataClass implements Insertable<Feed> {
     map['notifications'] = Variable<bool>(notifications);
     map['intro_skip_ms'] = Variable<int>(introSkipMs);
     map['outro_skip_ms'] = Variable<int>(outroSkipMs);
+    if (!nullToAbsent || preferencesUpdatedMs != null) {
+      map['preferences_updated_ms'] = Variable<int>(preferencesUpdatedMs);
+    }
+    if (!nullToAbsent || addressUpdatedMs != null) {
+      map['address_updated_ms'] = Variable<int>(addressUpdatedMs);
+    }
     map['auto_queue'] = Variable<bool>(autoQueue);
     map['created_at'] = Variable<DateTime>(createdAt);
     map['updated_at'] = Variable<DateTime>(updatedAt);
@@ -793,6 +852,12 @@ class Feed extends DataClass implements Insertable<Feed> {
       notifications: Value(notifications),
       introSkipMs: Value(introSkipMs),
       outroSkipMs: Value(outroSkipMs),
+      preferencesUpdatedMs: preferencesUpdatedMs == null && nullToAbsent
+          ? const Value.absent()
+          : Value(preferencesUpdatedMs),
+      addressUpdatedMs: addressUpdatedMs == null && nullToAbsent
+          ? const Value.absent()
+          : Value(addressUpdatedMs),
       autoQueue: Value(autoQueue),
       createdAt: Value(createdAt),
       updatedAt: Value(updatedAt),
@@ -827,6 +892,10 @@ class Feed extends DataClass implements Insertable<Feed> {
       notifications: serializer.fromJson<bool>(json['notifications']),
       introSkipMs: serializer.fromJson<int>(json['introSkipMs']),
       outroSkipMs: serializer.fromJson<int>(json['outroSkipMs']),
+      preferencesUpdatedMs: serializer.fromJson<int?>(
+        json['preferencesUpdatedMs'],
+      ),
+      addressUpdatedMs: serializer.fromJson<int?>(json['addressUpdatedMs']),
       autoQueue: serializer.fromJson<bool>(json['autoQueue']),
       createdAt: serializer.fromJson<DateTime>(json['createdAt']),
       updatedAt: serializer.fromJson<DateTime>(json['updatedAt']),
@@ -858,6 +927,8 @@ class Feed extends DataClass implements Insertable<Feed> {
       'notifications': serializer.toJson<bool>(notifications),
       'introSkipMs': serializer.toJson<int>(introSkipMs),
       'outroSkipMs': serializer.toJson<int>(outroSkipMs),
+      'preferencesUpdatedMs': serializer.toJson<int?>(preferencesUpdatedMs),
+      'addressUpdatedMs': serializer.toJson<int?>(addressUpdatedMs),
       'autoQueue': serializer.toJson<bool>(autoQueue),
       'createdAt': serializer.toJson<DateTime>(createdAt),
       'updatedAt': serializer.toJson<DateTime>(updatedAt),
@@ -887,6 +958,8 @@ class Feed extends DataClass implements Insertable<Feed> {
     bool? notifications,
     int? introSkipMs,
     int? outroSkipMs,
+    Value<int?> preferencesUpdatedMs = const Value.absent(),
+    Value<int?> addressUpdatedMs = const Value.absent(),
     bool? autoQueue,
     DateTime? createdAt,
     DateTime? updatedAt,
@@ -915,6 +988,12 @@ class Feed extends DataClass implements Insertable<Feed> {
     notifications: notifications ?? this.notifications,
     introSkipMs: introSkipMs ?? this.introSkipMs,
     outroSkipMs: outroSkipMs ?? this.outroSkipMs,
+    preferencesUpdatedMs: preferencesUpdatedMs.present
+        ? preferencesUpdatedMs.value
+        : this.preferencesUpdatedMs,
+    addressUpdatedMs: addressUpdatedMs.present
+        ? addressUpdatedMs.value
+        : this.addressUpdatedMs,
     autoQueue: autoQueue ?? this.autoQueue,
     createdAt: createdAt ?? this.createdAt,
     updatedAt: updatedAt ?? this.updatedAt,
@@ -965,6 +1044,12 @@ class Feed extends DataClass implements Insertable<Feed> {
       outroSkipMs: data.outroSkipMs.present
           ? data.outroSkipMs.value
           : this.outroSkipMs,
+      preferencesUpdatedMs: data.preferencesUpdatedMs.present
+          ? data.preferencesUpdatedMs.value
+          : this.preferencesUpdatedMs,
+      addressUpdatedMs: data.addressUpdatedMs.present
+          ? data.addressUpdatedMs.value
+          : this.addressUpdatedMs,
       autoQueue: data.autoQueue.present ? data.autoQueue.value : this.autoQueue,
       createdAt: data.createdAt.present ? data.createdAt.value : this.createdAt,
       updatedAt: data.updatedAt.present ? data.updatedAt.value : this.updatedAt,
@@ -996,6 +1081,8 @@ class Feed extends DataClass implements Insertable<Feed> {
           ..write('notifications: $notifications, ')
           ..write('introSkipMs: $introSkipMs, ')
           ..write('outroSkipMs: $outroSkipMs, ')
+          ..write('preferencesUpdatedMs: $preferencesUpdatedMs, ')
+          ..write('addressUpdatedMs: $addressUpdatedMs, ')
           ..write('autoQueue: $autoQueue, ')
           ..write('createdAt: $createdAt, ')
           ..write('updatedAt: $updatedAt')
@@ -1027,6 +1114,8 @@ class Feed extends DataClass implements Insertable<Feed> {
     notifications,
     introSkipMs,
     outroSkipMs,
+    preferencesUpdatedMs,
+    addressUpdatedMs,
     autoQueue,
     createdAt,
     updatedAt,
@@ -1057,6 +1146,8 @@ class Feed extends DataClass implements Insertable<Feed> {
           other.notifications == this.notifications &&
           other.introSkipMs == this.introSkipMs &&
           other.outroSkipMs == this.outroSkipMs &&
+          other.preferencesUpdatedMs == this.preferencesUpdatedMs &&
+          other.addressUpdatedMs == this.addressUpdatedMs &&
           other.autoQueue == this.autoQueue &&
           other.createdAt == this.createdAt &&
           other.updatedAt == this.updatedAt);
@@ -1085,6 +1176,8 @@ class FeedsCompanion extends UpdateCompanion<Feed> {
   final Value<bool> notifications;
   final Value<int> introSkipMs;
   final Value<int> outroSkipMs;
+  final Value<int?> preferencesUpdatedMs;
+  final Value<int?> addressUpdatedMs;
   final Value<bool> autoQueue;
   final Value<DateTime> createdAt;
   final Value<DateTime> updatedAt;
@@ -1112,6 +1205,8 @@ class FeedsCompanion extends UpdateCompanion<Feed> {
     this.notifications = const Value.absent(),
     this.introSkipMs = const Value.absent(),
     this.outroSkipMs = const Value.absent(),
+    this.preferencesUpdatedMs = const Value.absent(),
+    this.addressUpdatedMs = const Value.absent(),
     this.autoQueue = const Value.absent(),
     this.createdAt = const Value.absent(),
     this.updatedAt = const Value.absent(),
@@ -1140,6 +1235,8 @@ class FeedsCompanion extends UpdateCompanion<Feed> {
     this.notifications = const Value.absent(),
     this.introSkipMs = const Value.absent(),
     this.outroSkipMs = const Value.absent(),
+    this.preferencesUpdatedMs = const Value.absent(),
+    this.addressUpdatedMs = const Value.absent(),
     this.autoQueue = const Value.absent(),
     required DateTime createdAt,
     required DateTime updatedAt,
@@ -1172,6 +1269,8 @@ class FeedsCompanion extends UpdateCompanion<Feed> {
     Expression<bool>? notifications,
     Expression<int>? introSkipMs,
     Expression<int>? outroSkipMs,
+    Expression<int>? preferencesUpdatedMs,
+    Expression<int>? addressUpdatedMs,
     Expression<bool>? autoQueue,
     Expression<DateTime>? createdAt,
     Expression<DateTime>? updatedAt,
@@ -1200,6 +1299,9 @@ class FeedsCompanion extends UpdateCompanion<Feed> {
       if (notifications != null) 'notifications': notifications,
       if (introSkipMs != null) 'intro_skip_ms': introSkipMs,
       if (outroSkipMs != null) 'outro_skip_ms': outroSkipMs,
+      if (preferencesUpdatedMs != null)
+        'preferences_updated_ms': preferencesUpdatedMs,
+      if (addressUpdatedMs != null) 'address_updated_ms': addressUpdatedMs,
       if (autoQueue != null) 'auto_queue': autoQueue,
       if (createdAt != null) 'created_at': createdAt,
       if (updatedAt != null) 'updated_at': updatedAt,
@@ -1230,6 +1332,8 @@ class FeedsCompanion extends UpdateCompanion<Feed> {
     Value<bool>? notifications,
     Value<int>? introSkipMs,
     Value<int>? outroSkipMs,
+    Value<int?>? preferencesUpdatedMs,
+    Value<int?>? addressUpdatedMs,
     Value<bool>? autoQueue,
     Value<DateTime>? createdAt,
     Value<DateTime>? updatedAt,
@@ -1258,6 +1362,8 @@ class FeedsCompanion extends UpdateCompanion<Feed> {
       notifications: notifications ?? this.notifications,
       introSkipMs: introSkipMs ?? this.introSkipMs,
       outroSkipMs: outroSkipMs ?? this.outroSkipMs,
+      preferencesUpdatedMs: preferencesUpdatedMs ?? this.preferencesUpdatedMs,
+      addressUpdatedMs: addressUpdatedMs ?? this.addressUpdatedMs,
       autoQueue: autoQueue ?? this.autoQueue,
       createdAt: createdAt ?? this.createdAt,
       updatedAt: updatedAt ?? this.updatedAt,
@@ -1334,6 +1440,12 @@ class FeedsCompanion extends UpdateCompanion<Feed> {
     if (outroSkipMs.present) {
       map['outro_skip_ms'] = Variable<int>(outroSkipMs.value);
     }
+    if (preferencesUpdatedMs.present) {
+      map['preferences_updated_ms'] = Variable<int>(preferencesUpdatedMs.value);
+    }
+    if (addressUpdatedMs.present) {
+      map['address_updated_ms'] = Variable<int>(addressUpdatedMs.value);
+    }
     if (autoQueue.present) {
       map['auto_queue'] = Variable<bool>(autoQueue.value);
     }
@@ -1374,6 +1486,8 @@ class FeedsCompanion extends UpdateCompanion<Feed> {
           ..write('notifications: $notifications, ')
           ..write('introSkipMs: $introSkipMs, ')
           ..write('outroSkipMs: $outroSkipMs, ')
+          ..write('preferencesUpdatedMs: $preferencesUpdatedMs, ')
+          ..write('addressUpdatedMs: $addressUpdatedMs, ')
           ..write('autoQueue: $autoQueue, ')
           ..write('createdAt: $createdAt, ')
           ..write('updatedAt: $updatedAt, ')
@@ -6180,6 +6294,21 @@ class $MediaDownloadsTable extends MediaDownloads
     type: DriftSqlType.int,
     requiredDuringInsert: false,
   );
+  static const VerificationMeta _automaticMeta = const VerificationMeta(
+    'automatic',
+  );
+  @override
+  late final GeneratedColumn<bool> automatic = GeneratedColumn<bool>(
+    'automatic',
+    aliasedName,
+    false,
+    type: DriftSqlType.bool,
+    requiredDuringInsert: false,
+    defaultConstraints: GeneratedColumn.constraintIsAlways(
+      'CHECK ("automatic" IN (0, 1))',
+    ),
+    defaultValue: const Constant(false),
+  );
   static const VerificationMeta _keepMeta = const VerificationMeta('keep');
   @override
   late final GeneratedColumn<bool> keep = GeneratedColumn<bool>(
@@ -6212,6 +6341,7 @@ class $MediaDownloadsTable extends MediaDownloads
     filePath,
     bytesDownloaded,
     totalBytes,
+    automatic,
     keep,
     updatedAt,
   ];
@@ -6270,6 +6400,12 @@ class $MediaDownloadsTable extends MediaDownloads
         totalBytes.isAcceptableOrUnknown(data['total_bytes']!, _totalBytesMeta),
       );
     }
+    if (data.containsKey('automatic')) {
+      context.handle(
+        _automaticMeta,
+        automatic.isAcceptableOrUnknown(data['automatic']!, _automaticMeta),
+      );
+    }
     if (data.containsKey('keep')) {
       context.handle(
         _keepMeta,
@@ -6317,6 +6453,10 @@ class $MediaDownloadsTable extends MediaDownloads
         DriftSqlType.int,
         data['${effectivePrefix}total_bytes'],
       ),
+      automatic: attachedDatabase.typeMapping.read(
+        DriftSqlType.bool,
+        data['${effectivePrefix}automatic'],
+      )!,
       keep: attachedDatabase.typeMapping.read(
         DriftSqlType.bool,
         data['${effectivePrefix}keep'],
@@ -6341,6 +6481,7 @@ class MediaDownload extends DataClass implements Insertable<MediaDownload> {
   final String? filePath;
   final int bytesDownloaded;
   final int? totalBytes;
+  final bool automatic;
   final bool keep;
   final DateTime updatedAt;
   const MediaDownload({
@@ -6350,6 +6491,7 @@ class MediaDownload extends DataClass implements Insertable<MediaDownload> {
     this.filePath,
     required this.bytesDownloaded,
     this.totalBytes,
+    required this.automatic,
     required this.keep,
     required this.updatedAt,
   });
@@ -6366,6 +6508,7 @@ class MediaDownload extends DataClass implements Insertable<MediaDownload> {
     if (!nullToAbsent || totalBytes != null) {
       map['total_bytes'] = Variable<int>(totalBytes);
     }
+    map['automatic'] = Variable<bool>(automatic);
     map['keep'] = Variable<bool>(keep);
     map['updated_at'] = Variable<DateTime>(updatedAt);
     return map;
@@ -6383,6 +6526,7 @@ class MediaDownload extends DataClass implements Insertable<MediaDownload> {
       totalBytes: totalBytes == null && nullToAbsent
           ? const Value.absent()
           : Value(totalBytes),
+      automatic: Value(automatic),
       keep: Value(keep),
       updatedAt: Value(updatedAt),
     );
@@ -6400,6 +6544,7 @@ class MediaDownload extends DataClass implements Insertable<MediaDownload> {
       filePath: serializer.fromJson<String?>(json['filePath']),
       bytesDownloaded: serializer.fromJson<int>(json['bytesDownloaded']),
       totalBytes: serializer.fromJson<int?>(json['totalBytes']),
+      automatic: serializer.fromJson<bool>(json['automatic']),
       keep: serializer.fromJson<bool>(json['keep']),
       updatedAt: serializer.fromJson<DateTime>(json['updatedAt']),
     );
@@ -6414,6 +6559,7 @@ class MediaDownload extends DataClass implements Insertable<MediaDownload> {
       'filePath': serializer.toJson<String?>(filePath),
       'bytesDownloaded': serializer.toJson<int>(bytesDownloaded),
       'totalBytes': serializer.toJson<int?>(totalBytes),
+      'automatic': serializer.toJson<bool>(automatic),
       'keep': serializer.toJson<bool>(keep),
       'updatedAt': serializer.toJson<DateTime>(updatedAt),
     };
@@ -6426,6 +6572,7 @@ class MediaDownload extends DataClass implements Insertable<MediaDownload> {
     Value<String?> filePath = const Value.absent(),
     int? bytesDownloaded,
     Value<int?> totalBytes = const Value.absent(),
+    bool? automatic,
     bool? keep,
     DateTime? updatedAt,
   }) => MediaDownload(
@@ -6435,6 +6582,7 @@ class MediaDownload extends DataClass implements Insertable<MediaDownload> {
     filePath: filePath.present ? filePath.value : this.filePath,
     bytesDownloaded: bytesDownloaded ?? this.bytesDownloaded,
     totalBytes: totalBytes.present ? totalBytes.value : this.totalBytes,
+    automatic: automatic ?? this.automatic,
     keep: keep ?? this.keep,
     updatedAt: updatedAt ?? this.updatedAt,
   );
@@ -6450,6 +6598,7 @@ class MediaDownload extends DataClass implements Insertable<MediaDownload> {
       totalBytes: data.totalBytes.present
           ? data.totalBytes.value
           : this.totalBytes,
+      automatic: data.automatic.present ? data.automatic.value : this.automatic,
       keep: data.keep.present ? data.keep.value : this.keep,
       updatedAt: data.updatedAt.present ? data.updatedAt.value : this.updatedAt,
     );
@@ -6464,6 +6613,7 @@ class MediaDownload extends DataClass implements Insertable<MediaDownload> {
           ..write('filePath: $filePath, ')
           ..write('bytesDownloaded: $bytesDownloaded, ')
           ..write('totalBytes: $totalBytes, ')
+          ..write('automatic: $automatic, ')
           ..write('keep: $keep, ')
           ..write('updatedAt: $updatedAt')
           ..write(')'))
@@ -6478,6 +6628,7 @@ class MediaDownload extends DataClass implements Insertable<MediaDownload> {
     filePath,
     bytesDownloaded,
     totalBytes,
+    automatic,
     keep,
     updatedAt,
   );
@@ -6491,6 +6642,7 @@ class MediaDownload extends DataClass implements Insertable<MediaDownload> {
           other.filePath == this.filePath &&
           other.bytesDownloaded == this.bytesDownloaded &&
           other.totalBytes == this.totalBytes &&
+          other.automatic == this.automatic &&
           other.keep == this.keep &&
           other.updatedAt == this.updatedAt);
 }
@@ -6502,6 +6654,7 @@ class MediaDownloadsCompanion extends UpdateCompanion<MediaDownload> {
   final Value<String?> filePath;
   final Value<int> bytesDownloaded;
   final Value<int?> totalBytes;
+  final Value<bool> automatic;
   final Value<bool> keep;
   final Value<DateTime> updatedAt;
   final Value<int> rowid;
@@ -6512,6 +6665,7 @@ class MediaDownloadsCompanion extends UpdateCompanion<MediaDownload> {
     this.filePath = const Value.absent(),
     this.bytesDownloaded = const Value.absent(),
     this.totalBytes = const Value.absent(),
+    this.automatic = const Value.absent(),
     this.keep = const Value.absent(),
     this.updatedAt = const Value.absent(),
     this.rowid = const Value.absent(),
@@ -6523,6 +6677,7 @@ class MediaDownloadsCompanion extends UpdateCompanion<MediaDownload> {
     this.filePath = const Value.absent(),
     this.bytesDownloaded = const Value.absent(),
     this.totalBytes = const Value.absent(),
+    this.automatic = const Value.absent(),
     this.keep = const Value.absent(),
     required DateTime updatedAt,
     this.rowid = const Value.absent(),
@@ -6536,6 +6691,7 @@ class MediaDownloadsCompanion extends UpdateCompanion<MediaDownload> {
     Expression<String>? filePath,
     Expression<int>? bytesDownloaded,
     Expression<int>? totalBytes,
+    Expression<bool>? automatic,
     Expression<bool>? keep,
     Expression<DateTime>? updatedAt,
     Expression<int>? rowid,
@@ -6547,6 +6703,7 @@ class MediaDownloadsCompanion extends UpdateCompanion<MediaDownload> {
       if (filePath != null) 'file_path': filePath,
       if (bytesDownloaded != null) 'bytes_downloaded': bytesDownloaded,
       if (totalBytes != null) 'total_bytes': totalBytes,
+      if (automatic != null) 'automatic': automatic,
       if (keep != null) 'keep': keep,
       if (updatedAt != null) 'updated_at': updatedAt,
       if (rowid != null) 'rowid': rowid,
@@ -6560,6 +6717,7 @@ class MediaDownloadsCompanion extends UpdateCompanion<MediaDownload> {
     Value<String?>? filePath,
     Value<int>? bytesDownloaded,
     Value<int?>? totalBytes,
+    Value<bool>? automatic,
     Value<bool>? keep,
     Value<DateTime>? updatedAt,
     Value<int>? rowid,
@@ -6571,6 +6729,7 @@ class MediaDownloadsCompanion extends UpdateCompanion<MediaDownload> {
       filePath: filePath ?? this.filePath,
       bytesDownloaded: bytesDownloaded ?? this.bytesDownloaded,
       totalBytes: totalBytes ?? this.totalBytes,
+      automatic: automatic ?? this.automatic,
       keep: keep ?? this.keep,
       updatedAt: updatedAt ?? this.updatedAt,
       rowid: rowid ?? this.rowid,
@@ -6598,6 +6757,9 @@ class MediaDownloadsCompanion extends UpdateCompanion<MediaDownload> {
     if (totalBytes.present) {
       map['total_bytes'] = Variable<int>(totalBytes.value);
     }
+    if (automatic.present) {
+      map['automatic'] = Variable<bool>(automatic.value);
+    }
     if (keep.present) {
       map['keep'] = Variable<bool>(keep.value);
     }
@@ -6619,6 +6781,7 @@ class MediaDownloadsCompanion extends UpdateCompanion<MediaDownload> {
           ..write('filePath: $filePath, ')
           ..write('bytesDownloaded: $bytesDownloaded, ')
           ..write('totalBytes: $totalBytes, ')
+          ..write('automatic: $automatic, ')
           ..write('keep: $keep, ')
           ..write('updatedAt: $updatedAt, ')
           ..write('rowid: $rowid')
@@ -6943,6 +7106,17 @@ class $TranscriptsTable extends Transcripts
   final GeneratedDatabase attachedDatabase;
   final String? _alias;
   $TranscriptsTable(this.attachedDatabase, [this._alias]);
+  static const VerificationMeta _languageMeta = const VerificationMeta(
+    'language',
+  );
+  @override
+  late final GeneratedColumn<String> language = GeneratedColumn<String>(
+    'language',
+    aliasedName,
+    true,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+  );
   static const VerificationMeta _idMeta = const VerificationMeta('id');
   @override
   late final GeneratedColumn<String> id = GeneratedColumn<String>(
@@ -7010,6 +7184,7 @@ class $TranscriptsTable extends Transcripts
   );
   @override
   List<GeneratedColumn> get $columns => [
+    language,
     id,
     episodeId,
     url,
@@ -7029,6 +7204,12 @@ class $TranscriptsTable extends Transcripts
   }) {
     final context = VerificationContext();
     final data = instance.toColumns(true);
+    if (data.containsKey('language')) {
+      context.handle(
+        _languageMeta,
+        language.isAcceptableOrUnknown(data['language']!, _languageMeta),
+      );
+    }
     if (data.containsKey('id')) {
       context.handle(_idMeta, id.isAcceptableOrUnknown(data['id']!, _idMeta));
     } else if (isInserting) {
@@ -7077,6 +7258,10 @@ class $TranscriptsTable extends Transcripts
   Transcript map(Map<String, dynamic> data, {String? tablePrefix}) {
     final effectivePrefix = tablePrefix != null ? '$tablePrefix.' : '';
     return Transcript(
+      language: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}language'],
+      ),
       id: attachedDatabase.typeMapping.read(
         DriftSqlType.string,
         data['${effectivePrefix}id'],
@@ -7111,6 +7296,7 @@ class $TranscriptsTable extends Transcripts
 }
 
 class Transcript extends DataClass implements Insertable<Transcript> {
+  final String? language;
   final String id;
   final String episodeId;
   final String url;
@@ -7118,6 +7304,7 @@ class Transcript extends DataClass implements Insertable<Transcript> {
   final String? content;
   final DateTime? fetchedAt;
   const Transcript({
+    this.language,
     required this.id,
     required this.episodeId,
     required this.url,
@@ -7128,6 +7315,9 @@ class Transcript extends DataClass implements Insertable<Transcript> {
   @override
   Map<String, Expression> toColumns(bool nullToAbsent) {
     final map = <String, Expression>{};
+    if (!nullToAbsent || language != null) {
+      map['language'] = Variable<String>(language);
+    }
     map['id'] = Variable<String>(id);
     map['episode_id'] = Variable<String>(episodeId);
     map['url'] = Variable<String>(url);
@@ -7145,6 +7335,9 @@ class Transcript extends DataClass implements Insertable<Transcript> {
 
   TranscriptsCompanion toCompanion(bool nullToAbsent) {
     return TranscriptsCompanion(
+      language: language == null && nullToAbsent
+          ? const Value.absent()
+          : Value(language),
       id: Value(id),
       episodeId: Value(episodeId),
       url: Value(url),
@@ -7166,6 +7359,7 @@ class Transcript extends DataClass implements Insertable<Transcript> {
   }) {
     serializer ??= driftRuntimeOptions.defaultSerializer;
     return Transcript(
+      language: serializer.fromJson<String?>(json['language']),
       id: serializer.fromJson<String>(json['id']),
       episodeId: serializer.fromJson<String>(json['episodeId']),
       url: serializer.fromJson<String>(json['url']),
@@ -7178,6 +7372,7 @@ class Transcript extends DataClass implements Insertable<Transcript> {
   Map<String, dynamic> toJson({ValueSerializer? serializer}) {
     serializer ??= driftRuntimeOptions.defaultSerializer;
     return <String, dynamic>{
+      'language': serializer.toJson<String?>(language),
       'id': serializer.toJson<String>(id),
       'episodeId': serializer.toJson<String>(episodeId),
       'url': serializer.toJson<String>(url),
@@ -7188,6 +7383,7 @@ class Transcript extends DataClass implements Insertable<Transcript> {
   }
 
   Transcript copyWith({
+    Value<String?> language = const Value.absent(),
     String? id,
     String? episodeId,
     String? url,
@@ -7195,6 +7391,7 @@ class Transcript extends DataClass implements Insertable<Transcript> {
     Value<String?> content = const Value.absent(),
     Value<DateTime?> fetchedAt = const Value.absent(),
   }) => Transcript(
+    language: language.present ? language.value : this.language,
     id: id ?? this.id,
     episodeId: episodeId ?? this.episodeId,
     url: url ?? this.url,
@@ -7204,6 +7401,7 @@ class Transcript extends DataClass implements Insertable<Transcript> {
   );
   Transcript copyWithCompanion(TranscriptsCompanion data) {
     return Transcript(
+      language: data.language.present ? data.language.value : this.language,
       id: data.id.present ? data.id.value : this.id,
       episodeId: data.episodeId.present ? data.episodeId.value : this.episodeId,
       url: data.url.present ? data.url.value : this.url,
@@ -7216,6 +7414,7 @@ class Transcript extends DataClass implements Insertable<Transcript> {
   @override
   String toString() {
     return (StringBuffer('Transcript(')
+          ..write('language: $language, ')
           ..write('id: $id, ')
           ..write('episodeId: $episodeId, ')
           ..write('url: $url, ')
@@ -7228,11 +7427,12 @@ class Transcript extends DataClass implements Insertable<Transcript> {
 
   @override
   int get hashCode =>
-      Object.hash(id, episodeId, url, mimeType, content, fetchedAt);
+      Object.hash(language, id, episodeId, url, mimeType, content, fetchedAt);
   @override
   bool operator ==(Object other) =>
       identical(this, other) ||
       (other is Transcript &&
+          other.language == this.language &&
           other.id == this.id &&
           other.episodeId == this.episodeId &&
           other.url == this.url &&
@@ -7242,6 +7442,7 @@ class Transcript extends DataClass implements Insertable<Transcript> {
 }
 
 class TranscriptsCompanion extends UpdateCompanion<Transcript> {
+  final Value<String?> language;
   final Value<String> id;
   final Value<String> episodeId;
   final Value<String> url;
@@ -7250,6 +7451,7 @@ class TranscriptsCompanion extends UpdateCompanion<Transcript> {
   final Value<DateTime?> fetchedAt;
   final Value<int> rowid;
   const TranscriptsCompanion({
+    this.language = const Value.absent(),
     this.id = const Value.absent(),
     this.episodeId = const Value.absent(),
     this.url = const Value.absent(),
@@ -7259,6 +7461,7 @@ class TranscriptsCompanion extends UpdateCompanion<Transcript> {
     this.rowid = const Value.absent(),
   });
   TranscriptsCompanion.insert({
+    this.language = const Value.absent(),
     required String id,
     required String episodeId,
     required String url,
@@ -7270,6 +7473,7 @@ class TranscriptsCompanion extends UpdateCompanion<Transcript> {
        episodeId = Value(episodeId),
        url = Value(url);
   static Insertable<Transcript> custom({
+    Expression<String>? language,
     Expression<String>? id,
     Expression<String>? episodeId,
     Expression<String>? url,
@@ -7279,6 +7483,7 @@ class TranscriptsCompanion extends UpdateCompanion<Transcript> {
     Expression<int>? rowid,
   }) {
     return RawValuesInsertable({
+      if (language != null) 'language': language,
       if (id != null) 'id': id,
       if (episodeId != null) 'episode_id': episodeId,
       if (url != null) 'url': url,
@@ -7290,6 +7495,7 @@ class TranscriptsCompanion extends UpdateCompanion<Transcript> {
   }
 
   TranscriptsCompanion copyWith({
+    Value<String?>? language,
     Value<String>? id,
     Value<String>? episodeId,
     Value<String>? url,
@@ -7299,6 +7505,7 @@ class TranscriptsCompanion extends UpdateCompanion<Transcript> {
     Value<int>? rowid,
   }) {
     return TranscriptsCompanion(
+      language: language ?? this.language,
       id: id ?? this.id,
       episodeId: episodeId ?? this.episodeId,
       url: url ?? this.url,
@@ -7312,6 +7519,9 @@ class TranscriptsCompanion extends UpdateCompanion<Transcript> {
   @override
   Map<String, Expression> toColumns(bool nullToAbsent) {
     final map = <String, Expression>{};
+    if (language.present) {
+      map['language'] = Variable<String>(language.value);
+    }
     if (id.present) {
       map['id'] = Variable<String>(id.value);
     }
@@ -7339,6 +7549,7 @@ class TranscriptsCompanion extends UpdateCompanion<Transcript> {
   @override
   String toString() {
     return (StringBuffer('TranscriptsCompanion(')
+          ..write('language: $language, ')
           ..write('id: $id, ')
           ..write('episodeId: $episodeId, ')
           ..write('url: $url, ')

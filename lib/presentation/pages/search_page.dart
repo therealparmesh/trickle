@@ -11,7 +11,6 @@ import '../../core/errors.dart';
 import '../../core/url_identity.dart';
 import '../../data/database/app_database.dart';
 import '../../domain/feed_models.dart';
-import '../subscription_actions.dart';
 import '../widgets/common.dart';
 
 typedef _CatalogSubscriptionState = ({Feed? feed, bool resolving});
@@ -111,7 +110,7 @@ class _SearchPageState extends ConsumerState<SearchPage> {
             Padding(
               padding: const EdgeInsets.fromLTRB(
                 AppSpacing.lg,
-                AppSpacing.lg,
+                AppSpacing.md,
                 AppSpacing.lg,
                 AppSpacing.sm,
               ),
@@ -190,12 +189,7 @@ class _SearchPageState extends ConsumerState<SearchPage> {
 
   Widget _localResults() {
     return ListView.separated(
-      padding: const EdgeInsets.fromLTRB(
-        AppSpacing.md,
-        AppSpacing.sm,
-        AppSpacing.md,
-        AppSpacing.xl,
-      ),
+      padding: const EdgeInsets.only(bottom: AppSpacing.xl),
       itemCount: _local.length,
       separatorBuilder: (_, _) => const SizedBox(height: AppSpacing.xs),
       itemBuilder: (context, index) {
@@ -206,7 +200,12 @@ class _SearchPageState extends ConsumerState<SearchPage> {
           _ => Icons.rss_feed_rounded,
         };
         return ListTile(
-          leading: Icon(icon, color: AppConstants.cyan),
+          leading: Icon(
+            icon,
+            color: hit.kind == 'article'
+                ? AppConstants.magenta
+                : AppConstants.cyan,
+          ),
           title: Text(hit.title),
           subtitle: Text(
             [
@@ -227,14 +226,11 @@ class _SearchPageState extends ConsumerState<SearchPage> {
   }
 
   Widget _catalogResults() {
-    final largeText = MediaQuery.textScalerOf(context).scale(1) > 1.8;
+    final largeText =
+        MediaQuery.textScalerOf(context).scale(1) > 1.2 ||
+        MediaQuery.sizeOf(context).width < 360;
     return ListView.separated(
-      padding: const EdgeInsets.fromLTRB(
-        AppSpacing.md,
-        AppSpacing.sm,
-        AppSpacing.md,
-        AppSpacing.xl,
-      ),
+      padding: const EdgeInsets.only(bottom: AppSpacing.xl),
       itemCount: _catalog.length,
       separatorBuilder: (_, _) => const SizedBox(height: AppSpacing.xs),
       itemBuilder: (context, index) {
@@ -340,7 +336,6 @@ final class _CatalogResultRow extends ConsumerStatefulWidget {
 class _CatalogResultRowState extends ConsumerState<_CatalogResultRow> {
   bool _busy = false;
   Feed? _optimisticFeed;
-  String? _removedFeedId;
 
   @override
   Widget build(BuildContext context) {
@@ -348,22 +343,13 @@ class _CatalogResultRowState extends ConsumerState<_CatalogResultRow> {
     final provider = _catalogSubscriptionProvider(identity);
     ref.listen(provider, (_, subscription) {
       if (!mounted) return;
-      final feed = subscription.feed;
-      final confirmedSubscription =
-          _optimisticFeed != null && _optimisticFeed!.id == feed?.id;
-      final confirmedRemoval = _removedFeedId != null && feed == null;
-      if (confirmedSubscription || confirmedRemoval) {
-        setState(() {
-          if (confirmedSubscription) _optimisticFeed = null;
-          if (confirmedRemoval) _removedFeedId = null;
-        });
+      if (_optimisticFeed != null &&
+          _optimisticFeed!.id == subscription.feed?.id) {
+        setState(() => _optimisticFeed = null);
       }
     });
     final subscription = ref.watch(provider);
-    final storedFeed = subscription.feed;
-    final feed = storedFeed?.id == _removedFeedId
-        ? null
-        : storedFeed ?? _optimisticFeed;
+    final feed = subscription.feed ?? _optimisticFeed;
     final title = EpisodeTitle(
       title: widget.result.name,
       explicit: widget.result.explicit,
@@ -379,13 +365,18 @@ class _CatalogResultRowState extends ConsumerState<_CatalogResultRow> {
       maxLines: widget.largeText ? 3 : 2,
       overflow: TextOverflow.ellipsis,
     );
-    final action = _CatalogSubscriptionButton(
-      podcastName: widget.result.name,
-      subscribed: feed != null,
-      busy: _busy || subscription.resolving,
-      largeText: widget.largeText,
-      onPressed: () => _toggleSubscription(feed),
-    );
+    final action = feed != null
+        ? Text(
+            'Subscribed',
+            style: Theme.of(context).textTheme.labelLarge
+                ?.copyWith(color: AppConstants.secondaryText),
+          )
+        : _CatalogSubscriptionButton(
+            podcastName: widget.result.name,
+            busy: _busy || subscription.resolving,
+            largeText: widget.largeText,
+            onPressed: _subscribe,
+          );
     if (widget.largeText) {
       return Semantics(
         button: true,
@@ -394,10 +385,7 @@ class _CatalogResultRowState extends ConsumerState<_CatalogResultRow> {
         child: InkWell(
           onTap: _busy || subscription.resolving ? null : () => _open(feed),
           child: Padding(
-            padding: const EdgeInsets.symmetric(
-              horizontal: AppSpacing.xs,
-              vertical: AppSpacing.sm,
-            ),
+            padding: AppInsets.row,
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
@@ -407,7 +395,7 @@ class _CatalogResultRowState extends ConsumerState<_CatalogResultRow> {
                     Artwork(
                       url: widget.result.artworkUrl?.toString(),
                       size: AppSizes.artwork,
-                      radius: 4,
+                      radius: AppSpacing.xs,
                     ),
                     const SizedBox(width: AppSpacing.md),
                     Expanded(
@@ -434,7 +422,7 @@ class _CatalogResultRowState extends ConsumerState<_CatalogResultRow> {
       leading: Artwork(
         url: widget.result.artworkUrl?.toString(),
         size: AppSizes.artwork,
-        radius: 4,
+        radius: AppSpacing.xs,
       ),
       title: title,
       subtitle: subtitle,
@@ -451,46 +439,26 @@ class _CatalogResultRowState extends ConsumerState<_CatalogResultRow> {
     }
   }
 
-  Future<void> _toggleSubscription(Feed? feed) async {
+  Future<void> _subscribe() async {
     if (_busy) return;
     setState(() => _busy = true);
-    if (feed != null) {
-      final confirmed = await confirmUnsubscribe(context, feed);
-      if (!confirmed || !mounted) {
-        if (mounted) setState(() => _busy = false);
-        return;
-      }
-    }
     try {
-      if (feed == null) {
-        final subscribed = await ref
-            .read(feedRepositoryProvider)
-            .subscribe(
-              widget.result.feedUrl.toString(),
-              expectedKind: FeedKind.podcast,
-            );
-        if (!mounted) return;
-        final provider = _catalogSubscriptionProvider(
-          feedUrlIdentity(widget.result.feedUrl.toString()),
-        );
-        setState(() {
-          _optimisticFeed = ref.read(provider).feed?.id == subscribed.id
-              ? null
-              : subscribed;
-        });
-        showMessageSnackBar(context, 'Subscribed to ${widget.result.name}');
-      } else {
-        await removeSubscription(ref, feed);
-        if (!mounted) return;
-        final provider = _catalogSubscriptionProvider(
-          feedUrlIdentity(widget.result.feedUrl.toString()),
-        );
-        setState(() {
-          _optimisticFeed = null;
-          _removedFeedId = ref.read(provider).feed == null ? null : feed.id;
-        });
-        showMessageSnackBar(context, 'Unsubscribed from ${widget.result.name}');
-      }
+      final subscribed = await ref
+          .read(feedRepositoryProvider)
+          .subscribe(
+            widget.result.feedUrl.toString(),
+            expectedKind: FeedKind.podcast,
+          );
+      if (!mounted) return;
+      final provider = _catalogSubscriptionProvider(
+        feedUrlIdentity(widget.result.feedUrl.toString()),
+      );
+      setState(() {
+        _optimisticFeed = ref.read(provider).feed?.id == subscribed.id
+            ? null
+            : subscribed;
+      });
+      showMessageSnackBar(context, 'Subscribed to ${widget.result.name}');
     } on Object catch (error) {
       if (mounted) showErrorSnackBar(context, error);
     } finally {
@@ -502,25 +470,21 @@ class _CatalogResultRowState extends ConsumerState<_CatalogResultRow> {
 final class _CatalogSubscriptionButton extends StatelessWidget {
   const _CatalogSubscriptionButton({
     required this.podcastName,
-    required this.subscribed,
     required this.busy,
     required this.largeText,
     required this.onPressed,
   });
 
   final String podcastName;
-  final bool subscribed;
   final bool busy;
   final bool largeText;
   final VoidCallback onPressed;
 
   @override
   Widget build(BuildContext context) {
-    final label = subscribed ? 'Subscribed' : 'Subscribe';
-    final actionLabel = subscribed ? 'Unsubscribe' : 'Subscribe';
     final button = SizedBox(
       width: largeText ? 224 : 108,
-      height: largeText ? 64 : 48,
+      height: largeText ? 64 : AppSizes.control,
       child: TextButton(
         onPressed: busy ? null : onPressed,
         child: busy
@@ -528,16 +492,14 @@ final class _CatalogSubscriptionButton extends StatelessWidget {
                 dimension: AppSizes.progressIndicator,
                 child: CircularProgressIndicator(strokeWidth: 2),
               )
-            : Text(label),
+            : const Text('Subscribe'),
       ),
     );
     return Semantics(
       button: true,
       enabled: !busy,
       liveRegion: true,
-      label: busy
-          ? '${subscribed ? 'Unsubscribing from' : 'Subscribing to'} $podcastName'
-          : '$actionLabel $podcastName',
+      label: busy ? 'Subscribing to $podcastName' : 'Subscribe to $podcastName',
       excludeSemantics: true,
       onTap: busy ? null : onPressed,
       child: largeText

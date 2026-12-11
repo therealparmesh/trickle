@@ -12,6 +12,7 @@ import android.util.Rational
 import androidx.annotation.RequiresApi
 import com.ryanheise.audioservice.AudioServiceActivity
 import io.flutter.embedding.engine.FlutterEngine
+import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
 
 class MainActivity : AudioServiceActivity() {
@@ -21,8 +22,8 @@ class MainActivity : AudioServiceActivity() {
         IncomingShareInbox(getSharedPreferences("incoming-shares", MODE_PRIVATE))
     }
     private var pictureInPictureRequest: Int? = null
-    private var pictureInPictureWasActive = false
-    private var pictureInPictureExitDeferredForScreenOff = false
+    private enum class PipState { IDLE, ACTIVE, SCREEN_OFF }
+    private var pipState = PipState.IDLE
 
     override fun onCreate(savedInstanceState: Bundle?) {
         if (savedInstanceState == null && intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY == 0) {
@@ -33,50 +34,33 @@ class MainActivity : AudioServiceActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
-        incomingShareChannel = MethodChannel(
-            flutterEngine.dartExecutor.binaryMessenger,
-            "com.parmscript.trickle/incoming-share",
-        ).also { channel ->
-            channel.setMethodCallHandler { call, result ->
-                if (call.method != "takePendingText") {
-                    result.notImplemented()
-                    return@setMethodCallHandler
-                }
-                result.success(incomingShares.takeNext())
+        val messenger = flutterEngine.dartExecutor.binaryMessenger
+        incomingShareChannel = MethodChannel(messenger, "com.parmscript.trickle/incoming-share")
+        incomingShareChannel?.setMethodCallHandler { call, result ->
+            when (call.method) {
+                "takePendingText" -> result.success(incomingShares.takeNext())
+                else -> result.notImplemented()
             }
         }
-        videoChannel = MethodChannel(
-            flutterEngine.dartExecutor.binaryMessenger,
-            "com.parmscript.trickle/video",
-        ).also { channel ->
-            channel.setMethodCallHandler { call, result ->
-                if (call.method != "enterPictureInPicture") {
-                    result.notImplemented()
-                    return@setMethodCallHandler
-                }
-                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
-                    result.success(false)
-                    return@setMethodCallHandler
-                }
-                val request = call.arguments as? Int
-                if (request == null) {
-                    result.error("invalid_request", "Missing video session.", null)
-                    return@setMethodCallHandler
-                }
-                if (isPictureInPictureActive() || pictureInPictureRequest != null) {
-                    result.success(false)
-                    return@setMethodCallHandler
-                }
-                pictureInPictureRequest = request
-                val entered = try {
-                    enterPictureInPictureMode(pictureInPictureParams())
-                } catch (_: RuntimeException) {
-                    false
-                }
-                if (!entered) pictureInPictureRequest = null
-                result.success(entered)
-            }
+        videoChannel = MethodChannel(messenger, "com.parmscript.trickle/video")
+        videoChannel?.setMethodCallHandler(::handleVideoCall)
+    }
+
+    private fun handleVideoCall(call: MethodCall, result: MethodChannel.Result) {
+        if (call.method != "enterPictureInPicture") return result.notImplemented()
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return result.success(false)
+        val request = call.arguments as? Int
+            ?: return result.error("invalid_request", "Missing video session.", null)
+        if (isPictureInPictureActive() || pictureInPictureRequest != null) return result.success(false)
+
+        pictureInPictureRequest = request
+        val entered = try {
+            enterPictureInPictureMode(pictureInPictureParams())
+        } catch (_: RuntimeException) {
+            false
         }
+        if (!entered) pictureInPictureRequest = null
+        result.success(entered)
     }
 
     override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
@@ -102,51 +86,39 @@ class MainActivity : AudioServiceActivity() {
     ) {
         super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
         if (isInPictureInPictureMode) {
-            pictureInPictureWasActive = true
-            pictureInPictureExitDeferredForScreenOff = false
-        } else if (pictureInPictureWasActive && !isDeviceInteractive()) {
+            pipState = PipState.ACTIVE
+        } else if (pipState != PipState.IDLE && !isDeviceInteractive()) {
             // Locking the device can temporarily remove the PiP window. Keep
             // the video session alive so its audio continues on the lock screen.
-            pictureInPictureExitDeferredForScreenOff = true
+            pipState = PipState.SCREEN_OFF
             return
         }
+        notifyPictureInPictureChanged(isInPictureInPictureMode)
+    }
+
+    private fun notifyPictureInPictureChanged(active: Boolean) {
         notifyFlutter(
             "pictureInPictureChanged",
-            mapOf(
-                "active" to isInPictureInPictureMode,
-                "request" to pictureInPictureRequest,
-            ),
+            mapOf("active" to active, "request" to pictureInPictureRequest),
         )
     }
 
     override fun onResume() {
         super.onResume()
-        if (!isPictureInPictureActive()) {
-            if (
-                pictureInPictureWasActive &&
-                pictureInPictureExitDeferredForScreenOff
-            ) {
-                notifyFlutter(
-                    "pictureInPictureChanged",
-                    mapOf(
-                        "active" to false,
-                        "request" to pictureInPictureRequest,
-                    ),
-                )
-            }
-            clearPictureInPictureState()
-        }
+        if (isPictureInPictureActive()) return
+        if (pipState == PipState.SCREEN_OFF) notifyPictureInPictureChanged(false)
+        clearPictureInPictureState()
     }
 
     override fun onStop() {
         val pictureInPictureEnded =
-            pictureInPictureWasActive && !isPictureInPictureActive()
+            pipState != PipState.IDLE && !isPictureInPictureActive()
         when {
             isFinishing || isChangingConfigurations ->
                 clearPictureInPictureState()
             !pictureInPictureEnded -> Unit
             isDeviceInteractive() -> closeDismissedPictureInPicture()
-            else -> pictureInPictureExitDeferredForScreenOff = true
+            else -> pipState = PipState.SCREEN_OFF
         }
         super.onStop()
     }
@@ -157,7 +129,6 @@ class MainActivity : AudioServiceActivity() {
     }
 
     private fun closeDismissedPictureInPicture() {
-        if (!pictureInPictureWasActive) return
         notifyFlutter(
             "pictureInPictureClosed",
             pictureInPictureRequest,
@@ -166,9 +137,8 @@ class MainActivity : AudioServiceActivity() {
     }
 
     private fun clearPictureInPictureState() {
-        pictureInPictureWasActive = false
+        pipState = PipState.IDLE
         pictureInPictureRequest = null
-        pictureInPictureExitDeferredForScreenOff = false
     }
 
     private fun isPictureInPictureActive(): Boolean =
@@ -191,12 +161,10 @@ class MainActivity : AudioServiceActivity() {
             return false
         }
         val shared = intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString()?.trim()
-            ?.takeIf { it.isNotEmpty() }
-        if (shared != null) {
-            incomingShares.enqueue(shared)
-            intent.removeExtra(Intent.EXTRA_TEXT)
-        }
-        return shared != null
+            ?.takeIf { it.isNotEmpty() } ?: return false
+        incomingShares.enqueue(shared)
+        intent.removeExtra(Intent.EXTRA_TEXT)
+        return true
     }
 
     @RequiresApi(Build.VERSION_CODES.O)

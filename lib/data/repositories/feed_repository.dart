@@ -11,25 +11,31 @@ import '../../core/errors.dart';
 import '../../core/feed_category.dart';
 import '../../core/feed_identity.dart';
 import '../../core/formatters.dart';
+import '../../core/progress_operation.dart';
 import '../../core/url_identity.dart';
 import '../../core/youtube_support.dart';
 import '../../domain/feed_models.dart';
 import '../database/app_database.dart';
+import '../database/stored_item.dart';
 import '../network/safe_network_client.dart';
 import '../parsing/feed_parser.dart';
 import '../security/private_feed_store.dart';
 import 'nostr_repository.dart';
 
-// Drift stores these timestamps with second precision. Advancing by one full
-// stored unit makes concurrent refresh revisions comparable and deterministic.
-const _feedRevisionStep = Duration(seconds: 1);
 const _maxDiscoveredFeedCandidates = 5;
 const _privateAccessChanged = FeedParseException(
   'Private access changed while this request was running. Try again.',
 );
 
 final class RefreshAllResult {
-  const RefreshAllResult({required this.failedFeeds});
+  const RefreshAllResult({
+    required this.failedFeeds,
+    required this.newEpisodes,
+    required this.newArticles,
+  });
+
+  final int newEpisodes;
+  final int newArticles;
 
   final int failedFeeds;
 }
@@ -176,7 +182,9 @@ final class FeedRepository {
           credentialRef: credentialRef,
           document: document,
           requestUrl: resolved.refreshUrl,
-          requireExisting: existing != null,
+          operation: existing == null
+              ? _FeedWrite.create
+              : _FeedWrite.subscribe,
           expectedRevision: isPrivate ? existing?.updatedAt : null,
           initialCategory: normalizeFeedCategory(category),
         );
@@ -231,28 +239,15 @@ final class FeedRepository {
               (feedUrlMayContainCredentials(preview.feedUrl) ||
                   feedUrlMayContainCredentials(podcast.feedUrl));
           final feedId = existingFeed?.id ?? _uuid.v4();
-          final episodeId = stableContentId(feedId, _episodeIdentity(episode));
-          final existingEpisode =
-              await (_database.select(_database.episodes)
-                    ..where(
-                      (row) =>
-                          row.id.equals(episodeId) |
-                          row.refreshId.equals(episodeId),
-                    )
-                    ..orderBy([(row) => OrderingTerm.asc(row.refreshId)])
-                    ..limit(1))
-                  .getSingleOrNull();
-          if (existingEpisode != null) return existingEpisode;
-          final oldId = private ? _legacyEpisodeId(feedId, episode) : null;
-          if (oldId != null) {
-            final old = await _database.episodeById(oldId);
-            final previousUrl = old == null
-                ? null
-                : await _privateFeeds.readMediaUrl(oldId);
-            if (old != null &&
-                _matchesLegacyEpisode(old, previousUrl, episode)) {
-              return old;
+          final (episodeId, existingEpisode) = (await _matchEpisodes(feedId, [
+            episode,
+          ], private)).single;
+          if (existingEpisode != null) {
+            if (existingFeed?.subscribed == false &&
+                episode.transcripts.isNotEmpty) {
+              await _storeTranscripts(existingEpisode.id, episode.transcripts);
             }
+            return existingEpisode;
           }
           final now = DateTime.now().toUtc();
           if (existingFeed == null) {
@@ -314,6 +309,7 @@ final class FeedRepository {
                   automationApplied: const Value(true),
                 ),
               );
+          await _storeTranscripts(episodeId, episode.transcripts);
           if (private) {
             await _writePrivateMedia(feedId, {episodeId: episode.enclosureUrl});
           }
@@ -340,63 +336,114 @@ final class FeedRepository {
     if (feed == null || !feed.isPrivate) {
       throw const FormatException('This is not a private subscription.');
     }
-    final initial = _network.normalizeHttps(Uri.parse(rawAddress.trim()));
-    final headers = _authenticationHeaders(
-      username: username,
-      password: password,
-      bearerToken: bearerToken,
+    return _replaceSource(
+      feed,
+      rawAddress,
+      headers: _authenticationHeaders(
+        username: username,
+        password: password,
+        bearerToken: bearerToken,
+      ),
+      totalTimeout: totalTimeout,
     );
+  }
+
+  Future<void> _replaceSource(
+    Feed feed,
+    String rawAddress, {
+    Map<String, String> headers = const {},
+    Duration totalTimeout = AppConstants.feedRefreshTimeout,
+    bool forcePrivate = false,
+    Future<void> Function()? savePreferences,
+  }) async {
+    final raw = rawAddress.trim();
+    final parsed = Uri.tryParse(raw);
+    final address = parsed?.hasScheme == true
+        ? parsed
+        : Uri.tryParse('https://$raw');
+    if (address == null ||
+        address.userInfo.isNotEmpty ||
+        address.host.isEmpty) {
+      throw const FeedParseException(
+        'Enter a feed URL without a username or password.',
+      );
+    }
+    final initial = _network.normalizeHttps(address);
+    final kind = FeedKind.values[feed.kind];
     final resolved = await _resolveFeedDocument(
       initial,
       headers,
       totalTimeout,
-      kind: FeedKind.values[feed.kind],
+      kind: kind == FeedKind.podcast ? kind : null,
     );
+    if (kind == FeedKind.podcast && !resolved.prepared.hasPodcastContent) {
+      throw const FeedParseException('That address is not a podcast feed.');
+    }
+    if (resolved.prepared.feed.kind != kind) {
+      throw const FeedParseException(
+        'That address is a podcast. Use Add podcast instead.',
+      );
+    }
+    final refresh = resolved.refreshUrl;
+    final target = resolved.document.permanentRedirectTarget ?? refresh;
+    final private =
+        forcePrivate ||
+        feed.isPrivate ||
+        [initial, refresh, target].any(feedUrlMayContainCredentials);
     final identity = _subscriptionIdentity(
-      resolved.refreshUrl,
+      private ? refresh : target,
       resolved.refreshHeaders,
     );
     return _serializeSubscription(identity, () async {
-      final duplicate = await _feedByAddress(
-        resolved.refreshUrl,
-        resolved.refreshHeaders,
-      );
-      if (duplicate != null && duplicate.id != feed.id) {
-        throw const FeedParseException('This feed is already in your library.');
+      for (final url in {initial, refresh, target}) {
+        final duplicate = await _feedByAddress(url, resolved.refreshHeaders);
+        if (duplicate != null && duplicate.id != feed.id) {
+          throw const FeedParseException(
+            'This feed is already in your library.',
+          );
+        }
       }
-      final current = await _database.feedById(feed.id);
-      if (current == null ||
-          !current.subscribed ||
-          _feedDeletions.containsKey(feed.id)) {
-        throw const _FeedNoLongerExists();
-      }
-      if (current.credentialRef != feed.credentialRef) {
-        throw _privateAccessChanged;
-      }
-      final secret = PrivateFeedSecret(
-        url: resolved.refreshUrl,
-        headers: resolved.refreshHeaders,
-      );
-      // Keep the old credential live until the database switches to the new one.
-      final credentialRef = await _privateFeeds.save(secret);
+      // Keep the original secret live until the new source and settings commit.
+      final credentialRef = private
+          ? await _privateFeeds.save(
+              PrivateFeedSecret(url: refresh, headers: resolved.refreshHeaders),
+            )
+          : null;
       try {
-        await _storeParsedFeed(
-          feedId: feed.id,
-          storedUrl: 'private://$credentialRef',
-          prepared: resolved.prepared,
-          isPrivate: true,
-          credentialRef: credentialRef,
-          document: resolved.document,
-          requestUrl: resolved.refreshUrl,
-          requireExisting: true,
-          requireSubscribed: true,
-          expectedCredentialRef: Value(feed.credentialRef),
-        );
-      } on Object catch (error, stackTrace) {
-        await _deleteCredential(credentialRef);
-        Error.throwWithStackTrace(error, stackTrace);
+        await _database.transaction(() async {
+          final current = await _database.feedById(feed.id);
+          if (current == null ||
+              !current.subscribed ||
+              _feedDeletions.containsKey(feed.id)) {
+            throw const _FeedNoLongerExists();
+          }
+          if (current.credentialRef != feed.credentialRef) {
+            throw _privateAccessChanged;
+          }
+          if (current.feedUrl != feed.feedUrl) {
+            throw const FeedParseException(
+              'The feed URL changed. Reopen settings and try again.',
+            );
+          }
+          await savePreferences?.call();
+          await _storeParsedFeed(
+            feedId: feed.id,
+            storedUrl: private
+                ? 'private://$credentialRef'
+                : feedUrlIdentity(target.toString()),
+            prepared: resolved.prepared,
+            isPrivate: private,
+            credentialRef: credentialRef,
+            document: resolved.document,
+            requestUrl: refresh,
+            operation: _FeedWrite.replaceSource,
+          );
+        });
+      } on Object {
+        if (credentialRef != null) await _deleteCredential(credentialRef);
+        rethrow;
       }
-      invalidatePrivateFeedIndex();
+      if (private) invalidatePrivateFeedIndex();
       if (feed.credentialRef case final oldRef?) {
         await _deleteCredential(oldRef);
       }
@@ -405,17 +452,26 @@ final class FeedRepository {
 
   Future<bool> refreshFeed(
     Feed requestedFeed, {
+    void Function(int)? onNewItems,
     Duration totalTimeout = AppConstants.feedRefreshTimeout,
   }) async {
     final feed = await _database.feedById(requestedFeed.id);
     if (feed == null || !feed.subscribed) return false;
     if (feed.protocol == FeedProtocol.nostr.index) {
-      return _nostr.refresh(feed, totalTimeout: totalTimeout);
+      return _nostr.refresh(
+        feed,
+        totalTimeout: totalTimeout,
+        onNewItems: onNewItems,
+      );
     }
     final key = (feed.id, feed.updatedAt);
     final active = _refreshes[key];
     if (active != null) return active;
-    final refresh = _refreshFeed(feed, totalTimeout: totalTimeout);
+    final refresh = _refreshFeed(
+      feed,
+      totalTimeout: totalTimeout,
+      onNewItems: onNewItems,
+    );
     _refreshes[key] = refresh;
     try {
       return await refresh;
@@ -424,7 +480,11 @@ final class FeedRepository {
     }
   }
 
-  Future<bool> _refreshFeed(Feed feed, {required Duration totalTimeout}) async {
+  Future<bool> _refreshFeed(
+    Feed feed, {
+    required Duration totalTimeout,
+    void Function(int)? onNewItems,
+  }) async {
     final previousRevision = feed.updatedAt;
     final stopwatch = Stopwatch()..start();
     try {
@@ -471,7 +531,7 @@ final class FeedRepository {
                   FeedsCompanion(
                     lastRefresh: Value(now),
                     refreshError: const Value(null),
-                    updatedAt: Value(_nextFeedRevision(now, feed.updatedAt)),
+                    updatedAt: Value(feed.nextFeedRevision(now)),
                   ),
                 );
         return updated > 0 ||
@@ -482,7 +542,7 @@ final class FeedRepository {
         kind: FeedKind.values[feed.kind],
       );
       final movedTo = feed.isPrivate ? null : document.permanentRedirectTarget;
-      await _storeParsedFeed(
+      final added = await _storeParsedFeed(
         feedId: feed.id,
         storedUrl: movedTo == null
             ? feed.feedUrl
@@ -492,10 +552,10 @@ final class FeedRepository {
         credentialRef: feed.credentialRef,
         document: document,
         requestUrl: url,
-        requireExisting: true,
-        requireSubscribed: true,
+        operation: _FeedWrite.refresh,
         expectedRevision: previousRevision,
       );
+      if (feed.notifications && added > 0) onNewItems?.call(added);
       return true;
     } on _StaleFeedRefresh {
       // A newer refresh or settings write already won. Its state is the result
@@ -518,7 +578,7 @@ final class FeedRepository {
     DateTime? dueAt,
     Duration? minimumAge,
     int maxConcurrent = 4,
-    void Function(int completed, int total)? onProgress,
+    ProgressCallback? onProgress,
   }) async {
     if (maxConcurrent < 1 || maxConcurrent > 4) {
       throw ArgumentError.value(maxConcurrent, 'maxConcurrent');
@@ -547,6 +607,8 @@ final class FeedRepository {
     var next = 0;
     var completed = 0;
     var failed = 0;
+    var newEpisodes = 0;
+    var newArticles = 0;
     onProgress?.call(0, feeds.length);
     Future<void> worker() async {
       while (next < feeds.length) {
@@ -558,7 +620,20 @@ final class FeedRepository {
             ? AppConstants.feedRefreshTimeout
             : remaining;
         try {
-          if (!await refreshFeed(feed, totalTimeout: timeout)) failed++;
+          // Only the request that commits new rows counts them. A coalesced
+          // refresh, a stale worker, or an unrelated local write adds nothing.
+          final success = await refreshFeed(
+            feed,
+            totalTimeout: timeout,
+            onNewItems: (count) {
+              if (feed.kind == FeedKind.podcast.index) {
+                newEpisodes += count;
+              } else {
+                newArticles += count;
+              }
+            },
+          );
+          if (!success) failed++;
         } on Object {
           // A feed's storage or refresh failure must not stop the other feeds.
           failed++;
@@ -570,7 +645,11 @@ final class FeedRepository {
     await Future.wait(
       List.generate(maxConcurrent.clamp(0, feeds.length), (_) => worker()),
     );
-    return RefreshAllResult(failedFeeds: failed);
+    return RefreshAllResult(
+      failedFeeds: failed,
+      newEpisodes: newEpisodes,
+      newArticles: newArticles,
+    );
   }
 
   Future<List<String>> deleteFeed(String feedId) async {
@@ -611,11 +690,7 @@ final class FeedRepository {
         [feedId, feedId],
       );
       if (removedEpisodeIds.isNotEmpty) {
-        await _database.customStatement(
-          "DELETE FROM search_documents WHERE kind = 'episode' "
-          'AND entity_id IN (SELECT value FROM json_each(?))',
-          [jsonEncode(removedEpisodeIds)],
-        );
+        await _database.deleteSearchDocuments('episode', removedEpisodeIds);
         await (_database.delete(
           episodes,
         )..where((_) => removableEpisodes)).go();
@@ -642,17 +717,17 @@ final class FeedRepository {
         deletedCredential = feed.credentialRef;
         return;
       }
+      final now = DateTime.now().toUtc();
       await (_database.update(
         _database.feeds,
       )..where((row) => row.id.equals(feedId))).write(
         FeedsCompanion(
+          preferencesUpdatedMs: Value(feed.nextPreferenceRevision(now)),
           subscribed: const Value(false),
           notifications: const Value(false),
           autoDownload: const Value(false),
           autoQueue: const Value(false),
-          updatedAt: Value(
-            _nextFeedRevision(DateTime.now().toUtc(), feed.updatedAt),
-          ),
+          updatedAt: Value(feed.nextFeedRevision(now)),
         ),
       );
     });
@@ -687,9 +762,10 @@ final class FeedRepository {
       final now = DateTime.now().toUtc();
       final changed = current.copyWith(
         subscribed: true,
+        preferencesUpdatedMs: Value(current.nextPreferenceRevision(now)),
         etag: const Value(null),
         lastModified: const Value(null),
-        updatedAt: _nextFeedRevision(now, current.updatedAt),
+        updatedAt: current.nextFeedRevision(now),
       );
       await _database.update(_database.feeds).replace(changed);
       return changed;
@@ -780,8 +856,9 @@ final class FeedRepository {
     required int outroSkipMs,
     required bool autoQueue,
     required String? category,
+    ({String from, String to, bool forcePrivate})? addressChange,
   }) async {
-    await _database.transaction(() async {
+    Future<void> savePreferences() async {
       final current = await _database.feedById(feedId);
       if (current == null) return;
       final normalizedCategory = current.kind == FeedKind.reader.index
@@ -811,10 +888,29 @@ final class FeedRepository {
           outroSkipMs: Value(outro),
           autoQueue: Value(autoQueue),
           category: Value(normalizedCategory),
-          updatedAt: Value(_nextFeedRevision(now, current.updatedAt)),
+          preferencesUpdatedMs: Value(current.nextPreferenceRevision(now)),
+          updatedAt: Value(current.nextFeedRevision(now)),
         ),
       );
-    });
+    }
+
+    if (addressChange == null) return _database.transaction(savePreferences);
+    final feed = await _database.feedById(feedId);
+    if (feed == null ||
+        !feed.subscribed ||
+        feed.isPrivate ||
+        feed.protocol != FeedProtocol.syndication.index ||
+        feed.feedUrl != addressChange.from) {
+      throw const FeedParseException(
+        'This subscription changed. Reopen settings and try again.',
+      );
+    }
+    return _replaceSource(
+      feed,
+      addressChange.to,
+      forcePrivate: addressChange.forcePrivate,
+      savePreferences: savePreferences,
+    );
   }
 
   Future<int> updateFeedCategories(
@@ -823,68 +919,46 @@ final class FeedRepository {
   ) async {
     final ids = feedIds.toSet();
     if (ids.isEmpty) return 0;
-    final normalized = normalizeFeedCategory(category);
-    return _database.transaction(() async {
-      final readerFeeds = await (_database.select(
-        _database.feeds,
-      )..where((row) => row.kind.equals(FeedKind.reader.index))).get();
-      final matchingFeeds = readerFeeds
-          .where((feed) => ids.contains(feed.id) && feed.category != normalized)
-          .toList(growable: false);
-      if (matchingFeeds.isEmpty) return 0;
-
-      final now = DateTime.now().toUtc();
-      await _database.batch((batch) {
-        for (final feed in matchingFeeds) {
-          batch.update(
-            _database.feeds,
-            FeedsCompanion(
-              category: Value(normalized),
-              updatedAt: Value(_nextFeedRevision(now, feed.updatedAt)),
-            ),
-            where: (row) => row.id.equals(feed.id),
-          );
-        }
-      });
-      return matchingFeeds.length;
-    });
+    return _changeCategories(
+      normalizeFeedCategory(category),
+      (feed) => ids.contains(feed.id),
+    );
   }
 
   Future<int> renameFeedCategory(String currentName, String newName) async {
-    final currentCategory = normalizeFeedCategory(currentName);
-    final renamedCategory = normalizeFeedCategory(newName);
-    if (currentCategory == null || renamedCategory == null) return 0;
+    final identity = feedCategoryIdentity(currentName);
+    final renamed = normalizeFeedCategory(newName);
+    if (identity == null || renamed == null) return 0;
+    return _changeCategories(
+      renamed,
+      (feed) => feedCategoryIdentity(feed.category) == identity,
+    );
+  }
 
+  Future<int> _changeCategories(String? category, bool Function(Feed) matches) {
     return _database.transaction(() async {
       final readerFeeds = await (_database.select(
         _database.feeds,
       )..where((row) => row.kind.equals(FeedKind.reader.index))).get();
-      final matchingFeeds = readerFeeds
-          .where(
-            (feed) =>
-                feedCategoryIdentity(feed.category) ==
-                feedCategoryIdentity(currentCategory),
-          )
-          .toList(growable: false);
-      if (matchingFeeds.isEmpty ||
-          matchingFeeds.every((feed) => feed.category == renamedCategory)) {
-        return 0;
-      }
-
+      final changes = readerFeeds
+          .where((feed) => matches(feed) && feed.category != category)
+          .toList();
+      if (changes.isEmpty) return 0;
       final now = DateTime.now().toUtc();
       await _database.batch((batch) {
-        for (final feed in matchingFeeds) {
+        for (final feed in changes) {
           batch.update(
             _database.feeds,
             FeedsCompanion(
-              category: Value(renamedCategory),
-              updatedAt: Value(_nextFeedRevision(now, feed.updatedAt)),
+              category: Value(category),
+              preferencesUpdatedMs: Value(feed.nextPreferenceRevision(now)),
+              updatedAt: Value(feed.nextFeedRevision(now)),
             ),
             where: (row) => row.id.equals(feed.id),
           );
         }
       });
-      return matchingFeeds.length;
+      return changes.length;
     });
   }
 
@@ -979,7 +1053,7 @@ final class FeedRepository {
     }
   }
 
-  Future<void> _storeParsedFeed({
+  Future<int> _storeParsedFeed({
     required String feedId,
     required String storedUrl,
     required _PreparedFeed prepared,
@@ -987,75 +1061,13 @@ final class FeedRepository {
     required String? credentialRef,
     required NetworkDocument document,
     required Uri requestUrl,
-    required bool requireExisting,
-    bool requireSubscribed = false,
+    required _FeedWrite operation,
     String? initialCategory,
     DateTime? expectedRevision,
-    Value<String?> expectedCredentialRef = const Value.absent(),
   }) async {
     final parsed = prepared.feed;
     final now = DateTime.now().toUtc();
-    if (requireExisting && _feedDeletions.containsKey(feedId)) {
-      throw const _FeedNoLongerExists();
-    }
-    final currentFeed = await _database.feedById(feedId);
-    if (requireExisting &&
-        (currentFeed == null || _feedDeletions.containsKey(feedId))) {
-      throw const _FeedNoLongerExists();
-    }
-    if (requireSubscribed && currentFeed?.subscribed != true) {
-      throw const _FeedNoLongerExists();
-    }
-    if (expectedRevision != null &&
-        currentFeed?.updatedAt != expectedRevision) {
-      throw const _StaleFeedRefresh();
-    }
-    final currentKind =
-        currentFeed != null &&
-            currentFeed.kind >= 0 &&
-            currentFeed.kind < FeedKind.values.length
-        ? FeedKind.values[currentFeed.kind]
-        : null;
-    final kind = currentKind ?? parsed.kind;
-    final parsedEpisodes = kind == FeedKind.podcast
-        ? parsed.episodes
-        : const <ParsedEpisode>[];
-    final parsedArticles = kind == FeedKind.reader
-        ? parsed.articles
-        : const <ParsedArticle>[];
-    final episodeRefreshIds = [
-      for (final episode in parsedEpisodes)
-        stableContentId(feedId, _episodeIdentity(episode)),
-    ];
-    final legacyEpisodeIds = isPrivate
-        ? [
-            for (final episode in parsedEpisodes)
-              _legacyEpisodeId(feedId, episode),
-          ]
-        : const <String?>[];
-    final articleRefreshIds = [
-      for (final article in parsedArticles)
-        stableContentId(feedId, _articleIdentity(article)),
-    ];
-    final legacyArticleIds = isPrivate
-        ? [
-            for (final article in parsedArticles)
-              if (article.canonicalUrl == null ||
-                  article.guid?.trim().isNotEmpty == true)
-                null
-              else
-                stableContentId(
-                  feedId,
-                  articleIdentity(
-                    guid: null,
-                    canonicalUrl: null,
-                    publishedAt: article.publishedAt,
-                    title: article.title,
-                  ),
-                ),
-          ]
-        : const <String?>[];
-    await _database.transaction(() async {
+    return _database.transaction(() async {
       final searchItems = <SearchIndexEntry>[
         SearchIndexEntry(
           entityId: feedId,
@@ -1065,44 +1077,42 @@ final class FeedRepository {
           feedTitle: parsed.title,
         ),
       ];
-      final feedAtWrite = await _database.feedById(feedId);
-      if ((requireExisting &&
-              (_feedDeletions.containsKey(feedId) || feedAtWrite == null)) ||
-          (requireSubscribed && feedAtWrite?.subscribed != true)) {
+      final effectiveFeed = await _database.feedById(feedId);
+      if ((operation != _FeedWrite.create &&
+              (_feedDeletions.containsKey(feedId) || effectiveFeed == null)) ||
+          ((operation == _FeedWrite.refresh ||
+                  operation == _FeedWrite.replaceSource) &&
+              effectiveFeed?.subscribed != true)) {
         throw const _FeedNoLongerExists();
       }
-      if (expectedRevision != null &&
-          feedAtWrite?.updatedAt != expectedRevision) {
+      // A restore may have made this address private while a public request
+      // was in flight, even if both feed timestamps are the same.
+      if (!isPrivate && effectiveFeed?.isPrivate == true) {
         throw const _StaleFeedRefresh();
       }
-      if (expectedCredentialRef.present &&
-          feedAtWrite?.credentialRef != expectedCredentialRef.value) {
-        throw _privateAccessChanged;
+      if (expectedRevision != null &&
+          effectiveFeed?.updatedAt != expectedRevision) {
+        throw const _StaleFeedRefresh();
       }
-      if (!requireExisting &&
-          feedAtWrite != null &&
-          feedAtWrite.feedUrl != storedUrl) {
+      if (operation == _FeedWrite.create &&
+          effectiveFeed != null &&
+          effectiveFeed.feedUrl != storedUrl) {
         throw const FeedParseException('This feed changed. Try again.');
       }
-      if (feedAtWrite != null && feedAtWrite.kind != kind.index) {
-        throw FeedParseException(
-          feedAtWrite.kind == FeedKind.podcast.index
-              ? 'This address is already added as a podcast.'
-              : 'This address is already added as a feed.',
-        );
+      if (effectiveFeed != null && effectiveFeed.kind != parsed.kind.index) {
+        throw const FeedParseException('This feed changed. Try again.');
       }
-      final effectiveFeed = feedAtWrite ?? currentFeed;
+      final kind = parsed.kind;
       // Don't merge separate library records if both URLs already exist.
       final existingAddress = !isPrivate && storedUrl != effectiveFeed?.feedUrl
           ? await _database.feedByUrl(storedUrl)
           : null;
-      final effectiveUrl =
-          existingAddress != null && existingAddress.id != feedId
-          ? effectiveFeed?.feedUrl ??
-                (throw const FeedParseException(
-                  'This feed is already in your library.',
-                ))
-          : storedUrl;
+      final conflict = existingAddress != null && existingAddress.id != feedId;
+      if (conflict &&
+          (operation == _FeedWrite.replaceSource || effectiveFeed == null)) {
+        throw const FeedParseException('This feed is already in your library.');
+      }
+      final effectiveUrl = conflict ? effectiveFeed!.feedUrl : storedUrl;
       final validatorUrl = isPrivate
           ? feedUrlIdentity(requestUrl.toString())
           : effectiveUrl;
@@ -1110,53 +1120,10 @@ final class FeedRepository {
           validatorUrl == feedUrlIdentity(document.url.toString());
       final updatedAt = effectiveFeed == null
           ? now
-          : _nextFeedRevision(now, effectiveFeed.updatedAt);
+          : effectiveFeed.nextFeedRevision(now);
       final privateMedia = <String, Uri>{};
       if (isPrivate && effectiveFeed?.isPrivate == false) {
-        await _moveFeedToPrivateStorage(feedId, kind, privateMedia);
-      }
-      // Read only incoming IDs, inside the transaction so a concurrent read,
-      // save, playback, or preview update is preserved.
-      final storedEpisodes = <String, Episode>{};
-      final storedArticles = <String, Article>{};
-      final incomingIds = kind == FeedKind.podcast
-          ? {...episodeRefreshIds, ...legacyEpisodeIds.nonNulls}.toList()
-          : {...articleRefreshIds, ...legacyArticleIds.nonNulls}.toList();
-      for (
-        var start = 0;
-        start < incomingIds.length;
-        start += AppDatabase.safeVariableBatchSize
-      ) {
-        final ids = incomingIds.sublist(
-          start,
-          (start + AppDatabase.safeVariableBatchSize).clamp(
-            0,
-            incomingIds.length,
-          ),
-        );
-        if (kind == FeedKind.podcast) {
-          for (final item
-              in await (_database.select(
-                    _database.episodes,
-                  )..where((row) => row.id.isIn(ids) | row.refreshId.isIn(ids)))
-                  .get()) {
-            if (item.refreshId case final alias?) {
-              storedEpisodes.putIfAbsent(alias, () => item);
-            }
-            storedEpisodes[item.id] = item;
-          }
-        } else {
-          for (final item
-              in await (_database.select(
-                    _database.articles,
-                  )..where((row) => row.id.isIn(ids) | row.refreshId.isIn(ids)))
-                  .get()) {
-            if (item.refreshId case final alias?) {
-              storedArticles.putIfAbsent(alias, () => item);
-            }
-            storedArticles[item.id] = item;
-          }
-        }
+        privateMedia.addAll(await _database.protectFeedItems(feedId, kind));
       }
       await _database
           .into(_database.feeds)
@@ -1166,6 +1133,9 @@ final class FeedRepository {
               title: parsed.title,
               description: Value(parsed.description),
               feedUrl: effectiveUrl,
+              addressUpdatedMs: operation == _FeedWrite.replaceSource
+                  ? Value(effectiveFeed!.nextAddressRevision(now))
+                  : const Value.absent(),
               siteUrl: Value(parsed.siteUrl?.toString()),
               imageUrl: Value(
                 parsed.imageUrl?.toString() ?? effectiveFeed?.imageUrl,
@@ -1195,6 +1165,13 @@ final class FeedRepository {
               introSkipMs: Value(effectiveFeed?.introSkipMs ?? 0),
               outroSkipMs: Value(effectiveFeed?.outroSkipMs ?? 0),
               autoQueue: Value(effectiveFeed?.autoQueue ?? false),
+              preferencesUpdatedMs: Value(
+                FeedRevisions.forSubscription(
+                  effectiveFeed,
+                  now,
+                  initialCategory,
+                ),
+              ),
               createdAt: effectiveFeed?.createdAt ?? now,
               updatedAt: updatedAt,
             ),
@@ -1219,279 +1196,354 @@ final class FeedRepository {
         )..where((row) => row.feedId.equals(feedId))).go();
       }
 
-      final legacyMedia = <String, Uri?>{};
-      for (
-        var episodeIndex = 0;
-        episodeIndex < parsedEpisodes.length;
-        episodeIndex++
-      ) {
-        final parsedEpisode = parsedEpisodes[episodeIndex];
-        final refreshId = episodeRefreshIds[episodeIndex];
-        var existing = storedEpisodes[refreshId];
-        final legacyId = isPrivate ? legacyEpisodeIds[episodeIndex] : null;
-        if (existing == null && legacyId != null) {
-          final legacy = storedEpisodes[legacyId];
-          if (legacy != null && legacy.refreshId == null) {
-            if (!legacyMedia.containsKey(legacyId)) {
-              legacyMedia[legacyId] = await _privateFeeds.readMediaUrl(
-                legacyId,
-              );
-            }
-            if (_matchesLegacyEpisode(
-              legacy,
-              legacyMedia[legacyId],
-              parsedEpisode,
-            )) {
-              existing = legacy;
-            }
-          }
-        }
-        final id = existing?.id ?? refreshId;
-        if (isPrivate) privateMedia[id] = parsedEpisode.enclosureUrl;
-        if (existing != null &&
-            existing.chaptersUrl != parsedEpisode.chaptersUrl?.toString()) {
-          await (_database.delete(
-            _database.chapters,
-          )..where((row) => row.episodeId.equals(id))).go();
-        }
-        final episodeUpdate = EpisodesCompanion.insert(
-          id: id,
-          refreshId: Value(id == refreshId ? null : refreshId),
-          feedId: feedId,
-          guid: Value(parsedEpisode.guid),
-          title: parsedEpisode.title,
-          description: Value(parsedEpisode.description),
-          webpageUrl: Value(
-            isPrivate ? null : parsedEpisode.webpageUrl?.toString(),
-          ),
-          enclosureUrl: isPrivate
-              ? 'private-media://$id'
-              : parsedEpisode.enclosureUrl.toString(),
-          mimeType: Value(parsedEpisode.mimeType),
-          imageUrl: Value(parsedEpisode.imageUrl?.toString()),
-          chaptersUrl: Value(parsedEpisode.chaptersUrl?.toString()),
-          publishedAt: Value(parsedEpisode.publishedAt),
-          discoveredAt: existing?.discoveredAt ?? now,
-          durationMs: Value(parsedEpisode.duration?.inMilliseconds),
-          fileSize: Value(
-            (parsedEpisode.fileSize ?? 0) > 0 ? parsedEpisode.fileSize : null,
-          ),
-          explicit: Value(parsedEpisode.explicit),
-          played: Value(existing?.played ?? false),
-          starred: Value(existing?.starred ?? false),
-          automationApplied: Value(
-            existing?.automationApplied ??
-                !((effectiveFeed?.autoDownload ?? false) ||
-                    (effectiveFeed?.autoQueue ?? false)),
-          ),
-          queueAutomationApplied: Value(
-            existing?.queueAutomationApplied ?? false,
-          ),
+      final int added;
+      if (kind == FeedKind.podcast) {
+        added = await _storeEpisodes(
+          feedId,
+          prepared,
+          isPrivate,
+          now,
+          privateMedia,
+          searchItems,
+          // A subscription or replacement URL establishes a baseline.
+          automateNewEpisodes:
+              operation == _FeedWrite.refresh &&
+              (effectiveFeed?.autoDownload == true ||
+                  effectiveFeed?.autoQueue == true),
         );
-        if (existing == null ||
-            existing.copyWithCompanion(episodeUpdate) != existing) {
-          await _database
-              .into(_database.episodes)
-              .insertOnConflictUpdate(episodeUpdate);
-        }
-        final transcriptIds = <String>[];
-        for (final transcript in parsedEpisode.transcripts) {
-          final transcriptId = stableContentId(id, transcript.url.toString());
-          transcriptIds.add(transcriptId);
-          await _database
-              .into(_database.transcripts)
-              .insertOnConflictUpdate(
-                TranscriptsCompanion.insert(
-                  id: transcriptId,
-                  episodeId: id,
-                  url: transcript.url.toString(),
-                  mimeType: Value(transcript.mimeType),
-                ),
-              );
-        }
-        final staleTranscripts = _database.delete(_database.transcripts)
-          ..where(
-            (row) =>
-                row.episodeId.equals(id) &
-                (transcriptIds.isEmpty
-                    ? const Constant(true)
-                    : row.id.isNotIn(transcriptIds)),
-          );
-        await staleTranscripts.go();
-        searchItems.add(
-          SearchIndexEntry(
-            entityId: id,
-            kind: 'episode',
-            title: parsedEpisode.title,
-            body: transcriptIds.isEmpty
-                ? prepared.episodeBodies[episodeIndex]
-                : await _database.episodeSearchBody(
-                    id,
-                    prepared.episodeBodies[episodeIndex],
-                  ),
-            feedTitle: parsed.title,
-          ),
-        );
-      }
-
-      for (
-        var articleIndex = 0;
-        articleIndex < parsedArticles.length;
-        articleIndex++
-      ) {
-        final parsedArticle = parsedArticles[articleIndex];
-        final refreshId = articleRefreshIds[articleIndex];
-        var existing = storedArticles[refreshId];
-        if (existing == null && isPrivate) {
-          final legacy = storedArticles[legacyArticleIds[articleIndex]];
-          if (legacy != null &&
-              legacy.refreshId == null &&
-              _sameArticleLink(
-                legacy.canonicalUrl,
-                parsedArticle.canonicalUrl,
-                isPrivate: true,
-              )) {
-            existing = legacy;
-          }
-        }
-        final id = existing?.id ?? refreshId;
-        final sameLink = _sameArticleLink(
-          existing?.canonicalUrl,
-          parsedArticle.canonicalUrl,
-          isPrivate: isPrivate,
-        );
-        final articleUpdate = ArticlesCompanion.insert(
-          id: id,
-          refreshId: Value(id == refreshId ? null : refreshId),
-          feedId: feedId,
-          guid: Value(parsedArticle.guid),
-          title: parsedArticle.title,
-          author: Value(parsedArticle.author),
-          summary: Value(parsedArticle.summary),
-          contentHtml: Value(parsedArticle.contentHtml),
-          readerHtml: Value(sameLink ? existing?.readerHtml : null),
-          readerFetchedAt: Value(sameLink ? existing?.readerFetchedAt : null),
-          canonicalUrl: Value(parsedArticle.canonicalUrl?.toString()),
-          imageUrl: Value(
-            parsedArticle.imageUrl?.toString() ??
-                (sameLink ? existing?.imageUrl : null),
-          ),
-          publishedAt: Value(parsedArticle.publishedAt),
-          discoveredAt: existing?.discoveredAt ?? now,
-          readAt: Value(existing?.readAt),
-          starred: Value(existing?.starred ?? false),
-        );
-        if (existing == null ||
-            existing.copyWithCompanion(articleUpdate) != existing) {
-          await _database
-              .into(_database.articles)
-              .insertOnConflictUpdate(articleUpdate);
-        }
-        searchItems.add(
-          SearchIndexEntry(
-            entityId: id,
-            kind: 'article',
-            title: parsedArticle.title,
-            body: prepared.articleBodies[articleIndex],
-            feedTitle: parsed.title,
-            preserveBody: articleUpdate.readerHtml.value != null,
-          ),
+      } else {
+        added = await _storeArticles(
+          feedId,
+          prepared,
+          isPrivate,
+          now,
+          searchItems,
         );
       }
       await _database.indexSearchItems(searchItems);
       if (isPrivate) await _writePrivateMedia(feedId, privateMedia);
+      return added;
     });
   }
 
-  Future<void> _moveFeedToPrivateStorage(
+  // Read only incoming IDs inside the write transaction. A direct match
+  // wins over an alias regardless of batch or query order.
+  Future<Map<String, T>> _existingItems<T>(
     String feedId,
     FeedKind kind,
-    Map<String, Uri> media,
+    List<_ItemKeys> keys,
+    Iterable<String> legacyIds,
+    Future<List<T>> Function(List<String>) fetch,
+    String Function(T) id,
+    String? Function(T) alias,
   ) async {
-    // Keep row IDs stable for saved state, active playback, and offline files.
-    // Only an unambiguous private identity may point at a different row ID.
-    final aliases = <String, String?>{};
-    void record(String id, String identity) {
-      final refreshId = stableContentId(feedId, identity);
-      if (aliases.containsKey(refreshId)) {
-        aliases[refreshId] = null;
-      } else {
-        aliases[refreshId] = refreshId == id ? null : id;
+    final stored = <String, T>{};
+    Future<void> load(Set<String> incoming) async {
+      for (final ids in AppDatabase.idBatches(incoming.toList())) {
+        for (final item in await fetch(ids)) {
+          if (alias(item) case final key?) stored.putIfAbsent(key, () => item);
+          stored[id(item)] = item;
+        }
       }
     }
 
-    if (kind == FeedKind.podcast) {
-      final rows = await _database
-          .customSelect(
-            'SELECT id, guid, title, enclosure_url, published_at '
-            'FROM episodes WHERE feed_id = ?',
-            variables: [Variable(feedId)],
-          )
-          .get();
-      for (final row in rows) {
-        final id = row.read<String>('id');
-        final url = Uri.tryParse(row.read<String>('enclosure_url'));
-        if (url == null || url.scheme != 'https' || url.host.isEmpty) continue;
-        media[id] = url;
-        record(
-          id,
-          episodeIdentity(
-            guid: row.readNullable<String>('guid'),
-            enclosureUrl: url,
-            publishedAt: row.readNullable<DateTime>('published_at'),
-            title: row.read<String>('title'),
-          ),
-        );
-      }
-      final refreshIds = {
-        for (final MapEntry(key: alias, value: id) in aliases.entries)
-          ?id: alias,
-      };
-      await _database.batch((batch) {
-        for (final id in media.keys) {
-          batch.update(
-            _database.episodes,
-            EpisodesCompanion(
-              enclosureUrl: Value('private-media://$id'),
-              webpageUrl: const Value(null),
-              refreshId: Value(refreshIds[id]),
-            ),
-            where: (row) => row.id.equals(id),
-          );
-        }
-      });
-    } else {
-      final rows = await _database
-          .customSelect(
-            'SELECT id, guid, title, canonical_url, published_at '
-            'FROM articles WHERE feed_id = ?',
-            variables: [Variable(feedId)],
-          )
-          .get();
-      for (final row in rows) {
-        record(
-          row.read<String>('id'),
-          articleIdentity(
-            guid: row.readNullable<String>('guid'),
-            canonicalUrl: Uri.tryParse(
-              row.readNullable<String>('canonical_url') ?? '',
-            ),
-            publishedAt: row.readNullable<DateTime>('published_at'),
-            title: row.read<String>('title'),
-          ),
-        );
-      }
-      await _database.batch((batch) {
-        for (final MapEntry(key: alias, value: id) in aliases.entries) {
-          if (id == null) continue;
-          batch.update(
-            _database.articles,
-            ArticlesCompanion(refreshId: Value(alias)),
-            where: (row) => row.id.equals(id),
-          );
-        }
-      });
+    await load({...keys.expand((key) => key.ids), ...legacyIds});
+    // The publisher may round a date differently after an upgrade. Only
+    // inspect missing seconds and confirm the entire identity before reuse.
+    final missing = <int>{
+      for (final key in keys)
+        if (key.second != null && !key.ids.any(stored.containsKey)) key.second!,
+    };
+    if (missing.isEmpty) return stored;
+    final aliases = <String, String>{};
+    for (final item in await StoredItem.unaliasedAt(
+      _database,
+      kind,
+      feedId,
+      missing,
+    )) {
+      final media = item.needsMediaUrl
+          ? await _privateFeeds.readMediaUrl(item.id)
+          : item.url;
+      if (kind == FeedKind.podcast && media == null) continue;
+      final key = stableContentId(feedId, item.identity(media: media));
+      if (!stored.containsKey(key)) aliases[key] = item.id;
     }
+    await load(aliases.values.toSet());
+    for (final MapEntry(key: key, value: target) in aliases.entries) {
+      if (stored[target] case final match?) stored[key] = match;
+    }
+    return stored;
+  }
+
+  // Previews and full refreshes must agree on which saved copy owns playback
+  // state. Older private IDs ignored query parameters, so verify their URLs.
+  Future<List<(String, Episode?)>> _matchEpisodes(
+    String feedId,
+    List<ParsedEpisode> parsedEpisodes,
+    bool isPrivate,
+  ) async {
+    final keys = [
+      for (final episode in parsedEpisodes) _episodeKeys(feedId, episode),
+    ];
+    final legacyEpisodeIds = [
+      for (final episode in parsedEpisodes)
+        isPrivate ? _legacyEpisodeId(feedId, episode) : null,
+    ];
+    final storedEpisodes = await _existingItems<Episode>(
+      feedId,
+      FeedKind.podcast,
+      keys,
+      legacyEpisodeIds.nonNulls,
+      (ids) => (_database.select(
+        _database.episodes,
+      )..where((row) => row.id.isIn(ids) | row.refreshId.isIn(ids))).get(),
+      (row) => row.id,
+      (row) => row.refreshId,
+    );
+    final legacyMedia = <String, Uri?>{};
+    final matches = <(String, Episode?)>[];
+    for (final (index, episode) in parsedEpisodes.indexed) {
+      final key = keys[index];
+      var existing =
+          storedEpisodes[key.current] ?? storedEpisodes[key.previous];
+      final legacyId = legacyEpisodeIds[index];
+      if (existing == null && legacyId != null) {
+        final old = storedEpisodes[legacyId];
+        if (old != null && old.refreshId == null) {
+          if (!legacyMedia.containsKey(legacyId)) {
+            legacyMedia[legacyId] = await _privateFeeds.readMediaUrl(legacyId);
+          }
+          final url = legacyMedia[legacyId];
+          if (url != null &&
+              credentialAgnosticUrl(url) ==
+                  credentialAgnosticUrl(episode.enclosureUrl)) {
+            existing = old;
+          }
+        }
+      }
+      matches.add((key.current, existing));
+    }
+    return matches;
+  }
+
+  Future<int> _storeEpisodes(
+    String feedId,
+    _PreparedFeed prepared,
+    bool isPrivate,
+    DateTime now,
+    Map<String, Uri> privateMedia,
+    List<SearchIndexEntry> searchItems, {
+    required bool automateNewEpisodes,
+  }) async {
+    final added = <String>{};
+    final parsed = prepared.feed;
+    final parsedEpisodes = parsed.episodes;
+    final matches = await _matchEpisodes(feedId, parsedEpisodes, isPrivate);
+    for (final (episodeIndex, parsedEpisode) in parsedEpisodes.indexed) {
+      final (refreshId, existing) = matches[episodeIndex];
+      final id = existing?.id ?? refreshId;
+      if (existing == null) added.add(id);
+      if (isPrivate) privateMedia[id] = parsedEpisode.enclosureUrl;
+      if (existing != null &&
+          existing.chaptersUrl != parsedEpisode.chaptersUrl?.toString()) {
+        await (_database.delete(
+          _database.chapters,
+        )..where((row) => row.episodeId.equals(id))).go();
+      }
+      final episodeUpdate = EpisodesCompanion.insert(
+        id: id,
+        refreshId: Value(id == refreshId ? null : refreshId),
+        feedId: feedId,
+        guid: Value(parsedEpisode.guid),
+        title: parsedEpisode.title,
+        description: Value(parsedEpisode.description),
+        webpageUrl: Value(
+          isPrivate ? null : parsedEpisode.webpageUrl?.toString(),
+        ),
+        enclosureUrl: isPrivate
+            ? 'private-media://$id'
+            : parsedEpisode.enclosureUrl.toString(),
+        mimeType: Value(parsedEpisode.mimeType),
+        imageUrl: Value(parsedEpisode.imageUrl?.toString()),
+        chaptersUrl: Value(parsedEpisode.chaptersUrl?.toString()),
+        publishedAt: Value(parsedEpisode.publishedAt),
+        discoveredAt: existing?.discoveredAt ?? now,
+        durationMs: Value(parsedEpisode.duration?.inMilliseconds),
+        fileSize: Value(
+          (parsedEpisode.fileSize ?? 0) > 0 ? parsedEpisode.fileSize : null,
+        ),
+        explicit: Value(parsedEpisode.explicit),
+        played: Value(existing?.played ?? false),
+        starred: Value(existing?.starred ?? false),
+        automationApplied: Value(
+          existing?.automationApplied ?? !automateNewEpisodes,
+        ),
+        queueAutomationApplied: Value(
+          existing?.queueAutomationApplied ?? false,
+        ),
+      );
+      if (existing == null ||
+          existing.copyWithCompanion(episodeUpdate) != existing) {
+        await _database
+            .into(_database.episodes)
+            .insertOnConflictUpdate(episodeUpdate);
+      }
+      await _storeTranscripts(id, parsedEpisode.transcripts);
+      searchItems.add(
+        SearchIndexEntry(
+          entityId: id,
+          kind: 'episode',
+          title: parsedEpisode.title,
+          body: parsedEpisode.transcripts.isEmpty
+              ? prepared.episodeBodies[episodeIndex]
+              : await _database.episodeSearchBody(
+                  id,
+                  prepared.episodeBodies[episodeIndex],
+                ),
+          feedTitle: parsed.title,
+        ),
+      );
+    }
+    return added.length;
+  }
+
+  Future<void> _storeTranscripts(
+    String id,
+    List<ParsedTranscript> transcripts,
+  ) async {
+    final transcriptIds = <String>[];
+    for (final transcript in transcripts) {
+      final transcriptId = stableContentId(id, transcript.url.toString());
+      transcriptIds.add(transcriptId);
+      await _database
+          .into(_database.transcripts)
+          .insertOnConflictUpdate(
+            TranscriptsCompanion.insert(
+              id: transcriptId,
+              episodeId: id,
+              url: transcript.url.toString(),
+              mimeType: Value(transcript.mimeType),
+              language: Value(transcript.language),
+            ),
+          );
+    }
+    final staleTranscripts = _database.delete(_database.transcripts)
+      ..where(
+        (row) =>
+            row.episodeId.equals(id) &
+            (transcriptIds.isEmpty
+                ? const Constant(true)
+                : row.id.isNotIn(transcriptIds)),
+      );
+    await staleTranscripts.go();
+  }
+
+  Future<int> _storeArticles(
+    String feedId,
+    _PreparedFeed prepared,
+    bool isPrivate,
+    DateTime now,
+    List<SearchIndexEntry> searchItems,
+  ) async {
+    final added = <String>{};
+    final parsed = prepared.feed;
+    final parsedArticles = parsed.articles;
+    final keys = [
+      for (final article in parsedArticles) _articleKeys(feedId, article),
+    ];
+    final legacyArticleIds = [
+      for (final article in parsedArticles)
+        if (!isPrivate ||
+            article.canonicalUrl == null ||
+            article.guid?.trim().isNotEmpty == true)
+          null
+        else
+          stableContentId(
+            feedId,
+            articleIdentity(
+              guid: null,
+              canonicalUrl: null,
+              publishedAt: article.publishedAt,
+              title: article.title,
+              legacyMilliseconds: true,
+            ),
+          ),
+    ];
+    final storedArticles = await _existingItems<Article>(
+      feedId,
+      FeedKind.reader,
+      keys,
+      legacyArticleIds.nonNulls,
+      (ids) => (_database.select(
+        _database.articles,
+      )..where((row) => row.id.isIn(ids) | row.refreshId.isIn(ids))).get(),
+      (row) => row.id,
+      (row) => row.refreshId,
+    );
+    for (final (articleIndex, parsedArticle) in parsedArticles.indexed) {
+      final refreshId = keys[articleIndex].current;
+      var existing =
+          storedArticles[refreshId] ??
+          storedArticles[keys[articleIndex].previous];
+      if (existing == null && isPrivate) {
+        final legacy = storedArticles[legacyArticleIds[articleIndex]];
+        if (legacy != null &&
+            legacy.refreshId == null &&
+            _sameArticleLink(
+              legacy.canonicalUrl,
+              parsedArticle.canonicalUrl,
+              isPrivate: true,
+            )) {
+          existing = legacy;
+        }
+      }
+      final id = existing?.id ?? refreshId;
+      if (existing == null) added.add(id);
+      final sameLink = _sameArticleLink(
+        existing?.canonicalUrl,
+        parsedArticle.canonicalUrl,
+        isPrivate: isPrivate,
+      );
+      final articleUpdate = ArticlesCompanion.insert(
+        id: id,
+        refreshId: Value(id == refreshId ? null : refreshId),
+        feedId: feedId,
+        guid: Value(parsedArticle.guid),
+        title: parsedArticle.title,
+        author: Value(parsedArticle.author),
+        summary: Value(parsedArticle.summary),
+        contentHtml: Value(parsedArticle.contentHtml),
+        readerHtml: Value(sameLink ? existing?.readerHtml : null),
+        readerFetchedAt: Value(sameLink ? existing?.readerFetchedAt : null),
+        canonicalUrl: Value(parsedArticle.canonicalUrl?.toString()),
+        imageUrl: Value(
+          parsedArticle.imageUrl?.toString() ??
+              (sameLink ? existing?.imageUrl : null),
+        ),
+        publishedAt: Value(parsedArticle.publishedAt),
+        discoveredAt: existing?.discoveredAt ?? now,
+        readAt: Value(existing?.readAt),
+        starred: Value(existing?.starred ?? false),
+      );
+      if (existing == null ||
+          existing.copyWithCompanion(articleUpdate) != existing) {
+        await _database
+            .into(_database.articles)
+            .insertOnConflictUpdate(articleUpdate);
+      }
+      searchItems.add(
+        SearchIndexEntry(
+          entityId: id,
+          kind: 'article',
+          title: parsedArticle.title,
+          body: prepared.articleBodies[articleIndex],
+          feedTitle: parsed.title,
+          preserveBody: articleUpdate.readerHtml.value != null,
+        ),
+      );
+    }
+    return added.length;
   }
 
   Future<void> _writePrivateMedia(String feedId, Map<String, Uri> media) async {
@@ -1542,11 +1594,6 @@ final class FeedRepository {
             refreshError: Value(message),
           ),
         );
-  }
-
-  DateTime _nextFeedRevision(DateTime now, DateTime previous) {
-    final nextStoredSecond = previous.add(_feedRevisionStep);
-    return now.isAfter(nextStoredSecond) ? now : nextStoredSecond;
   }
 
   Future<Feed?> _feedByAddress(Uri url, Map<String, String> headers) async {
@@ -1691,6 +1738,8 @@ final class _ResolvedFeed {
   final _PreparedFeed prepared;
 }
 
+enum _FeedWrite { create, subscribe, replaceSource, refresh }
+
 final class _PreparedFeed {
   const _PreparedFeed({
     required this.feed,
@@ -1729,11 +1778,36 @@ _PreparedFeed _parseAndPrepareFeed(
   );
 }
 
-String _episodeIdentity(ParsedEpisode episode) => episodeIdentity(
-  guid: episode.guid,
-  enclosureUrl: episode.enclosureUrl,
-  publishedAt: episode.publishedAt,
-  title: episode.title,
+final class _ItemKeys {
+  _ItemKeys(
+    String feedId,
+    String? guid,
+    DateTime? date,
+    String Function(bool) identity,
+  ) : second = date != null && (guid?.trim().isEmpty ?? true)
+          ? date.millisecondsSinceEpoch ~/ 1000
+          : null,
+      current = stableContentId(feedId, identity(false)),
+      previous = (guid?.trim().isEmpty ?? true) && (date?.millisecond ?? 0) != 0
+          ? stableContentId(feedId, identity(true))
+          : null;
+  final int? second;
+  final String current;
+  final String? previous;
+  Iterable<String> get ids => [current, ?previous];
+}
+
+_ItemKeys _episodeKeys(String feedId, ParsedEpisode episode) => _ItemKeys(
+  feedId,
+  episode.guid,
+  episode.publishedAt,
+  (legacy) => episodeIdentity(
+    legacyMilliseconds: legacy,
+    guid: episode.guid,
+    enclosureUrl: episode.enclosureUrl,
+    publishedAt: episode.publishedAt,
+    title: episode.title,
+  ),
 );
 
 String? _legacyEpisodeId(String feedId, ParsedEpisode episode) =>
@@ -1748,21 +1822,17 @@ String? _legacyEpisodeId(String feedId, ParsedEpisode episode) =>
         ),
       );
 
-bool _matchesLegacyEpisode(
-  Episode row,
-  Uri? storedUrl,
-  ParsedEpisode incoming,
-) =>
-    row.refreshId == null &&
-    storedUrl != null &&
-    credentialAgnosticUrl(storedUrl) ==
-        credentialAgnosticUrl(incoming.enclosureUrl);
-
-String _articleIdentity(ParsedArticle article) => articleIdentity(
-  guid: article.guid,
-  canonicalUrl: article.canonicalUrl,
-  publishedAt: article.publishedAt,
-  title: article.title,
+_ItemKeys _articleKeys(String feedId, ParsedArticle article) => _ItemKeys(
+  feedId,
+  article.guid,
+  article.publishedAt,
+  (legacy) => articleIdentity(
+    legacyMilliseconds: legacy,
+    guid: article.guid,
+    canonicalUrl: article.canonicalUrl,
+    publishedAt: article.publishedAt,
+    title: article.title,
+  ),
 );
 
 bool _sameArticleLink(

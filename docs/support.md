@@ -37,6 +37,18 @@ Podcasts has a badge for new episodes you have not started. Feeds has a badge fo
 
 Article thumbnails come from the feed's image, an image in its content, or the linked webpage. Some publishers provide no usable picture or block previews. In those cases, trickle shows source artwork or a placeholder. Turn on Remote images in Settings to load pictures.
 
+### Change a feed address
+
+Open a feed or podcast and tap the sliders in the top right. Edit **Feed URL** and tap **Save settings**. Use this when the same publisher moves its feed. trickle checks the new address before saving and keeps your saved items, queue, and playback history. Changing the address won’t automatically queue or download the back catalog. Your automatic settings apply to new episodes found on later refreshes. Restoring a backup from a device that refreshed the old address won’t undo an address edit made in this version. If the new address fails, belongs to another subscription, or changes a podcast into a reading feed or vice versa, the old settings stay in place.
+
+If a replacement URL contains a personal code in its path, turn on **Private feed** before saving. Use **Update private access** for a private feed’s URL and credentials. YouTube subscriptions show the resolved feed URL. A Nostr profile identifies an author, so you can copy its address and add another profile separately.
+
+### Unsubscribe and subscribe again
+
+Open the sliders, tap **Unsubscribe**, and confirm. The subscription disappears from Podcasts or Feeds and stops refreshing. Saved articles and saved, downloaded, queued, bookmarked, or in-progress episodes stay on your device. Other items are removed.
+
+Tap **Subscribe** on the open podcast preview or retained subscription to return it to your library. Later, open a retained item and tap **View podcast** or **View feed** to get back there. If nothing was kept, use Add to find the podcast or enter the address again. Re-enable notifications and automatic downloads or queueing if you want them.
+
 ### Feed refresh
 
 Confirm the feed uses HTTPS and opens in a browser. For a private feed, verify its URL and authorization values in the feed settings.
@@ -91,7 +103,7 @@ Enable notifications for trickle in system settings, then enable notifications f
 
 ### Transcripts
 
-Open Transcript in Now playing. Search works for every supplied transcript. Timed VTT, SRT, and Podcasting 2.0 JSON segments can be tapped to seek; plain-text transcripts remain selectable but cannot seek without publisher timing.
+Open Transcript in Now playing. When several transcripts are available, Automatic tries another source if the first fails. You can also choose a language and format, then search that transcript. Timed VTT, SRT, and Podcasting 2.0 JSON segments can be tapped to seek; plain-text transcripts remain selectable but cannot seek without publisher timing.
 
 ### Storage
 
@@ -105,7 +117,7 @@ You can also share a feed, website, podcast RSS, YouTube, `npub`, or `nprofile` 
 
 If a public feed permanently moves, refreshing it can update the address without losing saved items or listening progress. A backup of the same subscription won’t roll back a newer address. trickle keeps private and temporary addresses unchanged and doesn’t combine two existing subscriptions automatically.
 
-Articles open in reader view when the page can be downloaded and extracted. Use the text-size menu to adjust the type or refresh the article. Share and Open in browser are in the toolbar. PDF links offer Open PDF, and links without an extractable article can be opened on the original site. A failed request preserves any saved or feed text and offers a retry.
+Articles open in reader view when the page can be downloaded and extracted. Use the text-size menu to adjust the type or refresh the article. Share and Open in browser are in the toolbar. Sharing a private article sends its title and omits its link. PDF links offer Open PDF, and links without an extractable article can be opened on the original site. A failed request preserves any saved or feed text and offers a retry.
 
 Saving an article bookmarks it immediately. When you save from a list, trickle tries to cache the readable page in the background. If a saved article only has feed text, reopen it online to download the readable page. Refresh reader view fetches a new copy of the article. Publisher-hosted images and video still require a connection unless already cached.
 
@@ -113,9 +125,11 @@ The local ZIP backup includes subscriptions, Nostr profiles and deletions, artic
 
 New backups support up to 2 GiB of expanded data and are split into smaller chunks to keep large libraries manageable. Version 3 chunked backups remain supported. Version 1 and 2 backups retain their original 50 MiB expanded-data limit. If an older backup exceeds that limit, export a new one from an updated copy of trickle. Keep the ZIP intact; removing a chunk makes it incomplete.
 
+On startup, trickle checks for duplicate episodes and articles created by earlier restores when a feed supplied fractional publication times without item IDs. It combines matching items within the same subscription, keeping saved items, bookmarks, the latest listening progress, and the earliest position in Up next. If private media links are unavailable, trickle retries the check on a later launch.
+
 Restore accepts only trickle ZIP backups and merges them into your library. While the backup is applied, podcast playback pauses and Up next edits wait until the queue reloads. Restored episodes are appended after existing Up next entries, including episodes added in the background. An old queue entry is skipped if the episode was marked played more recently on this device and is no longer queued. Restore keeps the more recent playback progress and settings, and keeps the read or unread status of articles already on this device. Saved items and bookmarks merge without duplicates. Offline article text from the backup is used only if the article’s link still matches. An invalid or unsupported archive is rejected without changing existing data. Canceling the picker makes no changes. If a restore is already running, tapping Restore local backup again rejoins that operation.
 
-If a newer local unsubscribe is still recorded, an older backup won’t refill that feed with untouched items. Saved articles and episodes with listening, queue, or bookmark state can still be restored. Private feeds that can be opened with just their URL restore with private access on a new device. Keep any backup that includes those URLs somewhere safe. Backups don’t carry separate passwords or authorization headers.
+For backups made with separate feed preference timestamps, an ordinary refresh does not override newer feed settings or subscription choices. If a newer local unsubscribe is still recorded, an older backup won’t refill that feed with untouched items. Saved articles and episodes with listening, queue, or bookmark state can still be restored. Private feeds that can be opened with just their URL restore with private access on a new device. Keep any backup that includes those URLs somewhere safe. Backups don’t carry separate passwords or authorization headers.
 
 ## Project
 

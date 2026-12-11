@@ -13,6 +13,7 @@ import '../../core/youtube_support.dart';
 import '../../data/database/app_database.dart';
 import 'common.dart';
 import 'feed_category_field.dart';
+import 'feed_credentials.dart';
 
 final class AddFeedDialog extends ConsumerStatefulWidget {
   const AddFeedDialog({this.initialInput, super.key})
@@ -39,9 +40,7 @@ final class AddFeedDialog extends ConsumerStatefulWidget {
 
 class _AddFeedDialogState extends ConsumerState<AddFeedDialog> {
   late final TextEditingController _url;
-  final _username = TextEditingController();
-  final _password = TextEditingController();
-  final _bearer = TextEditingController();
+  final _credentials = FeedCredentials();
   final _category = TextEditingController();
   final _categoryFocus = FocusNode();
   bool _private = false;
@@ -57,9 +56,7 @@ class _AddFeedDialogState extends ConsumerState<AddFeedDialog> {
   @override
   void dispose() {
     _url.dispose();
-    _username.dispose();
-    _password.dispose();
-    _bearer.dispose();
+    _credentials.dispose();
     _category.dispose();
     _categoryFocus.dispose();
     super.dispose();
@@ -84,7 +81,7 @@ class _AddFeedDialogState extends ConsumerState<AddFeedDialog> {
       ),
       content: SingleChildScrollView(
         child: SizedBox(
-          width: 440,
+          width: AppSizes.dialogWidth,
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
@@ -136,46 +133,12 @@ class _AddFeedDialogState extends ConsumerState<AddFeedDialog> {
                   subtitle:
                       'trickle doesn’t collect your feed URL or credentials.',
                 ),
-              if (_private) ...[
-                TextField(
-                  controller: _username,
+              if (_private)
+                FeedCredentialFields(
+                  credentials: _credentials,
                   enabled: !_busy,
                   onChanged: (_) => _clearError(),
-                  autocorrect: false,
-                  decoration: const InputDecoration(
-                    labelText: 'Username (Basic auth)',
-                  ),
                 ),
-                const SizedBox(height: AppSpacing.sm),
-                TextField(
-                  controller: _password,
-                  enabled: !_busy,
-                  onChanged: (_) => _clearError(),
-                  obscureText: true,
-                  enableSuggestions: false,
-                  autocorrect: false,
-                  decoration: const InputDecoration(labelText: 'Password'),
-                ),
-                Padding(
-                  padding: const EdgeInsets.symmetric(vertical: AppSpacing.sm),
-                  child: Text(
-                    'OR',
-                    style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                      color: AppConstants.secondaryText,
-                      letterSpacing: 1.2,
-                    ),
-                  ),
-                ),
-                TextField(
-                  controller: _bearer,
-                  enabled: !_busy,
-                  onChanged: (_) => _clearError(),
-                  obscureText: true,
-                  enableSuggestions: false,
-                  autocorrect: false,
-                  decoration: const InputDecoration(labelText: 'Bearer token'),
-                ),
-              ],
               if (_error != null) ...[
                 const SizedBox(height: AppSpacing.md),
                 InlineErrorView(_error!, title: 'Couldn’t subscribe'),
@@ -200,9 +163,6 @@ class _AddFeedDialogState extends ConsumerState<AddFeedDialog> {
   Future<void> _submit() async {
     if (_busy) return;
     final url = _url.text.trim();
-    final username = _username.text.trim();
-    final password = _password.text;
-    final bearer = _bearer.text.trim();
     if (url.isEmpty) {
       setState(
         () => _error = widget.youtubeOnly
@@ -213,43 +173,28 @@ class _AddFeedDialogState extends ConsumerState<AddFeedDialog> {
       );
       return;
     }
-    if (widget.podcastIntent && looksLikeNostrProfile(url)) {
-      setState(() => _error = 'Enter a podcast RSS URL.');
-      return;
-    }
-    if (!widget.youtubeOnly && looksLikeNostrProfile(url) && _private) {
-      setState(
-        () => _error =
-            'Nostr profiles are public. Turn off Private feed to continue.',
-      );
-      return;
-    }
     if (!widget.youtubeOnly && looksLikeNostrProfile(url)) {
-      setState(() {
-        _busy = true;
-        _error = null;
-      });
-      try {
-        final feed = await ref
-            .read(nostrRepositoryProvider)
-            .subscribe(url, category: _category.text);
-        if (!mounted) return;
-        final router = GoRouter.of(context);
-        Navigator.pop(context);
-        unawaited(router.push('/feed/${feed.id}'));
-      } on Object catch (error) {
-        if (mounted) {
-          setState(() {
-            _busy = false;
-            _error = friendlyError(error);
-          });
-        }
+      if (widget.podcastIntent) {
+        setState(() => _error = 'Enter a podcast RSS URL.');
+        return;
       }
-      return;
+      if (_private) {
+        setState(
+          () => _error =
+              'Nostr profiles are public. Turn off Private feed to continue.',
+        );
+        return;
+      }
+      return _subscribe(
+        () => ref
+            .read(nostrRepositoryProvider)
+            .subscribe(url, category: _category.text),
+      );
     }
-    final candidate = Uri.tryParse(
-      Uri.tryParse(url)?.hasScheme == true ? url : 'https://$url',
-    );
+    final parsed = Uri.tryParse(url);
+    final candidate = parsed?.hasScheme == true
+        ? parsed
+        : Uri.tryParse('https://$url');
     if (candidate == null || candidate.host.isEmpty) {
       setState(
         () => _error = widget.podcastIntent
@@ -275,35 +220,33 @@ class _AddFeedDialogState extends ConsumerState<AddFeedDialog> {
       );
       return;
     }
-    if (_private && username.isNotEmpty != password.isNotEmpty) {
-      setState(
-        () =>
-            _error = 'Basic authentication needs both a username and password.',
-      );
+    final credentialError = _private ? _credentials.error : null;
+    if (credentialError != null) {
+      setState(() => _error = credentialError);
       return;
     }
-    if (_private && username.isNotEmpty && bearer.isNotEmpty) {
-      setState(
-        () => _error = 'Use Basic authentication or a bearer token, not both.',
-      );
-      return;
-    }
+    return _subscribe(
+      () => ref
+          .read(feedRepositoryProvider)
+          .subscribe(
+            candidate.toString(),
+            username: _private ? _credentials.username.text.trim() : null,
+            password: _private ? _credentials.password.text : null,
+            bearerToken: _private ? _credentials.bearer.text.trim() : null,
+            forcePrivate: _private,
+            expectedKind: widget.youtubeOnly ? FeedKind.reader : null,
+            category: widget.podcastIntent ? null : _category.text,
+          ),
+    );
+  }
+
+  Future<void> _subscribe(Future<Feed> Function() subscribe) async {
     setState(() {
       _busy = true;
       _error = null;
     });
     try {
-      final feed = await ref
-          .read(feedRepositoryProvider)
-          .subscribe(
-            candidate.toString(),
-            username: _private ? username : null,
-            password: _private ? password : null,
-            bearerToken: _private ? bearer : null,
-            forcePrivate: _private,
-            expectedKind: widget.youtubeOnly ? FeedKind.reader : null,
-            category: widget.podcastIntent ? null : _category.text,
-          );
+      final feed = await subscribe();
       if (!mounted) return;
       final kind =
           FeedKind.values[feed.kind.clamp(0, FeedKind.values.length - 1)];

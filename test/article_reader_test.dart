@@ -234,6 +234,57 @@ void main() {
     expect((await database.articleById(article.id))?.imageUrl, images.first);
   });
 
+  testWidgets('private article sharing omits access-bearing links', (
+    tester,
+  ) async {
+    const url = 'https://publisher.test/story?token=example';
+    final article = (await _seed(database, canonicalUrl: url)).copyWith(
+      readerHtml: const Value('<p>Cached copy</p>'),
+      readerFetchedAt: Value(DateTime.now()),
+    );
+    await database
+        .update(database.feeds)
+        .write(const FeedsCompanion(isPrivate: Value(true)));
+    const channel = MethodChannel('dev.fluttercommunity.plus/share');
+    final messenger = tester.binding.defaultBinaryMessenger;
+    final shares = <String>[];
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      shares.add((call.arguments as Map)['text'] as String);
+      return 'ok';
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          databaseProvider.overrideWithValue(database),
+          articleProvider.overrideWith((_, _) => Stream.value(article)),
+          articleRepositoryProvider.overrideWithValue(repository),
+          feedRepositoryProvider.overrideWithValue(
+            FeedRepository(
+              database: database,
+              network: network,
+              privateFeeds: secrets,
+            ),
+          ),
+          readerTextScaleProvider.overrideWith((_) => Stream.value(100)),
+        ],
+        child: MaterialApp(home: ArticlePage(articleId: article.id)),
+      ),
+    );
+    await tester.pump();
+    await tester.pump();
+    await tester.tap(find.byTooltip('Share article'));
+    await tester.pump();
+    expect(shares, ['Launch']);
+    await database
+        .update(database.feeds)
+        .write(const FeedsCompanion(isPrivate: Value(false)));
+    await tester.tap(find.byTooltip('Share article'));
+    await tester.pump();
+    expect(shares.last, 'Launch\n$url');
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('reader never shows the previous source under a new title', (
     tester,
   ) async {

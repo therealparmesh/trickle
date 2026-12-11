@@ -62,9 +62,9 @@ final class _BackupRestore {
       rethrow;
     }
     return BackupResult(
-      feeds: acceptedFeeds.length,
-      episodes: acceptedEpisodes.length,
-      articles: acceptedArticles.length,
+      feeds: acceptedFeeds.values.toSet().length,
+      episodes: acceptedEpisodes.values.toSet().length,
+      articles: acceptedArticles.values.toSet().length,
     );
   }
 
@@ -80,13 +80,7 @@ final class _BackupRestore {
     await _restoreArticles();
     await _restoreNostrProfiles();
     await _database.indexSearchItems(searchItems);
-    await _restoreTranscripts(
-      archive,
-      acceptedEpisodes,
-      newEpisodes,
-      newerLocalFeeds,
-    );
-
+    await _restoreTranscripts();
     await _restorePlayback(existingQueue);
     await _restoreBookmarks();
     await _restoreSettings();
@@ -145,6 +139,62 @@ final class _BackupRestore {
     }
   }
 
+  // Normalize old archive formats before matching against local accounts.
+  // Only a verified offline placeholder may arrive marked private. Portable
+  // credentials are validated as HTTPS URLs before moving to secure storage.
+  Feed? _decodeFeed(Map<String, Object?> json) {
+    final feed = Feed.fromJson({
+      ...json,
+      'protocol': json['protocol'] ?? FeedProtocol.syndication.index,
+      'subscribed': json['subscribed'] ?? true,
+    });
+    if (feed.credentialRef != null || feed.kind < 0 || feed.kind > 2) {
+      return null;
+    }
+    if (feed.protocol == FeedProtocol.nostr.index) {
+      final key = importedNostrKeys[feed.id];
+      if (feed.isPrivate ||
+          feed.kind != FeedKind.reader.index ||
+          key == null ||
+          _nostrPublicKey(feed.feedUrl) != key) {
+        return null;
+      }
+      return feed;
+    }
+    if (feed.isPrivate) {
+      if (json['needsPrivateAccess'] != true ||
+          feed.feedUrl != _offlineFeedAddress(feed.id)) {
+        return null;
+      }
+    } else if (_https(feed.feedUrl) == null) {
+      return null;
+    }
+    final kind = feed.kind == 2
+        ? (backupFeedsWithEpisodes.contains(feed.id)
+              ? FeedKind.podcast
+              : FeedKind.reader)
+        : FeedKind.values[feed.kind];
+    return feed.copyWith(
+      protocol: FeedProtocol.syndication.index,
+      kind: kind.index,
+      isPrivate:
+          feed.isPrivate ||
+          json['portablePrivate'] == true ||
+          feedUrlMayContainCredentials(Uri.parse(feed.feedUrl)),
+    );
+  }
+
+  Feed _preferredSettings(Feed imported, Feed? local) {
+    if (local == null) return imported;
+    if (imported.preferencesUpdatedMs == null &&
+        local.preferencesUpdatedMs != null) {
+      return local;
+    }
+    return local.preferenceRevision >= imported.preferenceRevision
+        ? local
+        : imported;
+  }
+
   Future<void> _restoreFeeds() async {
     final existingFeeds = await _database.select(_database.feeds).get();
     final existingFeedsById = {for (final feed in existingFeeds) feed.id: feed};
@@ -166,77 +216,48 @@ final class _BackupRestore {
       if (feed != null) existingNostrFeedsByKey[profile.publicKey] = feed;
     }
     await for (final json in archive.records('feeds')) {
-      final feed = Feed.fromJson({
-        ...json,
-        'protocol': json['protocol'] ?? FeedProtocol.syndication.index,
-        'subscribed': json['subscribed'] ?? true,
-      });
-      final url = Uri.tryParse(feed.feedUrl);
-      final protocol =
-          feed.protocol >= 0 && feed.protocol < FeedProtocol.values.length
-          ? FeedProtocol.values[feed.protocol]
-          : FeedProtocol.syndication;
-      final importedNostrKey = importedNostrKeys[feed.id];
+      final feed = _decodeFeed(json);
+      if (feed == null) continue;
+      final protocol = FeedProtocol.values[feed.protocol];
+      final importedKind = FeedKind.values[feed.kind];
       final addressKey = protocol == FeedProtocol.nostr
-          ? _nostrPublicKey(feed.feedUrl)
+          ? importedNostrKeys[feed.id]
           : null;
       final offline =
-          json['needsPrivateAccess'] == true &&
-          protocol == FeedProtocol.syndication &&
-          feed.isPrivate &&
-          feed.feedUrl == _offlineFeedAddress(feed.id);
-      final validAddress = protocol == FeedProtocol.nostr
-          ? feed.kind == FeedKind.reader.index &&
-                importedNostrKey != null &&
-                addressKey == importedNostrKey
-          : url?.scheme == 'https' &&
-                url?.host.isNotEmpty == true &&
-                url?.userInfo.isEmpty == true;
-      if ((!offline && (feed.isPrivate || !validAddress)) ||
-          feed.credentialRef != null ||
-          feed.kind < 0 ||
-          feed.kind > 2) {
-        continue;
-      }
+          feed.isPrivate && feed.feedUrl == _offlineFeedAddress(feed.id);
       final identity = feedUrlIdentity(feed.feedUrl);
       final sameUrl =
           (addressKey == null ? null : existingNostrFeedsByKey[addressKey]) ??
           existingFeedsByUrl[identity];
       final idCollision = existingFeedsById[feed.id];
-      final importedKind = feed.kind == 2
-          ? (backupFeedsWithEpisodes.contains(feed.id)
-                ? FeedKind.podcast
-                : FeedKind.reader)
-          : FeedKind.values[feed.kind];
-      // Public redirects preserve the ID and creation time. Match that
-      // record before looking up an old URL that another feed may now use.
-      final samePublicFeed =
+      // Match a moved feed by subscription, never by removing credentials
+      // from two potentially different accounts' addresses.
+      final sameSubscription =
           idCollision != null &&
           protocol == FeedProtocol.syndication &&
           idCollision.protocol == protocol.index &&
           idCollision.kind == importedKind.index &&
-          idCollision.createdAt.isAtSameMomentAs(feed.createdAt) &&
-          !idCollision.isPrivate &&
-          json['portablePrivate'] != true &&
-          !url!.hasQuery &&
-          Uri.tryParse(idCollision.feedUrl)?.hasQuery == false;
-      // Header credentials can distinguish two accounts at the same URL.
-      // Only reconnect a saved private library to its original subscription.
+          idCollision.createdAt.isAtSameMomentAs(feed.createdAt);
       final fallbackId = stableContentId('feed', identity);
-      final offlineMatch = [idCollision, existingFeedsById[fallbackId]]
-          .whereType<Feed>()
-          .where(
-            (item) =>
-                item.isPrivate &&
-                item.kind == importedKind.index &&
-                item.createdAt.isAtSameMomentAs(feed.createdAt),
-          )
-          .firstOrNull;
-      final existing = offline
-          ? offlineMatch
-          : samePublicFeed
-          ? idCollision
-          : sameUrl;
+      final fallback = existingFeedsById[fallbackId];
+      final Feed? existing;
+      if (feed.isPrivate && sameUrl != null && idCollision?.isPrivate != true) {
+        // The destination already has this private account. Do not convert
+        // another public subscription into a second copy of it.
+        existing = sameUrl;
+      } else if (sameSubscription) {
+        existing = idCollision;
+      } else if (offline) {
+        existing =
+            fallback != null &&
+                fallback.isPrivate &&
+                fallback.kind == importedKind.index &&
+                fallback.createdAt.isAtSameMomentAs(feed.createdAt)
+            ? fallback
+            : null;
+      } else {
+        existing = sameUrl;
+      }
       final actualFeedId =
           existing?.id ?? (idCollision == null ? feed.id : fallbackId);
       if (existing == null && existingFeedsById.containsKey(actualFeedId)) {
@@ -253,18 +274,28 @@ final class _BackupRestore {
           existing != null && !feed.updatedAt.isAfter(existing.updatedAt)
           ? existing
           : feed;
-      if (feed.subscribed && !latest.subscribed) {
+      final preferences = _preferredSettings(feed, existing);
+      if (feed.subscribed && !preferences.subscribed) {
         olderSubscribedFeeds.add(feed.id);
       }
       if (addressKey != null && identical(latest, existing)) {
         retainedNostrFeeds.add(actualFeedId);
       }
       final restorePrivate =
-          existing == null &&
-          protocol == FeedProtocol.syndication &&
-          (offline ||
-              json['portablePrivate'] == true ||
-              feedUrlMayContainCredentials(url!));
+          feed.isPrivate &&
+          (existing?.isPrivate != true ||
+              (!offline && existing?.credentialRef == null));
+      // A manual address edit outranks a refresh on another device. For
+      // archives without an edit timestamp, keep the legacy refresh ordering.
+      final incomingEdit = feed.addressUpdatedMs ?? 0;
+      final localEdit = existing?.addressUpdatedMs ?? 0;
+      final useImportedAddress =
+          sameSubscription &&
+          !feed.isPrivate &&
+          !idCollision.isPrivate &&
+          (incomingEdit > localEdit ||
+              (incomingEdit == localEdit && identical(latest, feed))) &&
+          (sameUrl == null || sameUrl.id == actualFeedId);
       var credentialRef = existing?.credentialRef;
       if (restorePrivate) {
         if (_privateStore == null) {
@@ -276,11 +307,13 @@ final class _BackupRestore {
           );
           newPrivateCredentials.add(credentialRef);
         }
+        if (existing != null && !existing.isPrivate) {
+          final media = await _database.protectFeedItems(actualFeedId, kind);
+          for (final entry in media.entries) {
+            await _saveMissingMedia(entry.key, entry.value);
+          }
+        }
       }
-      final useImportedAddress =
-          samePublicFeed &&
-          identical(latest, feed) &&
-          (sameUrl == null || sameUrl.id == actualFeedId);
       final storedUrl = switch (existing) {
         _ when restorePrivate && offline => _offlineFeedAddress(actualFeedId),
         _ when restorePrivate => 'private://$credentialRef',
@@ -293,48 +326,72 @@ final class _BackupRestore {
               localRefresh.isAfter(feed.lastRefresh!)) {
         newerLocalFeeds.add(actualFeedId);
       }
+      final importedSource =
+          existing == null || restorePrivate || useImportedAddress;
+      final sameSource = sameUrl?.id == actualFeedId;
+      // Metadata and HTTP validators belong to the selected address.
+      final source = sameSource || !sameSubscription
+          ? latest
+          : importedSource
+          ? feed
+          : existing;
       final keepRefreshState =
           (archive.version >= 4 ||
               existing != null ||
               kind != FeedKind.podcast) &&
-          (!samePublicFeed || storedUrl == feedUrlIdentity(latest.feedUrl));
-      final sanitized = latest.copyWith(
+          !(offline && importedSource);
+      final sanitized = source.copyWith(
         id: actualFeedId,
         feedUrl: storedUrl,
+        updatedAt: existing != null && existing.feedUrl != storedUrl
+            ? existing.nextFeedRevision(latest.updatedAt)
+            : latest.updatedAt,
+        addressUpdatedMs: Value(
+          importedSource ? feed.addressUpdatedMs : existing.addressUpdatedMs,
+        ),
         kind: kind.index,
         protocol: protocol.index,
+        createdAt: existing?.createdAt ?? feed.createdAt,
+        preferencesUpdatedMs: Value(preferences.preferenceRevision),
+        subscribed: preferences.subscribed,
+        autoQueue: preferences.autoQueue,
+        notifications: preferences.notifications,
+        autoDownload: preferences.autoDownload,
         category: Value(
           kind == FeedKind.reader
-              ? normalizeFeedCategory(latest.category)
+              ? normalizeFeedCategory(preferences.category)
               : null,
         ),
         isPrivate: restorePrivate || existing?.isPrivate == true,
         credentialRef: Value(credentialRef),
-        etag: Value(keepRefreshState ? latest.etag : null),
-        lastModified: Value(keepRefreshState ? latest.lastModified : null),
-        lastRefresh: Value(keepRefreshState ? latest.lastRefresh : null),
+        etag: Value(keepRefreshState ? source.etag : null),
+        lastModified: Value(keepRefreshState ? source.lastModified : null),
+        lastRefresh: Value(keepRefreshState ? source.lastRefresh : null),
         refreshError: Value(
-          offline && existing == null
+          offline && restorePrivate
               ? 'Update private access in feed settings to refresh this subscription.'
               : keepRefreshState
-              ? latest.refreshError
+              ? source.refreshError
               : null,
         ),
-        siteUrl: Value(_https(latest.siteUrl)),
-        imageUrl: Value(_https(latest.imageUrl)),
-        autoDownloadLimit: latest.autoDownloadLimit.clamp(1, 10),
-        introSkipMs: latest.introSkipMs.clamp(0, 600000),
-        outroSkipMs: latest.outroSkipMs.clamp(0, 600000),
+        siteUrl: Value(_https(source.siteUrl)),
+        imageUrl: Value(_https(source.imageUrl)),
+        autoDownloadLimit: preferences.autoDownloadLimit.clamp(1, 10),
+        introSkipMs: preferences.introSkipMs.clamp(0, 600000),
+        outroSkipMs: preferences.outroSkipMs.clamp(0, 600000),
       );
       await _database.into(_database.feeds).insertOnConflictUpdate(sanitized);
       existingFeedsById[actualFeedId] = sanitized;
-      if (useImportedAddress && existing!.feedUrl != storedUrl) {
+      if (existing != null && existing.feedUrl != storedUrl) {
         existingFeedsByUrl.remove(feedUrlIdentity(existing.feedUrl));
       }
-      existingFeedsByUrl[sanitized.isPrivate
-              ? identity
-              : feedUrlIdentity(storedUrl)] =
-          sanitized;
+      if (sanitized.isPrivate) {
+        if (importedSource || sameSource) {
+          existingFeedsByUrl[identity] = sanitized;
+        }
+      } else {
+        existingFeedsByUrl[feedUrlIdentity(storedUrl)] = sanitized;
+      }
       if (addressKey != null) {
         existingNostrFeedsByKey[addressKey] = sanitized;
       }
@@ -361,7 +418,7 @@ final class _BackupRestore {
   }
 
   Future<void> _mergeNostrDeletions() async {
-    await _restoreDeletions(archive, acceptedFeeds, {
+    await _restoreDeletions({
       for (final entry in importedNostrKeys.entries)
         if (feeds[acceptedFeeds[entry.key]]?.protocol ==
             FeedProtocol.nostr.index)
@@ -372,20 +429,10 @@ final class _BackupRestore {
         if (entry.value.protocol == FeedProtocol.nostr.index) entry.key,
     ];
     final deletions = _database.nostrDeletions;
-    for (
-      var start = 0;
-      start < nostrFeedIds.length;
-      start += AppDatabase.safeVariableBatchSize
-    ) {
-      final end = (start + AppDatabase.safeVariableBatchSize).clamp(
-        0,
-        nostrFeedIds.length,
-      );
-      final rows =
-          await (_database.select(deletions)..where(
-                (row) => row.feedId.isIn(nostrFeedIds.sublist(start, end)),
-              ))
-              .get();
+    for (final chunk in AppDatabase.idBatches(nostrFeedIds)) {
+      final rows = await (_database.select(
+        deletions,
+      )..where((row) => row.feedId.isIn(chunk))).get();
       for (final row in rows) {
         nostrDeletions.putIfAbsent(row.feedId, () => {})[row.target] =
             row.deletedAt;
@@ -404,34 +451,44 @@ final class _BackupRestore {
         );
   }
 
-  Future<void> _restoreEpisodes() async {
-    final episodeIdentities = <String, Map<String, String>>{};
+  Future<Set<String>> _retainedEpisodeIds() async {
     final retainedEpisodeIds = <String>{};
-    if (olderSubscribedFeeds.isNotEmpty) {
-      await for (final json in archive.records('progress')) {
-        final position = json['positionMs'];
-        final id = json['episodeId'];
-        if (position is int && position > 0 && id is String) {
-          retainedEpisodeIds.add(id);
-        }
-      }
-      await for (final json in archive.records('queue')) {
-        if (json['episodeId'] case final String id) {
-          retainedEpisodeIds.add(id);
-        }
-      }
-      await for (final json in archive.records('bookmarks')) {
-        final position = json['positionMs'];
-        final id = json['episodeId'];
-        if (position is int &&
-            position >= 0 &&
-            position <= _maxMediaDurationMs &&
-            id is String) {
-          retainedEpisodeIds.add(id);
-        }
+    if (olderSubscribedFeeds.isEmpty) return retainedEpisodeIds;
+    await for (final json in archive.records('progress')) {
+      final position = json['positionMs'];
+      final id = json['episodeId'];
+      if (position is int && position > 0 && id is String) {
+        retainedEpisodeIds.add(id);
       }
     }
+    await for (final json in archive.records('queue')) {
+      if (json['episodeId'] case final String id) {
+        retainedEpisodeIds.add(id);
+      }
+    }
+    await for (final json in archive.records('bookmarks')) {
+      final position = json['positionMs'];
+      final id = json['episodeId'];
+      if (position is int &&
+          position >= 0 &&
+          position <= _maxMediaDurationMs &&
+          id is String) {
+        retainedEpisodeIds.add(id);
+      }
+    }
+    return retainedEpisodeIds;
+  }
 
+  Future<void> _saveMissingMedia(String id, Uri url) async {
+    final store = _privateStore!;
+    if (await store.readMediaUrl(id) != null) return;
+    newPrivateMedia.add(id);
+    await store.saveMediaUrl(id, url);
+  }
+
+  Future<void> _restoreEpisodes() async {
+    final episodeIdentities = <String, Map<String, String>>{};
+    final retainedEpisodeIds = await _retainedEpisodeIds();
     await for (final json in archive.records('episodes')) {
       var episode = Episode.fromJson({
         ...json,
@@ -454,116 +511,54 @@ final class _BackupRestore {
       }
       String? linkedAttachmentId;
       if (feeds[actualFeedId]?.protocol == FeedProtocol.nostr.index) {
-        final attachmentJson = importedAttachmentsById[episode.id];
-        final articleJson = attachmentJson == null
-            ? null
-            : importedArticlesById[attachmentJson['articleId']];
-        if (attachmentJson != null && articleJson != null) {
-          final attachment = ArticleAttachment.fromJson(attachmentJson);
-          final article = Article.fromJson({
-            ...articleJson,
-            'contentFormat':
-                articleJson['contentFormat'] ?? ArticleContentFormat.html.index,
-            'mediaKind':
-                articleJson['mediaKind'] ?? ArticleMediaKind.none.index,
-          });
-          final mediaUrl = _https(attachment.url);
-          if (article.feedId == episode.feedId && mediaUrl != null) {
-            if (wasDeleted(actualFeedId, article)) continue;
-            var articleIds = articleIdentities[actualFeedId];
-            if (articleIds == null) {
-              articleIds = await _existingArticleIdentities(actualFeedId);
-              articleIdentities[actualFeedId] = articleIds;
-            }
-            final articleIdentity = _articleIdentity(article);
-            final actualArticleId =
-                articleIds[articleIdentity] ??
-                stableContentId(actualFeedId, articleIdentity);
-            articleIds[articleIdentity] = actualArticleId;
-            linkedAttachmentId = stableContentId(
-              actualArticleId,
-              '${attachment.position.clamp(0, 1000)}:$mediaUrl',
-            );
-            final articles = _database.articles;
-            final revision =
-                await (_database.selectOnly(articles)
-                      ..addColumns([articles.sourceEventId])
-                      ..where(articles.id.equals(actualArticleId)))
-                    .getSingleOrNull();
-            if (revision != null &&
-                revision.read(articles.sourceEventId) !=
-                    article.sourceEventId) {
-              final attachments = _database.articleAttachments;
-              final currentAttachment =
-                  await (_database.selectOnly(attachments)
-                        ..addColumns([attachments.id])
-                        ..where(attachments.id.equals(linkedAttachmentId)))
-                      .getSingleOrNull();
-              if (currentAttachment == null) continue;
-            }
-            episode = episode.copyWith(
-              guid: Value('nostr-media:$actualArticleId'),
-            );
-          }
-        }
+        final linked = await _resolveNostrAudio(actualFeedId, episode);
+        if (linked == null) continue;
+        (episode, linkedAttachmentId) = linked;
       }
       final private =
           _privateStore != null && feeds[actualFeedId]?.isPrivate == true;
-      var identities = episodeIdentities[actualFeedId];
-      if (identities == null) {
-        final existing = await _database
-            .customSelect(
-              'SELECT id,feed_id,guid,title,enclosure_url,published_at,discovered_at,'
-              'explicit,played,starred,automation_applied,queue_automation_applied '
-              'FROM episodes WHERE feed_id = ?',
-              variables: [Variable(actualFeedId)],
-            )
-            .asyncMap(_database.episodes.mapFromRow)
-            .get();
-        identities = {};
-        for (var item in existing) {
-          if (private && (item.guid?.trim().isEmpty ?? true)) {
-            final media = await _privateStore.readMediaUrl(item.id);
-            if (media != null) {
-              item = item.copyWith(enclosureUrl: media.toString());
-            }
-          }
-          final identity = _episodeIdentity(item);
-          if (!identities.containsKey(identity) ||
-              item.id == stableContentId(actualFeedId, identity)) {
-            identities[identity] = item.id;
-          }
+      final identities = episodeIdentities[actualFeedId] ??=
+          await _existingIdentities(actualFeedId, FeedKind.podcast);
+      final identity = stableContentId(actualFeedId, _episodeIdentity(episode));
+      // An offline backup may reference the ID replaced by a downloaded
+      // copy. Its refresh alias still identifies the surviving row.
+      String? offlineEpisodeId;
+      if (missingMedia &&
+          actualFeedId == episode.feedId &&
+          !identities.containsKey(identity)) {
+        final local =
+            await (_database.select(_database.episodes)
+                  ..where(
+                    (row) =>
+                        row.id.equals(episode.id) |
+                        row.refreshId.equals(episode.id),
+                  )
+                  ..orderBy([
+                    (row) => OrderingTerm.desc(row.id.equals(episode.id)),
+                  ])
+                  ..limit(1))
+                .getSingleOrNull();
+        if (local == null) {
+          offlineEpisodeId = episode.id;
+        } else if (local.feedId == actualFeedId) {
+          identities[identity] = local.id;
         }
-        episodeIdentities[actualFeedId] = identities;
       }
-      final identity = _episodeIdentity(episode);
       if (olderSubscribedFeeds.contains(episode.feedId) &&
           !episode.starred &&
           !retainedEpisodeIds.contains(episode.id) &&
           !identities.containsKey(identity)) {
         continue;
       }
-      // A lost secure-storage URL cannot reproduce the episode's original hash.
-      // Keep the original ID so the next authenticated refresh can reuse it.
-      String? offlineEpisodeId;
-      if (missingMedia && actualFeedId == episode.feedId) {
-        final local = await _database.episodeById(episode.id);
-        if (local == null || local.feedId == actualFeedId) {
-          offlineEpisodeId = episode.id;
-        }
-      }
       final actualEpisodeId =
           linkedAttachmentId ??
           identities[identity] ??
           offlineEpisodeId ??
-          stableContentId(actualFeedId, identity);
+          identity;
       if (!identities.containsKey(identity)) newEpisodes.add(actualEpisodeId);
       identities[identity] = actualEpisodeId;
-      if (private &&
-          !missingMedia &&
-          await _privateStore.readMediaUrl(actualEpisodeId) == null) {
-        newPrivateMedia.add(actualEpisodeId);
-        await _privateStore.saveMediaUrl(actualEpisodeId, enclosure!);
+      if (private && !missingMedia) {
+        await _saveMissingMedia(actualEpisodeId, enclosure!);
       }
       final sanitized = episode.copyWith(
         id: actualEpisodeId,
@@ -591,6 +586,9 @@ final class _BackupRestore {
             sanitized,
             onConflict: DoUpdate.withExcluded(
               (old, incoming) => EpisodesCompanion.custom(
+                played: newEpisodes.contains(actualEpisodeId)
+                    ? old.played | incoming.played
+                    : old.played,
                 webpageUrl: coalesce([old.webpageUrl, incoming.webpageUrl]),
                 starred: old.starred | incoming.starred,
                 automationApplied:
@@ -614,34 +612,80 @@ final class _BackupRestore {
     }
   }
 
+  // A saved audio post can outlive its source article. Only link it to a
+  // different revision if the same attachment is still present.
+  Future<(Episode, String?)?> _resolveNostrAudio(
+    String feedId,
+    Episode episode,
+  ) async {
+    final attachmentJson = importedAttachmentsById[episode.id];
+    final articleJson = importedArticlesById[attachmentJson?['articleId']];
+    if (attachmentJson == null || articleJson == null) return (episode, null);
+    final attachment = ArticleAttachment.fromJson(attachmentJson);
+    final article = _decodeArticle(articleJson);
+    final mediaUrl = _https(attachment.url);
+    if (article.feedId != episode.feedId || mediaUrl == null) {
+      return (episode, null);
+    }
+    if (wasDeleted(feedId, article)) return null;
+    final identities = await _articleIds(feedId);
+    final identity = stableContentId(feedId, _articleIdentity(article));
+    final articleId = identities[identity] ??= identity;
+    final id = stableContentId(
+      articleId,
+      '${attachment.position.clamp(0, 1000)}:$mediaUrl',
+    );
+    final articles = _database.articles;
+    final revision =
+        await (_database.selectOnly(articles)
+              ..addColumns([articles.sourceEventId])
+              ..where(articles.id.equals(articleId)))
+            .getSingleOrNull();
+    if (revision != null &&
+        revision.read(articles.sourceEventId) != article.sourceEventId) {
+      final attachments = _database.articleAttachments;
+      final current =
+          await (_database.selectOnly(attachments)
+                ..addColumns([attachments.id])
+                ..where(attachments.id.equals(id)))
+              .getSingleOrNull();
+      if (current == null) return null;
+    }
+    return (episode.copyWith(guid: Value('nostr-media:$articleId')), id);
+  }
+
+  Article _decodeArticle(Map<String, Object?> json) => Article.fromJson({
+    ...json,
+    'contentFormat': json['contentFormat'] ?? ArticleContentFormat.html.index,
+    'mediaKind': json['mediaKind'] ?? ArticleMediaKind.none.index,
+  });
+
+  Future<Map<String, String>> _articleIds(String feedId) async =>
+      articleIdentities[feedId] ??= await _existingIdentities(
+        feedId,
+        FeedKind.reader,
+      );
+
   Future<void> _restoreArticles() async {
+    final newArticles = <String>{};
     final otherRevisionArticles = <String>{};
     await for (final json in archive.records('articles')) {
-      final article = Article.fromJson({
-        ...json,
-        'contentFormat':
-            json['contentFormat'] ?? ArticleContentFormat.html.index,
-        'mediaKind': json['mediaKind'] ?? ArticleMediaKind.none.index,
-      });
+      final article = _decodeArticle(json);
       final actualFeedId = acceptedFeeds[article.feedId];
       if (actualFeedId == null ||
           feeds[actualFeedId]?.kind != FeedKind.reader.index ||
           wasDeleted(actualFeedId, article)) {
         continue;
       }
-      var identities = articleIdentities[actualFeedId];
-      if (identities == null) {
-        identities = await _existingArticleIdentities(actualFeedId);
-        articleIdentities[actualFeedId] = identities;
-      }
-      final identity = _articleIdentity(article);
+      final identities = await _articleIds(actualFeedId);
+      final identity = stableContentId(actualFeedId, _articleIdentity(article));
       if (olderSubscribedFeeds.contains(article.feedId) &&
           !article.starred &&
           !identities.containsKey(identity)) {
         continue;
       }
-      final actualArticleId =
-          identities[identity] ?? stableContentId(actualFeedId, identity);
+      final actualArticleId = identities[identity] ?? identity;
+      if (!identities.containsKey(identity)) newArticles.add(actualArticleId);
       identities[identity] = actualArticleId;
       final sanitized = article.copyWith(
         id: actualArticleId,
@@ -677,6 +721,11 @@ final class _BackupRestore {
                         old.readerFetchedAt,
                       ));
               return ArticlesCompanion.custom(
+                // Across split archive rows, keep reading history. An explicit
+                // unread choice on this device always takes precedence.
+                readAt: newArticles.contains(actualArticleId)
+                    ? coalesce([old.readAt, incoming.readAt])
+                    : old.readAt,
                 starred: old.starred | incoming.starred,
                 readerHtml: CaseWhenExpression(
                   cases: [
@@ -907,12 +956,7 @@ final class _BackupRestore {
     }
   }
 
-  Future<void> _restoreTranscripts(
-    BackupArchive archive,
-    Map<String, String> acceptedEpisodes,
-    Set<String> newEpisodes,
-    Set<String> newerLocalFeeds,
-  ) async {
+  Future<void> _restoreTranscripts() async {
     final table = _database.transcripts;
     await for (final json in archive.records('transcripts')) {
       final incoming = Transcript.fromJson(json);
@@ -949,11 +993,7 @@ final class _BackupRestore {
     );
   }
 
-  Future<void> _restoreDeletions(
-    BackupArchive archive,
-    Map<String, String> acceptedFeeds,
-    Map<String, String> publicKeys,
-  ) async {
+  Future<void> _restoreDeletions(Map<String, String> publicKeys) async {
     final table = _database.nostrDeletions;
     final affected = <String>{};
     final eventTarget = RegExp(r'^e:[0-9a-f]{64}$');
@@ -1041,6 +1081,28 @@ final class _BackupRestore {
     }
   }
 
+  Future<Map<String, String>> _existingIdentities(
+    String feedId,
+    FeedKind kind,
+  ) async {
+    final identities = <String, String>{};
+    for (final item in await StoredItem.forFeed(_database, kind, feedId)) {
+      if (kind == FeedKind.podcast && item.url == null) continue;
+      final media = item.needsMediaUrl
+          ? await _privateStore?.readMediaUrl(item.id)
+          : null;
+      // A missing keychain entry leaves only the indexed refresh ID. A
+      // portable backup can restore that URL to the retained download.
+      final identity = item.needsMediaUrl && media == null
+          ? item.refreshId ?? item.id
+          : stableContentId(feedId, item.identity(media: media));
+      if (!identities.containsKey(identity) || item.id == identity) {
+        identities[identity] = item.id;
+      }
+    }
+    return identities;
+  }
+
   String _episodeIdentity(Episode episode) {
     final uri = Uri.tryParse(episode.enclosureUrl);
     if (uri == null) return episode.enclosureUrl;
@@ -1059,26 +1121,6 @@ final class _BackupRestore {
       identities
           .putIfAbsent(bookmark.episodeId, () => {})
           .add(_bookmarkIdentity(bookmark));
-    }
-    return identities;
-  }
-
-  Future<Map<String, String>> _existingArticleIdentities(String feedId) async {
-    final rows = await _database
-        .customSelect(
-          'SELECT id,feed_id,guid,title,canonical_url,published_at,discovered_at,'
-          'content_format,media_kind,starred FROM articles WHERE feed_id = ?',
-          variables: [Variable(feedId)],
-        )
-        .asyncMap(_database.articles.mapFromRow)
-        .get();
-    final identities = <String, String>{};
-    for (final article in rows) {
-      final identity = _articleIdentity(article);
-      if (!identities.containsKey(identity) ||
-          article.id == stableContentId(feedId, identity)) {
-        identities[identity] = article.id;
-      }
     }
     return identities;
   }

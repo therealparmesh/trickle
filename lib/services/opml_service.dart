@@ -1,4 +1,3 @@
-import 'dart:async';
 import 'dart:io';
 import 'dart:ui' show Rect;
 
@@ -13,6 +12,7 @@ import 'package:xml/xml.dart';
 import '../core/constants.dart';
 import '../core/document_text.dart';
 import '../core/errors.dart';
+import '../core/progress_operation.dart';
 import '../core/feed_category.dart';
 import '../core/url_identity.dart';
 import '../data/database/app_database.dart';
@@ -62,6 +62,7 @@ final class OpmlSubscription {
     this.siteUrl,
     this.category,
     this.kind,
+    this.isPrivate = false,
   });
 
   final String title;
@@ -69,6 +70,7 @@ final class OpmlSubscription {
   final String? siteUrl;
   final String? category;
   final FeedKind? kind;
+  final bool isPrivate;
 }
 
 final class OpmlService {
@@ -83,7 +85,7 @@ final class OpmlService {
   final FeedRepository _feeds;
   final PrivateFeedStore _privateFeeds;
   final Future<XFile?> Function() _pickFile;
-  _ActiveOpmlImport? _activeImport;
+  final _imports = ProgressOperation<OpmlImportResult?>();
 
   Future<OpmlExportResult> exportAndShare({
     OpmlScope scope = OpmlScope.allSubscriptions,
@@ -121,33 +123,15 @@ final class OpmlService {
 
   Future<OpmlImportResult?> pickAndImport({
     OpmlScope scope = OpmlScope.allSubscriptions,
-    void Function(int completed, int total)? onProgress,
-  }) {
-    final active = _activeImport;
-    if (active != null) {
-      active.addProgressListener(onProgress);
-      return active.future;
-    }
-    final run = _ActiveOpmlImport()..addProgressListener(onProgress);
-    final future = _pickAndImport(scope, run.reportProgress);
-    run.future = future;
-    _activeImport = run;
-    unawaited(
-      future.then<void>(
-        (_) => _clearActiveImport(run),
-        onError: (Object _, StackTrace _) => _clearActiveImport(run),
-      ),
-    );
-    return future;
-  }
-
-  void _clearActiveImport(_ActiveOpmlImport run) {
-    if (identical(_activeImport, run)) _activeImport = null;
-  }
+    ProgressCallback? onProgress,
+  }) => _imports.run(
+    (report) => _pickAndImport(scope, report),
+    onProgress: onProgress,
+  );
 
   Future<OpmlImportResult?> _pickAndImport(
     OpmlScope scope,
-    void Function(int completed, int total) onProgress,
+    ProgressCallback onProgress,
   ) async {
     XFile? file;
     try {
@@ -194,7 +178,7 @@ final class OpmlService {
     FeedKind? kind,
   }) async {
     final url = subscription.feedUrl;
-    final existing = Uri.parse(url.trim()).hasQuery
+    final existing = subscription.isPrivate || Uri.parse(url.trim()).hasQuery
         ? null
         : await _database.feedByUrl(feedUrlIdentity(url));
     if (existing != null && kind != null && existing.kind != kind.index) {
@@ -203,7 +187,11 @@ final class OpmlService {
       );
     }
     final feed = switch (existing) {
-      null => await _feeds.subscribe(url, expectedKind: kind),
+      null => await _feeds.subscribe(
+        url,
+        expectedKind: kind,
+        forcePrivate: subscription.isPrivate,
+      ),
       Feed(subscribed: true) => existing,
       _ => await _feeds.resubscribe(existing),
     };
@@ -236,27 +224,6 @@ Future<XFile?> _pickOpmlFile() => openFile(
     ),
   ],
 );
-
-final class _ActiveOpmlImport {
-  late final Future<OpmlImportResult?> future;
-  final List<void Function(int completed, int total)> _progressListeners = [];
-  int _completed = 0;
-  int? _total;
-
-  void addProgressListener(void Function(int completed, int total)? listener) {
-    if (listener == null) return;
-    _progressListeners.add(listener);
-    if (_total case final total?) listener(_completed, total);
-  }
-
-  void reportProgress(int completed, int total) {
-    _completed = completed;
-    _total = total;
-    for (final listener in _progressListeners) {
-      listener(completed, total);
-    }
-  }
-}
 
 String decodeOpmlBytes(List<int> bytes) => decodeDocumentText(bytes);
 
@@ -308,6 +275,7 @@ Future<OpmlExportDocument> buildOpmlExportDocument(
       OpmlSubscription(
         title: feed.title,
         feedUrl: feedUrl,
+        isPrivate: feed.isPrivate,
         siteUrl: feed.siteUrl,
         kind: FeedKind.values[feed.kind],
         category: feed.kind == FeedKind.reader.index
@@ -379,6 +347,7 @@ String buildOpmlDocument({
         'title': subscription.title,
         'type': 'rss',
         'xmlUrl': subscription.feedUrl,
+        if (subscription.isPrivate) 'trickle:private': 'true',
         if (subscription.kind != null) 'trickle:kind': subscription.kind!.name,
         if (subscription.siteUrl != null) 'htmlUrl': subscription.siteUrl!,
       },
@@ -421,7 +390,7 @@ String buildOpmlDocument({
 Future<OpmlImportResult> importOpmlSubscriptions(
   String source, {
   required Future<void> Function(OpmlSubscription subscription) subscribe,
-  void Function(int completed, int total)? onProgress,
+  ProgressCallback? onProgress,
 }) async {
   final subscriptions = await compute(extractOpmlSubscriptions, source);
   var imported = 0;
@@ -458,11 +427,29 @@ List<OpmlSubscription> extractOpmlSubscriptions(String source) {
   }
 
   final subscriptions = <OpmlSubscription>[];
-  final identities = <String>{};
+  final identities = <String, int>{};
   for (final element in body.descendants.whereType<XmlElement>()) {
     final value = _attribute(element, 'xmlurl')?.trim();
     if (value == null || value.isEmpty) continue;
-    if (!identities.add(feedUrlIdentity(value))) continue;
+    final identity = feedUrlIdentity(value);
+    final isPrivate =
+        element.getAttribute('private', namespaceUri: _opmlNamespace) == 'true';
+    final previous = identities[identity];
+    if (previous != null) {
+      final item = subscriptions[previous];
+      if (isPrivate && !item.isPrivate) {
+        subscriptions[previous] = OpmlSubscription(
+          title: item.title,
+          feedUrl: item.feedUrl,
+          siteUrl: item.siteUrl,
+          category: item.category,
+          kind: item.kind,
+          isPrivate: true,
+        );
+      }
+      continue;
+    }
+    identities[identity] = subscriptions.length;
     final title =
         _attribute(element, 'title')?.trim().nullIfEmpty ??
         _attribute(element, 'text')?.trim().nullIfEmpty ??
@@ -472,6 +459,7 @@ List<OpmlSubscription> extractOpmlSubscriptions(String source) {
       OpmlSubscription(
         title: title,
         feedUrl: value,
+        isPrivate: isPrivate,
         siteUrl: _attribute(element, 'htmlurl')?.trim().nullIfEmpty,
         category: _opmlCategory(element, body),
         kind: switch (element.getAttribute(

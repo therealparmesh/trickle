@@ -1531,7 +1531,7 @@ final class _VideoError extends StatelessWidget {
             const Icon(
               Icons.videocam_off_outlined,
               color: AppConstants.secondaryText,
-              size: 38,
+              size: AppSizes.control,
             ),
             const SizedBox(height: AppSpacing.md),
             Text(message, textAlign: TextAlign.center),

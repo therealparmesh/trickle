@@ -2,39 +2,18 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../app/app_providers.dart';
-import '../../core/constants.dart';
 import '../../data/database/app_database.dart';
 import '../episode_actions.dart';
 import '../playback_presentation.dart';
-import 'common.dart';
+import 'item_actions_menu.dart';
 
-final class EpisodeActionsButton extends ConsumerStatefulWidget {
+final class EpisodeActionsButton extends ConsumerWidget {
   const EpisodeActionsButton({required this.episode, super.key});
 
   final Episode episode;
 
   @override
-  ConsumerState<EpisodeActionsButton> createState() =>
-      _EpisodeActionsButtonState();
-}
-
-class _EpisodeActionsButtonState extends ConsumerState<EpisodeActionsButton>
-    with AutomaticKeepAliveClientMixin {
-  bool _busy = false;
-  bool _menuOpen = false;
-
-  @override
-  bool get wantKeepAlive => _busy || _menuOpen;
-
-  void _setMenuOpen(bool value) {
-    _menuOpen = value;
-    updateKeepAlive();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    super.build(context);
-    final episode = widget.episode;
+  Widget build(BuildContext context, WidgetRef ref) {
     final progress = ref.watch(episodeProgressSnapshotProvider(episode.id));
     final download = episodeDownloadAction(
       ref.watch(downloadForEpisodeProvider(episode.id)),
@@ -42,18 +21,9 @@ class _EpisodeActionsButtonState extends ConsumerState<EpisodeActionsButton>
     final played =
         episodeListeningState(episode, progress) ==
         EpisodeListeningState.played;
-    return PopupMenuButton<EpisodeAction>(
+    return ItemActionsMenu<EpisodeAction>(
       tooltip: 'Episode actions',
-      enabled: !_busy,
-      icon: _busy
-          ? const SizedBox.square(
-              dimension: AppSizes.progressIndicator,
-              child: CircularProgressIndicator(strokeWidth: 2),
-            )
-          : const Icon(Icons.more_horiz_rounded),
-      onSelected: _perform,
-      onOpened: () => _setMenuOpen(true),
-      onCanceled: () => _setMenuOpen(false),
+      onSelected: (action) => performEpisodeAction(ref, episode, action),
       itemBuilder: (_) => [
         const PopupMenuItem(
           value: EpisodeAction.playNext,
@@ -74,21 +44,5 @@ class _EpisodeActionsButtonState extends ConsumerState<EpisodeActionsButton>
         ),
       ],
     );
-  }
-
-  Future<void> _perform(EpisodeAction action) async {
-    if (_busy) return;
-    setState(() => _busy = true);
-    _setMenuOpen(false);
-    try {
-      await performEpisodeAction(ref, widget.episode, action);
-    } on Object catch (error) {
-      if (mounted) showErrorSnackBar(context, error);
-    } finally {
-      if (mounted) {
-        setState(() => _busy = false);
-        updateKeepAlive();
-      }
-    }
   }
 }

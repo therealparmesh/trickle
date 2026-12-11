@@ -92,9 +92,9 @@ final class MiniPlayer extends ConsumerWidget {
     return SafeArea(
       top: false,
       minimum: const EdgeInsets.fromLTRB(
-        AppSpacing.md,
+        AppSpacing.lg,
         0,
-        AppSpacing.md,
+        AppSpacing.lg,
         AppSpacing.sm,
       ),
       child: Center(
@@ -117,7 +117,7 @@ final class MiniPlayer extends ConsumerWidget {
                   children: [
                     Row(
                       children: [
-                        Container(width: 3, color: phase.color),
+                        Container(width: AppSpacing.xs, color: phase.color),
                         Expanded(
                           child: Semantics(
                             button: true,
@@ -134,7 +134,7 @@ final class MiniPlayer extends ConsumerWidget {
                                     episodeId: item.id,
                                     fallbackUrl: item.artUri?.toString(),
                                     size: AppSizes.control,
-                                    radius: 4,
+                                    radius: AppSpacing.xs,
                                   ),
                                   const SizedBox(width: AppSpacing.md),
                                   Expanded(

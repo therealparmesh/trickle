@@ -1,11 +1,10 @@
 import 'package:material_ui/material_ui.dart';
 
-import '../../core/constants.dart';
-
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
 import '../../app/app_providers.dart';
+import '../../core/constants.dart';
 import '../../core/content_filters.dart';
 import '../../core/errors.dart';
 import '../widgets/add_feed_dialog.dart';
@@ -74,7 +73,7 @@ class _PodcastsPageState extends ConsumerState<PodcastsPage>
         ],
       ),
       body: AppBackdrop(
-        child: TabBarView(
+        child: LibraryTabView(
           controller: _tabs,
           children: [_episodes(), _podcasts()],
         ),
@@ -104,10 +103,13 @@ class _PodcastsPageState extends ConsumerState<PodcastsPage>
                 : StableSliverList(
                     items: items,
                     itemId: (item) => item.id,
-                    itemBuilder: (context, item) => PodcastTile(item),
+                    itemBuilder: (context, item) => SubscriptionTile(item),
                   ),
             loading: () => const SliverToBoxAdapter(
-              child: SizedBox(height: 220, child: LoadingView()),
+              child: SizedBox(
+                height: AppSizes.loadingHeight,
+                child: LoadingView(),
+              ),
             ),
             error: (error, _) => SliverToBoxAdapter(
               child: ErrorView(
@@ -191,7 +193,10 @@ class _PodcastsPageState extends ConsumerState<PodcastsPage>
                     itemBuilder: (context, item) => EpisodeTile(item),
                   ),
             loading: () => const SliverToBoxAdapter(
-              child: SizedBox(height: 180, child: LoadingView()),
+              child: SizedBox(
+                height: AppSizes.loadingHeight,
+                child: LoadingView(),
+              ),
             ),
             error: (error, _) => SliverToBoxAdapter(
               child: ErrorView(

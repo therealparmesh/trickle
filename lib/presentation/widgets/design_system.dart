@@ -84,8 +84,8 @@ final class SignalPanel extends StatelessWidget {
         if (accent case final value?)
           Positioned(
             left: 0,
-            top: 12,
-            bottom: 12,
+            top: AppSpacing.md,
+            bottom: AppSpacing.md,
             child: IgnorePointer(
               child: ColoredBox(
                 color: value,
@@ -120,18 +120,18 @@ final class SignalMediaFrame extends StatelessWidget {
           Padding(padding: const EdgeInsets.all(AppSpacing.sm), child: child),
           const Positioned(
             top: 0,
-            right: 16,
+            right: AppSpacing.lg,
             child: ColoredBox(
               color: AppConstants.cyan,
-              child: SizedBox(width: 34, height: 3),
+              child: SizedBox(width: AppSpacing.xxl, height: AppSpacing.xs),
             ),
           ),
           const Positioned(
             left: 0,
-            bottom: 16,
+            bottom: AppSpacing.lg,
             child: ColoredBox(
               color: AppConstants.magenta,
-              child: SizedBox(width: 3, height: 24),
+              child: SizedBox(width: AppSpacing.xs, height: AppSpacing.xl),
             ),
           ),
         ],
