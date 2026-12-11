@@ -294,6 +294,9 @@ final class FeedRepository {
                   guid: Value(episode.guid),
                   title: episode.title,
                   description: Value(episode.description),
+                  webpageUrl: Value(
+                    private ? null : episode.webpageUrl?.toString(),
+                  ),
                   enclosureUrl: private
                       ? 'private-media://$episodeId'
                       : episode.enclosureUrl.toString(),
@@ -334,7 +337,7 @@ final class FeedRepository {
     Duration totalTimeout = AppConstants.feedRefreshTimeout,
   }) async {
     final feed = await _database.feedById(feedId);
-    if (feed == null || !feed.isPrivate || feed.credentialRef == null) {
+    if (feed == null || !feed.isPrivate) {
       throw const FormatException('This is not a private subscription.');
     }
     final initial = _network.normalizeHttps(Uri.parse(rawAddress.trim()));
@@ -387,14 +390,16 @@ final class FeedRepository {
           requestUrl: resolved.refreshUrl,
           requireExisting: true,
           requireSubscribed: true,
-          expectedCredentialRef: feed.credentialRef,
+          expectedCredentialRef: Value(feed.credentialRef),
         );
       } on Object catch (error, stackTrace) {
         await _deleteCredential(credentialRef);
         Error.throwWithStackTrace(error, stackTrace);
       }
       invalidatePrivateFeedIndex();
-      await _deleteCredential(feed.credentialRef!);
+      if (feed.credentialRef case final oldRef?) {
+        await _deleteCredential(oldRef);
+      }
     });
   }
 
@@ -431,7 +436,7 @@ final class FeedRepository {
             .timeout(totalTimeout);
         if (secret == null) {
           throw const FeedParseException(
-            'Private feed credentials are missing.',
+            'Update private access in feed settings to refresh this subscription.',
           );
         }
         url = secret.url;
@@ -986,7 +991,7 @@ final class FeedRepository {
     bool requireSubscribed = false,
     String? initialCategory,
     DateTime? expectedRevision,
-    String? expectedCredentialRef,
+    Value<String?> expectedCredentialRef = const Value.absent(),
   }) async {
     final parsed = prepared.feed;
     final now = DateTime.now().toUtc();
@@ -1070,8 +1075,8 @@ final class FeedRepository {
           feedAtWrite?.updatedAt != expectedRevision) {
         throw const _StaleFeedRefresh();
       }
-      if (expectedCredentialRef != null &&
-          feedAtWrite?.credentialRef != expectedCredentialRef) {
+      if (expectedCredentialRef.present &&
+          feedAtWrite?.credentialRef != expectedCredentialRef.value) {
         throw _privateAccessChanged;
       }
       if (!requireExisting &&
@@ -1256,6 +1261,9 @@ final class FeedRepository {
           guid: Value(parsedEpisode.guid),
           title: parsedEpisode.title,
           description: Value(parsedEpisode.description),
+          webpageUrl: Value(
+            isPrivate ? null : parsedEpisode.webpageUrl?.toString(),
+          ),
           enclosureUrl: isPrivate
               ? 'private-media://$id'
               : parsedEpisode.enclosureUrl.toString(),
@@ -1315,7 +1323,12 @@ final class FeedRepository {
             entityId: id,
             kind: 'episode',
             title: parsedEpisode.title,
-            body: prepared.episodeBodies[episodeIndex],
+            body: transcriptIds.isEmpty
+                ? prepared.episodeBodies[episodeIndex]
+                : await _database.episodeSearchBody(
+                    id,
+                    prepared.episodeBodies[episodeIndex],
+                  ),
             feedTitle: parsed.title,
           ),
         );
@@ -1440,6 +1453,7 @@ final class FeedRepository {
             _database.episodes,
             EpisodesCompanion(
               enclosureUrl: Value('private-media://$id'),
+              webpageUrl: const Value(null),
               refreshId: Value(refreshIds[id]),
             ),
             where: (row) => row.id.equals(id),

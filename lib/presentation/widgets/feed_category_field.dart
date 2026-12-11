@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 
 import '../../core/constants.dart';
@@ -129,9 +129,8 @@ final class FeedCategoryField extends StatelessWidget {
         const SizedBox(height: AppSpacing.sm),
         Text(
           helperText,
-          style: Theme.of(
-            context,
-          ).textTheme.bodySmall?.copyWith(color: AppConstants.secondaryText),
+          style: Theme.of(context).textTheme.bodySmall
+              ?.copyWith(color: AppConstants.secondaryText),
         ),
       ],
     );

@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:share_plus/share_plus.dart';
 
@@ -98,11 +98,22 @@ Future<void> shareEpisode(
   Episode episode,
   Feed? feed,
 ) async {
-  final siteUrl = feed?.isPrivate == true ? null : feed?.siteUrl;
+  final siteUrl = feed == null || feed.isPrivate
+      ? null
+      : [episode.webpageUrl, feed.siteUrl].nonNulls
+            .map(Uri.tryParse)
+            .nonNulls
+            .where(
+              (uri) =>
+                  (uri.scheme == 'https' || uri.scheme == 'http') &&
+                  uri.host.isNotEmpty &&
+                  uri.userInfo.isEmpty,
+            )
+            .firstOrNull;
   final lines = <String>[
     episode.title,
     if (feed?.title.isNotEmpty == true) feed!.title,
-    if (siteUrl?.isNotEmpty == true) siteUrl!,
+    if (siteUrl != null) siteUrl.toString(),
   ];
   final box = context.findRenderObject() as RenderBox?;
   await SharePlus.instance.share(

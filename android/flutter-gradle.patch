@@ -1,0 +1,137 @@
+--- a/src/main/kotlin/Deeplink.kt
++++ b/src/main/kotlin/Deeplink.kt
+@@ -10,13 +10,13 @@
+ import kotlinx.serialization.json.put
+ 
+ class Deeplink(
+-    @VisibleForTesting
++    @param:VisibleForTesting
+     val scheme: String?,
+-    @VisibleForTesting
++    @param:VisibleForTesting
+     val host: String?,
+-    @VisibleForTesting
++    @param:VisibleForTesting
+     val path: String?,
+-    @VisibleForTesting
++    @param:VisibleForTesting
+     val intentFilterCheck: IntentFilterCheck
+ ) {
+     // TODO(gmackall): This behavior was kept identical to the original Groovy behavior as part of
+--- a/src/main/kotlin/FlutterPluginUtils.kt
++++ b/src/main/kotlin/FlutterPluginUtils.kt
+@@ -774,9 +774,7 @@
+                         pluginSdksMap[name] = pluginAndroidExtension?.compileSdk ?: Int.MAX_VALUE
+ 
+                         val ndkVersion = pluginAndroidExtension?.ndkVersion ?: projectAndroidExtension.ndkVersion
+-                        if (ndkVersion != null) {
+-                            pluginNdksMap[name] = ndkVersion
+-                        }
++                        pluginNdksMap[name] = ndkVersion
+                     }
+                 }
+                 pluginCompileSdks.set(pluginSdksMap)
+--- a/src/main/kotlin/tasks/BaseFlutterTask.kt
++++ b/src/main/kotlin/tasks/BaseFlutterTask.kt
+@@ -9,7 +9,9 @@
+ import org.gradle.api.tasks.Internal
+ import org.gradle.api.tasks.Optional
+ import org.gradle.api.tasks.OutputFiles
++import org.gradle.process.ExecOperations
+ import java.io.File
++import javax.inject.Inject
+ 
+ // IMPORTANT: Do not add logic to the methods in this class directly,
+ // instead add logic to [BaseFlutterTaskHelper].
+@@ -18,7 +20,10 @@
+  * Base implementation of a Gradle task. Gradle tasks can not be instantiated for testing,
+  * so this class delegates all logic to [BaseFlutterTaskHelper].
+  */
+-open class BaseFlutterTask : DefaultTask() {
++abstract class BaseFlutterTask : DefaultTask() {
++    @get:Inject
++    abstract val execOperations: ExecOperations
++
+     @Internal
+     var flutterRoot: File? = null
+ 
+--- a/src/main/kotlin/tasks/BaseFlutterTaskHelper.kt
++++ b/src/main/kotlin/tasks/BaseFlutterTaskHelper.kt
+@@ -10,8 +10,6 @@
+ import org.gradle.api.file.FileCollection
+ import org.gradle.api.logging.LogLevel
+ import org.gradle.api.tasks.OutputFiles
+-import org.gradle.kotlin.dsl.support.serviceOf
+-import org.gradle.process.ExecOperations
+ import org.gradle.process.ExecSpec
+ 
+ /**
+@@ -155,7 +153,7 @@
+     fun buildBundle(baseFlutterTask: BaseFlutterTask) {
+         checkPreConditions(baseFlutterTask)
+         baseFlutterTask.logging.captureStandardError(LogLevel.ERROR)
+-        val execOps = baseFlutterTask.project.serviceOf<ExecOperations>()
++        val execOps = baseFlutterTask.execOperations
+         execOps.exec(createExecSpecActionFromTask(baseFlutterTask = baseFlutterTask))
+     }
+ }
+--- a/src/main/kotlin/FlutterPlugin.kt
++++ b/src/main/kotlin/FlutterPlugin.kt
+@@ -54,7 +54,7 @@
+         // rather than a runtime error when calling AGP or Gradle APIs.
+         val shouldSkipDependencyChecks: Boolean =
+             project.hasProperty("skipDependencyChecks") &&
+-                project.properties["skipDependencyChecks"]?.toString()?.toBoolean() == true
++                project.findProperty("skipDependencyChecks")?.toString()?.toBoolean() == true
+         if (!shouldSkipDependencyChecks) {
+             try {
+                 DependencyVersionChecker.checkDependencyVersions(project)
+@@ -225,7 +225,7 @@
+ 
+         if (FlutterPluginUtils.shouldProjectUseLocalEngine(project)) {
+             // This is required to pass the local engine to flutter build aot.
+-            val engineOutPath: String = project.properties["local-engine-out"] as String
++            val engineOutPath: String = project.findProperty("local-engine-out") as String
+             val engineOut: File = project.file(engineOutPath)
+             if (!engineOut.isDirectory) {
+                 throw GradleException("local-engine-out must point to a local engine build")
+@@ -233,7 +233,7 @@
+             localEngine = engineOut.name
+             localEngineSrcPath = engineOut.parentFile.parent
+ 
+-            val engineHostOutPath: String = project.properties["local-engine-host-out"] as String
++            val engineHostOutPath: String = project.findProperty("local-engine-host-out") as String
+             val engineHostOut: File = project.file(engineHostOutPath)
+             if (!engineHostOut.isDirectory) {
+                 throw GradleException("local-engine-host-out must point to a local engine host build")
+--- a/src/main/kotlin/VersionFetcher.kt
++++ b/src/main/kotlin/VersionFetcher.kt
+@@ -57,7 +57,7 @@
+         // This property corresponds to application of the Kotlin Gradle plugin in the
+         // top-level build.gradle file.
+         if (project.hasProperty(kotlinVersionProperty)) {
+-            return Version.fromString(project.properties[kotlinVersionProperty] as String)
++            return Version.fromString(project.findProperty(kotlinVersionProperty) as String)
+         }
+         val kotlinPlugin =
+             project.plugins
+--- a/src/main/kotlin/plugins/PluginHandler.kt
++++ b/src/main/kotlin/plugins/PluginHandler.kt
+@@ -113,7 +113,7 @@
+             project.afterEvaluate {
+                 getAndroidExtension(project).buildTypes.forEach { buildType ->
+                     if (!(pluginObject["dev_dependency"] as Boolean) || buildType.name != "release") {
+-                        project.dependencies.add("${buildType.name}Api", pluginProject)
++                        project.dependencies.add("${buildType.name}Api", project.dependencyFactory.createProjectDependency(pluginProject.path))
+                     }
+                 }
+             }
+@@ -259,7 +259,7 @@
+                     val dependencyProject =
+                         project.rootProject.findProject(":$pluginDependencyName") ?: return@innerForEach
+                     pluginProject.afterEvaluate {
+-                        pluginProject.dependencies.add("implementation", dependencyProject)
++                        pluginProject.dependencies.add("implementation", pluginProject.dependencyFactory.createProjectDependency(dependencyProject.path))
+                     }
+                 }
+             }

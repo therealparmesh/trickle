@@ -6,8 +6,8 @@
 - On-device name: trickle
 - Apple ID: 6792352845
 - Bundle ID: com.parmscript.trickle
-- Version: 1.3.7
-- Build: 80
+- Version: 1.3.8
+- Build: 81
 
 ## Name
 
@@ -23,7 +23,7 @@ Play podcasts and read RSS, Atom, JSON, YouTube, and Nostr feeds
 
 ## Promotional text
 
-Play podcasts, read feeds, download episodes, and keep everything organized.
+Take your library with you. Local backups preserve private podcast history, bookmarks, and cached transcripts when you move to a new device.
 
 ## Description
 
@@ -99,17 +99,11 @@ The checked-in 1320×2868 iPhone images use the original fictional fixtures. Fol
 - Distribution: Public App Store
 - Release option: Manually release after App Review approval
 
-## Version 1.3.7 release notes
+## Version 1.3.8 release notes
 
-Slow feeds no longer hold up other updates. Backup restores preserve newer playback progress and settings. This update also fixes duplicate downloads, makes played downloads follow your current cleanup settings, and clears episodes queued in the background when you clear Up next.
+Moving to a new device? Local backups now preserve listening progress, bookmarks, and queue entries for podcasts that require sign-in. Reconnect the feed in its settings to resume updates. Backups also include cached episode transcripts.
 
-Podcast playback is more reliable when switching episodes or recovering from interruptions, and keeps your place if playback stops unexpectedly. Download retries no longer put removed episodes back in Up next.
-
-Refreshing private feeds better preserves saved items and playback progress. Up next keeps new episodes if the queue changes during a reorder.
-
-The video mini-player recovers when Play or Picture in Picture stops responding, and closing a stalled video no longer blocks the next one.
-
-Deleted Nostr posts stay deleted when an older relay response or backup arrives. Restoring an older backup also respects recent unsubscribes and completed episodes.
+Sharing links into trickle is more reliable, including when several links arrive before you open the app. Large libraries load more efficiently, and refresh notifications count only new items from subscriptions with notifications enabled.
 
 ## Privacy declarations
 

@@ -43,6 +43,20 @@ void main() {
   });
 
   test(
+    'refresh preserves transcript search and updates episode sharing links',
+    () async {
+      final feed = await repository.subscribe('https://example.test/feed.xml');
+      final episode = (await database.select(database.episodes).get()).single;
+      expect(episode.webpageUrl, 'https://example.test/shownotes');
+      await database
+          .update(database.transcripts)
+          .write(const TranscriptsCompanion(content: Value('spokenword')));
+      expect(await repository.refreshFeed(feed), isTrue);
+      expect((await database.search('spokenword')).single.entityId, episode.id);
+    },
+  );
+
+  test(
     'refresh reads only incoming articles and leaves unchanged history alone',
     () async {
       await database.close();
@@ -251,44 +265,41 @@ void main() {
     },
   );
 
-  test(
-    'unsubscribing preserves staged Up next additions and removes untouched episodes',
-    () async {
-      final feed = await repository.subscribe('https://example.test/feed.xml');
-      final queued = (await database.select(database.episodes).get()).single;
-      await (database.update(database.feeds)
-            ..where((row) => row.id.equals(feed.id)))
-          .write(const FeedsCompanion(autoQueue: Value(true)));
-      await (database.update(database.episodes)
-            ..where((row) => row.id.equals(queued.id)))
-          .write(const EpisodesCompanion(automationApplied: Value(false)));
-      await database.stageAutomaticQueueAdditions([queued.id]);
-      await database
-          .into(database.episodes)
-          .insert(
-            EpisodesCompanion.insert(
-              id: 'untouched',
-              feedId: feed.id,
-              title: 'Untouched episode',
-              enclosureUrl: 'https://example.test/untouched.mp3',
-              discoveredAt: queued.discoveredAt,
-            ),
-          );
-      await database.indexSearchItem(
-        entityId: 'untouched',
-        kind: 'episode',
-        title: 'Untouched episode',
-        body: '',
-        feedTitle: feed.title,
-      );
+  test('unsubscribing preserves staged Up next additions and removes untouched episodes', () async {
+    final feed = await repository.subscribe('https://example.test/feed.xml');
+    final queued = (await database.select(database.episodes).get()).single;
+    await (database.update(database.feeds)
+          ..where((row) => row.id.equals(feed.id)))
+        .write(const FeedsCompanion(autoQueue: Value(true)));
+    await (database.update(database.episodes)
+          ..where((row) => row.id.equals(queued.id)))
+        .write(const EpisodesCompanion(automationApplied: Value(false)));
+    await database.stageAutomaticQueueAdditions([queued.id]);
+    await database
+        .into(database.episodes)
+        .insert(
+          EpisodesCompanion.insert(
+            id: 'untouched',
+            feedId: feed.id,
+            title: 'Untouched episode',
+            enclosureUrl: 'https://example.test/untouched.mp3',
+            discoveredAt: queued.discoveredAt,
+          ),
+        );
+    await database.indexSearchItem(
+      entityId: 'untouched',
+      kind: 'episode',
+      title: 'Untouched episode',
+      body: '',
+      feedTitle: feed.title,
+    );
 
-      expect(await repository.deleteFeed(feed.id), ['untouched']);
-      expect((await database.feedById(feed.id))?.subscribed, isFalse);
-      expect(await database.search('untouched'), isEmpty);
-      expect(await database.episodeById('untouched'), isNull);
-      expect((await database.loadQueue()).single.$1.id, queued.id);
-    },
-  );
+    expect(await repository.deleteFeed(feed.id), ['untouched']);
+    expect((await database.feedById(feed.id))?.subscribed, isFalse);
+    expect(await database.search('untouched'), isEmpty);
+    expect(await database.episodeById('untouched'), isNull);
+    expect((await database.loadQueue()).single.$1.id, queued.id);
+  });
 
   test(
     'catalog preview caching preserves an existing reader subscription',
@@ -428,83 +439,80 @@ void main() {
     },
   );
 
-  test(
-    'reader categories normalize, move, rename, survive refresh, and stay reader-only',
-    () async {
-      network.close();
-      network = SafeNetworkClient.forTesting(
-        Dio()..httpClientAdapter = _ReaderFeedAdapter(),
-        addressValidator: (_) async {},
-      );
-      repository = FeedRepository(
-        database: database,
-        network: network,
-        privateFeeds: privateFeeds,
-      );
-      final reader = await repository.subscribe(
-        'https://example.test/articles.xml',
-        category: '  Science   & Tech  ',
-      );
-      final categorized = (await database.feedById(reader.id))!;
-      expect(categorized.category, 'Science & Tech');
+  test('reader categories normalize, move, rename, survive refresh, and stay reader-only', () async {
+    network.close();
+    network = SafeNetworkClient.forTesting(
+      Dio()..httpClientAdapter = _ReaderFeedAdapter(),
+      addressValidator: (_) async {},
+    );
+    repository = FeedRepository(
+      database: database,
+      network: network,
+      privateFeeds: privateFeeds,
+    );
+    final reader = await repository.subscribe(
+      'https://example.test/articles.xml',
+      category: '  Science   & Tech  ',
+    );
+    final categorized = (await database.feedById(reader.id))!;
+    expect(categorized.category, 'Science & Tech');
 
-      await repository.updateFeedSettings(
-        reader.id,
-        autoDownload: false,
-        autoDownloadLimit: 3,
-        notifications: false,
-        introSkipMs: 0,
-        outroSkipMs: 0,
-        autoQueue: false,
-        category: 'Science & Tech',
-      );
-      expect(
-        (await database.feedById(reader.id))?.updatedAt,
-        categorized.updatedAt,
-      );
+    await repository.updateFeedSettings(
+      reader.id,
+      autoDownload: false,
+      autoDownloadLimit: 3,
+      notifications: false,
+      introSkipMs: 0,
+      outroSkipMs: 0,
+      autoQueue: false,
+      category: 'Science & Tech',
+    );
+    expect(
+      (await database.feedById(reader.id))?.updatedAt,
+      categorized.updatedAt,
+    );
 
-      await database
-          .into(database.feeds)
-          .insert(
-            reader.copyWith(
-              id: 'second-reader',
-              feedUrl: 'https://example.test/second.xml',
-              category: const Value('science & tech'),
-            ),
-          );
-      expect(
-        await repository.renameFeedCategory('SCIENCE & TECH', 'Research'),
-        2,
-      );
-      expect((await database.feedById(reader.id))?.category, 'Research');
-      expect((await database.feedById('second-reader'))?.category, 'Research');
+    await database
+        .into(database.feeds)
+        .insert(
+          reader.copyWith(
+            id: 'second-reader',
+            feedUrl: 'https://example.test/second.xml',
+            category: const Value('science & tech'),
+          ),
+        );
+    expect(
+      await repository.renameFeedCategory('SCIENCE & TECH', 'Research'),
+      2,
+    );
+    expect((await database.feedById(reader.id))?.category, 'Research');
+    expect((await database.feedById('second-reader'))?.category, 'Research');
 
-      expect(await repository.refreshFeed(reader), isTrue);
-      expect((await database.feedById(reader.id))?.category, 'Research');
-      await repository.updateFeedCategories([reader.id], '   ');
-      expect((await database.feedById(reader.id))?.category, isNull);
+    expect(await repository.refreshFeed(reader), isTrue);
+    expect((await database.feedById(reader.id))?.category, 'Research');
+    await repository.updateFeedCategories([reader.id], '   ');
+    expect((await database.feedById(reader.id))?.category, isNull);
 
-      network.close();
-      network = SafeNetworkClient.forTesting(
-        Dio()..httpClientAdapter = _FeedAdapter(),
-        addressValidator: (_) async {},
-      );
-      repository = FeedRepository(
-        database: database,
-        network: network,
-        privateFeeds: privateFeeds,
-      );
-      final podcast = await repository.subscribe(
-        'https://example.test/podcast.xml',
-      );
-      expect(
-        await repository.updateFeedCategories([reader.id, podcast.id], 'News'),
-        1,
-      );
-      expect((await database.feedById(reader.id))?.category, 'News');
-      expect((await database.feedById(podcast.id))?.category, isNull);
-    },
-  );
+    network.close();
+    network = SafeNetworkClient.forTesting(
+      Dio()..httpClientAdapter = _FeedAdapter(),
+      addressValidator: (_) async {},
+    );
+    repository = FeedRepository(
+      database: database,
+      network: network,
+      privateFeeds: privateFeeds,
+    );
+    final podcast = await repository.subscribe(
+      'https://example.test/podcast.xml',
+    );
+    expect(
+      await repository.updateFeedCategories([reader.id, podcast.id], 'News'),
+      1,
+    );
+    expect((await database.feedById(reader.id))?.category, 'News');
+    expect((await database.feedById(podcast.id))?.category, isNull);
+  });
 
   test(
     'explicit private mode protects credentials embedded in a URL path',
@@ -586,50 +594,47 @@ void main() {
     },
   );
 
-  test(
-    'subscription identity survives portable backup storage and private toggles',
-    () async {
-      const url = 'https://example.test/feed.xml?token=portable';
-      final now = DateTime.now().toUtc();
-      await database
-          .into(database.feeds)
-          .insert(
-            FeedsCompanion.insert(
-              id: 'restored',
-              title: 'Restored podcast',
-              feedUrl: url,
-              kind: Value(FeedKind.podcast.index),
-              createdAt: now,
-              updatedAt: now,
-            ),
-          );
-      final restored = await repository.subscribe(url);
-      expect(restored.id, 'restored');
-      expect(restored.isPrivate, isTrue);
-      final opaque = await repository.subscribe(
-        'https://example.test/opaque.xml',
-        forcePrivate: true,
-      );
-      expect(
-        (await repository.subscribe('https://example.test/opaque.xml')).id,
-        opaque.id,
-      );
-      final authenticated = await repository.subscribe(
-        url,
-        bearerToken: 'separate-account',
-      );
-      expect(authenticated.id, isNot(restored.id));
-      expect(await database.select(database.feeds).get(), hasLength(3));
-      await expectLater(
-        repository.updatePrivateAccess(opaque.id, url),
-        throwsA(isA<FeedParseException>()),
-      );
-      expect(
-        (await privateFeeds.read(opaque.credentialRef!))?.url.path,
-        '/opaque.xml',
-      );
-    },
-  );
+  test('subscription identity survives portable backup storage and private toggles', () async {
+    const url = 'https://example.test/feed.xml?token=portable';
+    final now = DateTime.now().toUtc();
+    await database
+        .into(database.feeds)
+        .insert(
+          FeedsCompanion.insert(
+            id: 'restored',
+            title: 'Restored podcast',
+            feedUrl: url,
+            kind: Value(FeedKind.podcast.index),
+            createdAt: now,
+            updatedAt: now,
+          ),
+        );
+    final restored = await repository.subscribe(url);
+    expect(restored.id, 'restored');
+    expect(restored.isPrivate, isTrue);
+    final opaque = await repository.subscribe(
+      'https://example.test/opaque.xml',
+      forcePrivate: true,
+    );
+    expect(
+      (await repository.subscribe('https://example.test/opaque.xml')).id,
+      opaque.id,
+    );
+    final authenticated = await repository.subscribe(
+      url,
+      bearerToken: 'separate-account',
+    );
+    expect(authenticated.id, isNot(restored.id));
+    expect(await database.select(database.feeds).get(), hasLength(3));
+    await expectLater(
+      repository.updatePrivateAccess(opaque.id, url),
+      throwsA(isA<FeedParseException>()),
+    );
+    expect(
+      (await privateFeeds.read(opaque.credentialRef!))?.url.path,
+      '/opaque.xml',
+    );
+  });
 
   test(
     'making a restored podcast private preserves its episode history',
@@ -727,72 +732,69 @@ void main() {
     },
   );
 
-  test(
-    'making a restored reader feed private preserves a saved article without merging another link',
-    () async {
-      network.close();
-      network = SafeNetworkClient.forTesting(
-        Dio()
-          ..httpClientAdapter = _ReaderFeedAdapter(
-            includeGuid: false,
-            links: [
-              'https://example.test/other-notes',
-              'https://example.test/field-notes?token=new',
-            ],
+  test('making a restored reader feed private preserves a saved article without merging another link', () async {
+    network.close();
+    network = SafeNetworkClient.forTesting(
+      Dio()
+        ..httpClientAdapter = _ReaderFeedAdapter(
+          includeGuid: false,
+          links: [
+            'https://example.test/other-notes',
+            'https://example.test/field-notes?token=new',
+          ],
+        ),
+      addressValidator: (_) async {},
+    );
+    repository = FeedRepository(
+      database: database,
+      network: network,
+      privateFeeds: privateFeeds,
+    );
+    const feedId = 'restored-reader';
+    const address = 'https://example.test/reader.xml?token=private';
+    final now = DateTime.utc(2026, 10, 2);
+    await database
+        .into(database.feeds)
+        .insert(
+          FeedsCompanion.insert(
+            id: feedId,
+            title: 'Written Signal',
+            feedUrl: address,
+            createdAt: now,
+            updatedAt: now,
           ),
-        addressValidator: (_) async {},
-      );
-      repository = FeedRepository(
-        database: database,
-        network: network,
-        privateFeeds: privateFeeds,
-      );
-      const feedId = 'restored-reader';
-      const address = 'https://example.test/reader.xml?token=private';
-      final now = DateTime.utc(2026, 10, 2);
-      await database
-          .into(database.feeds)
-          .insert(
-            FeedsCompanion.insert(
-              id: feedId,
-              title: 'Written Signal',
-              feedUrl: address,
-              createdAt: now,
-              updatedAt: now,
+        );
+    await database
+        .into(database.articles)
+        .insert(
+          ArticlesCompanion.insert(
+            id: 'saved',
+            feedId: feedId,
+            title: 'Field notes',
+            canonicalUrl: const Value(
+              'https://example.test/field-notes?token=old',
             ),
-          );
-      await database
-          .into(database.articles)
-          .insert(
-            ArticlesCompanion.insert(
-              id: 'saved',
-              feedId: feedId,
-              title: 'Field notes',
-              canonicalUrl: const Value(
-                'https://example.test/field-notes?token=old',
-              ),
-              discoveredAt: now,
-              readAt: Value(now),
-              starred: const Value(true),
-              readerHtml: const Value('<p>Saved offline text</p>'),
-            ),
-          );
-      final feed = await repository.subscribe(address);
-      expect(await repository.refreshFeed(feed), isTrue);
-      final items = await database.select(database.articles).get();
-      expect(items, hasLength(2));
-      final item = items.singleWhere((item) => item.id == 'saved');
-      expect(item.id, 'saved');
-      expect(item.canonicalUrl, 'https://example.test/field-notes?token=new');
-      expect(item.starred, isTrue);
-      expect(item.readAt?.toUtc(), now);
-      expect(item.readerHtml, '<p>Saved offline text</p>');
-      final other = items.singleWhere((item) => item.id != 'saved');
-      expect(other.canonicalUrl, 'https://example.test/other-notes');
-      expect(other.starred, isFalse);
-      expect(other.readAt, isNull);
-    },
-  );
+            discoveredAt: now,
+            readAt: Value(now),
+            starred: const Value(true),
+            readerHtml: const Value('<p>Saved offline text</p>'),
+          ),
+        );
+    final feed = await repository.subscribe(address);
+    expect(await repository.refreshFeed(feed), isTrue);
+    final items = await database.select(database.articles).get();
+    expect(items, hasLength(2));
+    final item = items.singleWhere((item) => item.id == 'saved');
+    expect(item.id, 'saved');
+    expect(item.canonicalUrl, 'https://example.test/field-notes?token=new');
+    expect(item.starred, isTrue);
+    expect(item.readAt?.toUtc(), now);
+    expect(item.readerHtml, '<p>Saved offline text</p>');
+    final other = items.singleWhere((item) => item.id != 'saved');
+    expect(other.canonicalUrl, 'https://example.test/other-notes');
+    expect(other.starred, isFalse);
+    expect(other.readAt, isNull);
+  });
 
   test(
     'private refresh matches a legacy saved article only by its stored link',
@@ -1249,61 +1251,58 @@ void main() {
     expect(refreshed?.refreshError, isNull);
   });
 
-  test(
-    'a retained private podcast resubscribes without waiting for an old refresh',
-    () async {
-      final old = _BlockingSuccessfulFeedAdapter('Obsolete response');
-      final dio = Dio()..httpClientAdapter = _FeedTitleAdapter('New response');
-      final requests = <RequestOptions>[];
-      dio.interceptors.add(
-        InterceptorsWrapper(
-          onRequest: (options, handler) {
-            requests.add(options);
-            dio.httpClientAdapter = requests.length == 2
-                ? old
-                : _FeedTitleAdapter('New response');
-            handler.next(options);
-          },
-        ),
-      );
-      final refreshNetwork = SafeNetworkClient.forTesting(
-        dio,
-        addressValidator: (_) async {},
-      );
-      addTearDown(refreshNetwork.close);
-      final freshRepository = FeedRepository(
-        database: database,
-        network: refreshNetwork,
-        privateFeeds: privateFeeds,
-      );
-      final feed = await freshRepository.subscribe(
-        'https://example.test/feed.xml?token=private',
-      );
-      final kept = await database.select(database.episodes).getSingle();
-      await freshRepository.starEpisode(kept.id, starred: true);
-      await database
-          .update(database.feeds)
-          .write(const FeedsCompanion(etag: Value('old-etag')));
-      final oldRefresh = freshRepository.refreshFeed(feed);
-      try {
-        await old.started.future.timeout(const Duration(seconds: 3));
-        await freshRepository.deleteFeed(feed.id);
-        final retained = (await database.feedById(feed.id))!;
-        final renewed = await freshRepository
-            .resubscribe(retained)
-            .timeout(const Duration(seconds: 3));
-        expect(renewed.subscribed, isTrue);
-        expect(renewed.id, feed.id);
-        expect(requests[1].headers['If-None-Match'], 'old-etag');
-        expect(requests[2].headers, isNot(contains('If-None-Match')));
-      } finally {
-        old.release.complete();
-        await oldRefresh;
-      }
-      expect((await database.feedById(feed.id))?.title, 'New response');
-      expect((await database.episodeById(kept.id))?.starred, isTrue);
-    },
-  );
+  test('a retained private podcast resubscribes without waiting for an old refresh', () async {
+    final old = _BlockingSuccessfulFeedAdapter('Obsolete response');
+    final dio = Dio()..httpClientAdapter = _FeedTitleAdapter('New response');
+    final requests = <RequestOptions>[];
+    dio.interceptors.add(
+      InterceptorsWrapper(
+        onRequest: (options, handler) {
+          requests.add(options);
+          dio.httpClientAdapter = requests.length == 2
+              ? old
+              : _FeedTitleAdapter('New response');
+          handler.next(options);
+        },
+      ),
+    );
+    final refreshNetwork = SafeNetworkClient.forTesting(
+      dio,
+      addressValidator: (_) async {},
+    );
+    addTearDown(refreshNetwork.close);
+    final freshRepository = FeedRepository(
+      database: database,
+      network: refreshNetwork,
+      privateFeeds: privateFeeds,
+    );
+    final feed = await freshRepository.subscribe(
+      'https://example.test/feed.xml?token=private',
+    );
+    final kept = await database.select(database.episodes).getSingle();
+    await freshRepository.starEpisode(kept.id, starred: true);
+    await database
+        .update(database.feeds)
+        .write(const FeedsCompanion(etag: Value('old-etag')));
+    final oldRefresh = freshRepository.refreshFeed(feed);
+    try {
+      await old.started.future.timeout(const Duration(seconds: 3));
+      await freshRepository.deleteFeed(feed.id);
+      final retained = (await database.feedById(feed.id))!;
+      final renewed = await freshRepository
+          .resubscribe(retained)
+          .timeout(const Duration(seconds: 3));
+      expect(renewed.subscribed, isTrue);
+      expect(renewed.id, feed.id);
+      expect(requests[1].headers['If-None-Match'], 'old-etag');
+      expect(requests[2].headers, isNot(contains('If-None-Match')));
+    } finally {
+      old.release.complete();
+      await oldRefresh;
+    }
+    expect((await database.feedById(feed.id))?.title, 'New response');
+    expect((await database.episodeById(kept.id))?.starred, isTrue);
+  });
 
   test('an older successful refresh cannot overwrite newer content', () async {
     final subscribed = await repository.subscribe(
@@ -1488,9 +1487,8 @@ void main() {
           (await database.select(database.episodes).get()).single;
       final firstCreatedAt = first.createdAt;
       expect(
-        (await privateFeeds.readMediaUrl(
-          firstEpisode.id,
-        ))?.queryParameters['token'],
+        (await privateFeeds.readMediaUrl(firstEpisode.id))
+            ?.queryParameters['token'],
         'MEDIA_1',
       );
 
@@ -1501,9 +1499,8 @@ void main() {
       expect(refreshedEpisodes.single.id, firstEpisode.id);
       expect(refreshedFeed?.createdAt, firstCreatedAt);
       expect(
-        (await privateFeeds.readMediaUrl(
-          firstEpisode.id,
-        ))?.queryParameters['token'],
+        (await privateFeeds.readMediaUrl(firstEpisode.id))
+            ?.queryParameters['token'],
         'MEDIA_2',
       );
 
@@ -1514,95 +1511,91 @@ void main() {
     },
   );
 
-  test(
-    'private refresh preserves the original episode and separates media selectors',
-    () async {
-      network.close();
-      final adapter = _RotatingFeedAdapter(episodeNumbers: [41, 42]);
-      network = SafeNetworkClient.forTesting(
-        Dio()..httpClientAdapter = adapter,
-        addressValidator: (_) async {},
-      );
-      repository = FeedRepository(
-        database: database,
-        network: network,
-        privateFeeds: privateFeeds,
-      );
-      final now = DateTime.utc(2026, 10, 2);
-      const feedId = 'private-podcast';
-      const feedUrl = 'https://example.test/feed.xml?token=private';
-      final ref = await privateFeeds.save(
-        PrivateFeedSecret(url: Uri.parse(feedUrl), headers: const {}),
-      );
-      await database
-          .into(database.feeds)
-          .insert(
-            FeedsCompanion.insert(
-              id: feedId,
-              title: 'Rotating Signal',
-              feedUrl: 'private://$ref',
-              isPrivate: const Value(true),
-              credentialRef: Value(ref),
-              kind: Value(FeedKind.podcast.index),
-              createdAt: now,
-              updatedAt: now,
-            ),
-          );
-      final url = Uri.parse(
-        'https://cdn.example.test/audio.mp3?episode=42&token=OLD',
-      );
-      final oldId = stableContentId(
-        feedId,
-        legacyPrivateEpisodeIdentity(
-          enclosureUrl: url,
-          publishedAt: null,
-          title: 'Stable Dispatch',
-        ),
-      );
-      await database
-          .into(database.episodes)
-          .insert(
-            EpisodesCompanion.insert(
-              id: oldId,
-              feedId: feedId,
-              title: 'Stable Dispatch',
-              enclosureUrl: 'private-media://$oldId',
-              discoveredAt: now,
-              starred: const Value(true),
-            ),
-          );
-      await privateFeeds.saveMediaUrl(oldId, url);
-      await database
-          .into(database.playbackProgresses)
-          .insert(
-            PlaybackProgressesCompanion.insert(
-              episodeId: oldId,
-              positionMs: const Value(18000),
-              updatedAt: now,
-            ),
-          );
-      final feed = (await database.feedById(feedId))!;
-      expect(await repository.refreshFeed(feed), isTrue);
-      adapter.episodeNumbers = [42, 41];
-      expect(await repository.refreshFeed(feed), isTrue);
-      final episodes = await database.select(database.episodes).get();
-      expect(episodes, hasLength(2));
-      for (final episode in episodes) {
-        final media = (await privateFeeds.readMediaUrl(episode.id))!;
-        expect(
-          media.queryParameters['episode'],
-          episode.id == oldId ? '42' : '41',
+  test('private refresh preserves the original episode and separates media selectors', () async {
+    network.close();
+    final adapter = _RotatingFeedAdapter(episodeNumbers: [41, 42]);
+    network = SafeNetworkClient.forTesting(
+      Dio()..httpClientAdapter = adapter,
+      addressValidator: (_) async {},
+    );
+    repository = FeedRepository(
+      database: database,
+      network: network,
+      privateFeeds: privateFeeds,
+    );
+    final now = DateTime.utc(2026, 10, 2);
+    const feedId = 'private-podcast';
+    const feedUrl = 'https://example.test/feed.xml?token=private';
+    final ref = await privateFeeds.save(
+      PrivateFeedSecret(url: Uri.parse(feedUrl), headers: const {}),
+    );
+    await database
+        .into(database.feeds)
+        .insert(
+          FeedsCompanion.insert(
+            id: feedId,
+            title: 'Rotating Signal',
+            feedUrl: 'private://$ref',
+            isPrivate: const Value(true),
+            credentialRef: Value(ref),
+            kind: Value(FeedKind.podcast.index),
+            createdAt: now,
+            updatedAt: now,
+          ),
         );
-        expect(media.queryParameters['token'], 'MEDIA_2');
-        expect(episode.starred, episode.id == oldId);
-      }
+    final url = Uri.parse(
+      'https://cdn.example.test/audio.mp3?episode=42&token=OLD',
+    );
+    final oldId = stableContentId(
+      feedId,
+      legacyPrivateEpisodeIdentity(
+        enclosureUrl: url,
+        publishedAt: null,
+        title: 'Stable Dispatch',
+      ),
+    );
+    await database
+        .into(database.episodes)
+        .insert(
+          EpisodesCompanion.insert(
+            id: oldId,
+            feedId: feedId,
+            title: 'Stable Dispatch',
+            enclosureUrl: 'private-media://$oldId',
+            discoveredAt: now,
+            starred: const Value(true),
+          ),
+        );
+    await privateFeeds.saveMediaUrl(oldId, url);
+    await database
+        .into(database.playbackProgresses)
+        .insert(
+          PlaybackProgressesCompanion.insert(
+            episodeId: oldId,
+            positionMs: const Value(18000),
+            updatedAt: now,
+          ),
+        );
+    final feed = (await database.feedById(feedId))!;
+    expect(await repository.refreshFeed(feed), isTrue);
+    adapter.episodeNumbers = [42, 41];
+    expect(await repository.refreshFeed(feed), isTrue);
+    final episodes = await database.select(database.episodes).get();
+    expect(episodes, hasLength(2));
+    for (final episode in episodes) {
+      final media = (await privateFeeds.readMediaUrl(episode.id))!;
       expect(
-        (await database.watchPlaybackProgressForEpisode(oldId).first)
-            ?.positionMs,
-        18000,
+        media.queryParameters['episode'],
+        episode.id == oldId ? '42' : '41',
       );
-    },
-  );
+      expect(media.queryParameters['token'], 'MEDIA_2');
+      expect(episode.starred, episode.id == oldId);
+    }
+    expect(
+      (await database.watchPlaybackProgressForEpisode(oldId).first)?.positionMs,
+      18000,
+    );
+  });
 
   test('updates private access without replacing local state', () async {
     final feed = await repository.subscribe(
@@ -1669,9 +1662,9 @@ void main() {
 
     final repaired = (await database.feedById(feed.id))!;
     expect(
-      (await privateFeeds.read(
-        repaired.credentialRef!,
-      ))?.url.queryParameters['access_token'],
+      (await privateFeeds.read(repaired.credentialRef!))
+          ?.url
+          .queryParameters['access_token'],
       'REPAIRED',
     );
   });
@@ -1750,19 +1743,16 @@ void main() {
     expect(await privateFeeds.read(feed.credentialRef!), isNotNull);
   });
 
-  test(
-    'concurrent private additions with the same credentials share one subscription',
-    () async {
-      const url = 'https://example.test/feed.xml?access_token=PRIVATE';
-      final added = await Future.wait([
-        repository.subscribe(url),
-        repository.subscribe(url),
-      ]);
-      expect(added.map((feed) => feed.id).toSet(), hasLength(1));
-      expect(await database.select(database.feeds).get(), hasLength(1));
-      expect(await database.select(database.episodes).get(), hasLength(1));
-    },
-  );
+  test('concurrent private additions with the same credentials share one subscription', () async {
+    const url = 'https://example.test/feed.xml?access_token=PRIVATE';
+    final added = await Future.wait([
+      repository.subscribe(url),
+      repository.subscribe(url),
+    ]);
+    expect(added.map((feed) => feed.id).toSet(), hasLength(1));
+    expect(await database.select(database.feeds).get(), hasLength(1));
+    expect(await database.select(database.episodes).get(), hasLength(1));
+  });
 
   test('a stale credential update cannot restore an older media URL', () async {
     final adapter = _CredentialRaceAdapter();
@@ -1794,9 +1784,9 @@ void main() {
     await staleResult;
     final latest = (await database.feedById(feed.id))!;
     expect(
-      (await privateFeeds.read(
-        latest.credentialRef!,
-      ))?.url.queryParameters['access_token'],
+      (await privateFeeds.read(latest.credentialRef!))
+          ?.url
+          .queryParameters['access_token'],
       'LATEST',
     );
     expect(
@@ -1893,54 +1883,57 @@ void main() {
     expect(await privateFeeds.readMediaUrl(episode.id), isNull);
   });
 
-  test('YouTube channel and playlist URLs resolve to public Atom feeds', () async {
-    network.close();
-    await database.close();
-    database = AppDatabase.forTesting(NativeDatabase.memory());
-    final adapter = _YouTubeFeedAdapter();
-    network = SafeNetworkClient.forTesting(
-      Dio()..httpClientAdapter = adapter,
-      addressValidator: (_) async {},
-    );
-    privateFeeds = PrivateFeedStore(storage: const FlutterSecureStorage());
-    repository = FeedRepository(
-      database: database,
-      network: network,
-      privateFeeds: privateFeeds,
-    );
+  test(
+    'YouTube channel and playlist URLs resolve to public Atom feeds',
+    () async {
+      network.close();
+      await database.close();
+      database = AppDatabase.forTesting(NativeDatabase.memory());
+      final adapter = _YouTubeFeedAdapter();
+      network = SafeNetworkClient.forTesting(
+        Dio()..httpClientAdapter = adapter,
+        addressValidator: (_) async {},
+      );
+      privateFeeds = PrivateFeedStore(storage: const FlutterSecureStorage());
+      repository = FeedRepository(
+        database: database,
+        network: network,
+        privateFeeds: privateFeeds,
+      );
 
-    final channel = await repository.subscribe(
-      'https://www.youtube.com/@GoogleDevelopers',
-    );
-    final duplicate = await repository.subscribe(
-      'https://www.youtube.com/feeds/videos.xml?channel_id=UC_x5XG1OV2P6uZZ5FSM9Ttw',
-    );
-    final playlist = await repository.subscribe(
-      'https://www.youtube.com/playlist?list=PL590L5WQmH8fJ54F369BLDSqIwcs-TCfs',
-    );
-
-    expect(channel.id, duplicate.id);
-    expect(channel.isPrivate, isFalse);
-    expect(playlist.isPrivate, isFalse);
-    expect(channel.feedUrl, contains('channel_id=UC_x5XG1OV2P6uZZ5FSM9Ttw'));
-    expect(
-      playlist.feedUrl,
-      contains('playlist_id=PL590L5WQmH8fJ54F369BLDSqIwcs-TCfs'),
-    );
-    expect(await database.select(database.feeds).get(), hasLength(2));
-    expect(await database.select(database.episodes).get(), isEmpty);
-    final articles = await database.select(database.articles).get();
-    expect(articles, hasLength(2));
-    expect(articles.every((article) => article.imageUrl != null), isTrue);
-    expect(
-      adapter.requests.map((uri) => uri.toString()),
-      containsAll([
+      final channel = await repository.subscribe(
         'https://www.youtube.com/@GoogleDevelopers',
+      );
+      final duplicate = await repository.subscribe(
         'https://www.youtube.com/feeds/videos.xml?channel_id=UC_x5XG1OV2P6uZZ5FSM9Ttw',
-        'https://www.youtube.com/feeds/videos.xml?playlist_id=PL590L5WQmH8fJ54F369BLDSqIwcs-TCfs',
-      ]),
-    );
-  });
+      );
+      final playlist = await repository.subscribe(
+        'https://www.youtube.com/playlist?list=PL590L5WQmH8fJ54F369BLDSqIwcs-TCfs',
+      );
+
+      expect(channel.id, duplicate.id);
+      expect(channel.isPrivate, isFalse);
+      expect(playlist.isPrivate, isFalse);
+      expect(channel.feedUrl, contains('channel_id=UC_x5XG1OV2P6uZZ5FSM9Ttw'));
+      expect(
+        playlist.feedUrl,
+        contains('playlist_id=PL590L5WQmH8fJ54F369BLDSqIwcs-TCfs'),
+      );
+      expect(await database.select(database.feeds).get(), hasLength(2));
+      expect(await database.select(database.episodes).get(), isEmpty);
+      final articles = await database.select(database.articles).get();
+      expect(articles, hasLength(2));
+      expect(articles.every((article) => article.imageUrl != null), isTrue);
+      expect(
+        adapter.requests.map((uri) => uri.toString()),
+        containsAll([
+          'https://www.youtube.com/@GoogleDevelopers',
+          'https://www.youtube.com/feeds/videos.xml?channel_id=UC_x5XG1OV2P6uZZ5FSM9Ttw',
+          'https://www.youtube.com/feeds/videos.xml?playlist_id=PL590L5WQmH8fJ54F369BLDSqIwcs-TCfs',
+        ]),
+      );
+    },
+  );
 }
 
 final class _FeedAdapter implements HttpClientAdapter {
@@ -1985,6 +1978,8 @@ final class _FeedAdapter implements HttpClientAdapter {
           <item>
             <guid>episode-1</guid>
             <title>Encrypted Dispatch</title>
+            <link>https://example.test/shownotes</link>
+            <podcast:transcript xmlns:podcast="https://podcastindex.org/namespace/1.0" url="https://example.test/transcript" type="text/plain"/>
             <enclosure
               url="https://cdn.example.test/audio.mp3?token=MEDIA_SECRET"
               type="audio/mpeg"

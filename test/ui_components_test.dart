@@ -3,7 +3,7 @@ import 'dart:math' as math;
 
 import 'package:audio_service/audio_service.dart';
 import 'package:dio/dio.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:drift/drift.dart' hide Column, isNotNull, isNull;
@@ -286,8 +286,7 @@ void main() {
         overrides: [
           remoteImagesProvider.overrideWith((_) => Stream.value(true)),
           safeImageFileProvider.overrideWith(
-            (_, _) async =>
-                'ios/Runner/Assets.xcassets/AppIcon.appiconset/Icon-App-76x76@2x.png',
+            (_, _) async => 'ios/Runner/Assets.xcassets/AppIcon.appiconset/Icon-App-76x76@2x.png',
           ),
         ],
         child: const MaterialApp(
@@ -702,9 +701,8 @@ void main() {
           builder: (context, child) => ValueListenableBuilder(
             valueListenable: textScale,
             builder: (context, scale, _) => MediaQuery(
-              data: MediaQuery.of(
-                context,
-              ).copyWith(textScaler: TextScaler.linear(scale)),
+              data: MediaQuery.of(context)
+                  .copyWith(textScaler: TextScaler.linear(scale)),
               child: child!,
             ),
           ),
@@ -1084,9 +1082,8 @@ void main() {
             theme: TrickleTheme.dark,
             routerConfig: router,
             builder: (context, child) => MediaQuery(
-              data: MediaQuery.of(
-                context,
-              ).copyWith(textScaler: const TextScaler.linear(3.2)),
+              data: MediaQuery.of(context)
+                  .copyWith(textScaler: const TextScaler.linear(3.2)),
               child: child!,
             ),
           ),
@@ -1178,9 +1175,8 @@ void main() {
         child: MaterialApp(
           theme: TrickleTheme.dark,
           builder: (context, child) => MediaQuery(
-            data: MediaQuery.of(
-              context,
-            ).copyWith(textScaler: const TextScaler.linear(2)),
+            data: MediaQuery.of(context)
+                .copyWith(textScaler: const TextScaler.linear(2)),
             child: child!,
           ),
           home: const ReaderPage(initialFeeds: true),
@@ -1696,7 +1692,12 @@ void main() {
     final random = _GlitchRandom();
     final router = createRouter(random: random);
     addTearDown(router.dispose);
-    final glitch = find.byKey(const ValueKey('navigation-glitch-overlay'));
+    final glitch = find.byWidgetPredicate(
+      (widget) =>
+          widget is SnapshotWidget &&
+          widget.controller.allowSnapshotting &&
+          widget.mode == SnapshotMode.permissive,
+    );
     await tester.pumpWidget(
       ProviderScope(
         overrides: [
@@ -1758,7 +1759,12 @@ void main() {
   testWidgets(
     'navigation glitch samples once and preserves lifecycle, state, and reduced motion',
     (tester) async {
-      final glitch = find.byKey(const ValueKey('navigation-glitch-overlay'));
+      final glitch = find.byWidgetPredicate(
+        (widget) =>
+            widget is SnapshotWidget &&
+            widget.controller.allowSnapshotting &&
+            widget.mode == SnapshotMode.permissive,
+      );
       final random = _GlitchRandom();
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
       addTearDown(() {
@@ -1996,9 +2002,8 @@ void main() {
     expect(initialArticles.height, initialFeeds.height);
     expect(initialArticles.height, lessThan(kTextTabBarHeight));
 
-    DefaultTabController.of(
-      tester.element(find.byType(AdaptiveTabBar)),
-    ).animateTo(1);
+    DefaultTabController.of(tester.element(find.byType(AdaptiveTabBar)))
+        .animateTo(1);
     await tester.pumpAndSettle();
 
     expect(tester.getSize(find.text('Articles')), initialArticles);
@@ -2023,8 +2028,7 @@ void main() {
             body: EmptyState(
               icon: Icons.search_off_rounded,
               title: 'Enter at least two characters',
-              message:
-                  'Local search stays on your device. Podcast discovery queries Apple.',
+              message: 'Local search stays on your device. Podcast discovery queries Apple.',
               action: 'Try again',
               onAction: _noop,
             ),
@@ -2971,8 +2975,7 @@ void main() {
     final feed = Feed(
       id: 'videos',
       title: 'Signal Videos',
-      feedUrl:
-          'https://www.youtube.com/feeds/videos.xml?channel_id=UC_x5XG1OV2P6uZZ5FSM9Ttw',
+      feedUrl: 'https://www.youtube.com/feeds/videos.xml?channel_id=UC_x5XG1OV2P6uZZ5FSM9Ttw',
       kind: FeedKind.reader.index,
       protocol: FeedProtocol.syndication.index,
       subscribed: true,
@@ -2989,8 +2992,7 @@ void main() {
     final article = Article(
       id: 'video',
       feedId: feed.id,
-      title:
-          'A useful video about building a calmer library and keeping it useful over time',
+      title: 'A useful video about building a calmer library and keeping it useful over time',
       canonicalUrl: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ',
       discoveredAt: now,
       contentFormat: ArticleContentFormat.html.index,
@@ -3334,9 +3336,8 @@ void main() {
           child: MaterialApp(
             theme: TrickleTheme.dark,
             builder: (context, child) => MediaQuery(
-              data: MediaQuery.of(
-                context,
-              ).copyWith(textScaler: const TextScaler.linear(2)),
+              data: MediaQuery.of(context)
+                  .copyWith(textScaler: const TextScaler.linear(2)),
               child: child!,
             ),
             home: Scaffold(body: FeedSettingsSheet(feed: feed)),

@@ -1,6 +1,6 @@
 import 'dart:async';
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
@@ -336,8 +336,7 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
                   EmptyState(
                     icon: Icons.rss_feed_rounded,
                     title: 'No feeds yet',
-                    message:
-                        'Add a website, RSS feed, YouTube channel, playlist, or Nostr profile.',
+                    message: 'Add a website, RSS feed, YouTube channel, playlist, or Nostr profile.',
                     action: 'Add feed',
                     onAction: () => showDialog<void>(
                       context: context,
@@ -771,9 +770,8 @@ final class _OrganizeFeedsSheetState extends State<_OrganizeFeedsSheet> {
               ),
               Text(
                 '${_selected.length} selected',
-                style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                  color: AppConstants.secondaryText,
-                ),
+                style: Theme.of(context).textTheme.bodySmall
+                    ?.copyWith(color: AppConstants.secondaryText),
               ),
               const SizedBox(height: AppSpacing.sm),
               Expanded(

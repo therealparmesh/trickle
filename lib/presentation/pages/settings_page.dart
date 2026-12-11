@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../app/app_providers.dart';
@@ -142,8 +142,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                         onChanged: (value) =>
                             _runSilent(() => settings.setRemoteImages(value)),
                         title: 'Remote images',
-                        subtitle:
-                            'Loads artwork, reader images, show-note images, and link previews from publishers.',
+                        subtitle: 'Loads artwork, reader images, show-note images, and link previews from publishers.',
                       ),
                       const SizedBox(height: AppSpacing.sm),
                       AdaptiveDropdownField<int>(
@@ -200,8 +199,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                       _ActionTile(
                         icon: Icons.notifications_outlined,
                         title: 'Notification permission',
-                        subtitle:
-                            'Required before alerts chosen in feed settings can appear.',
+                        subtitle: 'Required before alerts chosen in feed settings can appear.',
                         busy: _busyActions.contains(
                           _SettingsAction.notifications,
                         ),
@@ -233,8 +231,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                       _ActionTile(
                         icon: Icons.dynamic_feed_rounded,
                         title: 'Export OPML',
-                        subtitle:
-                            'Choose podcasts, feeds, or all compatible subscriptions.',
+                        subtitle: 'Choose podcasts, feeds, or all compatible subscriptions.',
                         busy: _busyActions.contains(_SettingsAction.opmlExport),
                         onTap: () =>
                             _runTracked(_SettingsAction.opmlExport, () async {
@@ -245,67 +242,78 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                       _ActionTile(
                         icon: Icons.file_download_outlined,
                         title: 'Import OPML',
-                        subtitle:
-                            _opmlProgress ??
-                            'Imports podcast, RSS, and YouTube subscriptions from standard OPML files.',
+                        subtitle: _opmlProgress ?? 'Imports podcast, RSS, and YouTube subscriptions from standard OPML files.',
                         busy: _busyActions.contains(_SettingsAction.opmlImport),
-                        onTap: () => _runTracked(
-                          _SettingsAction.opmlImport,
-                          () async {
-                            final scope = await _chooseOpmlScope(
-                              importing: true,
-                            );
-                            if (scope == null || !mounted) return;
-                            try {
-                              final result = await ref
-                                  .read(opmlServiceProvider)
-                                  .pickAndImport(
-                                    scope: scope,
-                                    onProgress: (completed, total) {
-                                      if (!mounted) return;
-                                      setState(
-                                        () => _opmlProgress = total == 0
-                                            ? 'No subscriptions found'
-                                            : 'Importing $completed of $total',
-                                      );
-                                    },
-                                  );
-                              if (context.mounted && result != null) {
-                                showMessageSnackBar(
-                                  context,
-                                  '${result.imported} ${result.imported == 1 ? 'subscription' : 'subscriptions'} imported · ${result.failed} failed',
+                        onTap: () => _runTracked(_SettingsAction.opmlImport, () async {
+                          final scope = await _chooseOpmlScope(importing: true);
+                          if (scope == null || !mounted) return;
+                          try {
+                            final result = await ref
+                                .read(opmlServiceProvider)
+                                .pickAndImport(
+                                  scope: scope,
+                                  onProgress: (completed, total) {
+                                    if (!mounted) return;
+                                    setState(
+                                      () => _opmlProgress = total == 0
+                                          ? 'No subscriptions found'
+                                          : 'Importing $completed of $total',
+                                    );
+                                  },
                                 );
-                              }
-                            } finally {
-                              if (mounted) {
-                                setState(() => _opmlProgress = null);
-                              }
+                            if (context.mounted && result != null) {
+                              showMessageSnackBar(
+                                context,
+                                '${result.imported} ${result.imported == 1 ? 'subscription' : 'subscriptions'} imported · ${result.failed} failed',
+                              );
                             }
-                          },
-                        ),
+                          } finally {
+                            if (mounted) {
+                              setState(() => _opmlProgress = null);
+                            }
+                          }
+                        }),
                       ),
                       _ActionTile(
                         icon: Icons.archive_outlined,
-                        title: 'Export full local backup',
-                        subtitle:
-                            'Subscriptions, settings, and progress. Sign-in headers and downloaded files are excluded.',
+                        title: 'Export local backup',
+                        subtitle: 'Includes subscriptions and local history. Private feeds may need sign-in after restore. Downloaded media stays on this device.',
                         busy: _busyActions.contains(
                           _SettingsAction.backupExport,
                         ),
-                        onTap: () =>
-                            _runTracked(_SettingsAction.backupExport, () async {
-                              await ref
-                                  .read(backupServiceProvider)
-                                  .exportAndShare(
-                                    sharePositionOrigin: _shareOrigin(context),
-                                  );
-                              if (context.mounted) {
-                                showMessageSnackBar(
-                                  context,
-                                  'Backup ready to share',
-                                );
-                              }
-                            }),
+                        onTap: () => _runTracked(_SettingsAction.backupExport, () async {
+                          final needsAccess = await ref
+                              .read(backupServiceProvider)
+                              .exportAndShare(
+                                sharePositionOrigin: _shareOrigin(context),
+                              );
+                          if (!context.mounted) return;
+                          if (needsAccess.isEmpty) {
+                            showMessageSnackBar(
+                              context,
+                              'Backup ready to share',
+                            );
+                          } else {
+                            await showDialog<void>(
+                              context: context,
+                              builder: (context) => AlertDialog(
+                                title: const Text(
+                                  'Private feeds to reconnect after restore',
+                                ),
+                                scrollable: true,
+                                content: Text(
+                                  'These subscriptions and their history are included. After restoring on another device, open each feed’s settings and choose Update private access.\n\n${needsAccess.join('\n')}',
+                                ),
+                                actions: [
+                                  TextButton(
+                                    onPressed: () => Navigator.pop(context),
+                                    child: const Text('Close'),
+                                  ),
+                                ],
+                              ),
+                            );
+                          }
+                        }),
                       ),
                       _ActionTile(
                         icon: Icons.unarchive_outlined,
@@ -314,20 +322,17 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                         busy: _busyActions.contains(
                           _SettingsAction.backupImport,
                         ),
-                        onTap: () => _runTracked(
-                          _SettingsAction.backupImport,
-                          () async {
-                            final result = await ref
-                                .read(backupServiceProvider)
-                                .pickAndImport();
-                            if (context.mounted && result != null) {
-                              showMessageSnackBar(
-                                context,
-                                '${result.feeds} feeds · ${result.episodes} episodes · ${result.articles} feed items restored',
-                              );
-                            }
-                          },
-                        ),
+                        onTap: () => _runTracked(_SettingsAction.backupImport, () async {
+                          final result = await ref
+                              .read(backupServiceProvider)
+                              .pickAndImport();
+                          if (context.mounted && result != null) {
+                            showMessageSnackBar(
+                              context,
+                              '${result.feeds} feeds · ${result.episodes} episodes · ${result.articles} feed items restored',
+                            );
+                          }
+                        }),
                       ),
                     ],
                   ),
@@ -553,9 +558,8 @@ final class _ActionTile extends StatelessWidget {
                 const SizedBox(height: AppSpacing.sm),
                 Text(
                   subtitle,
-                  style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                    color: AppConstants.secondaryText,
-                  ),
+                  style: Theme.of(context).textTheme.bodySmall
+                      ?.copyWith(color: AppConstants.secondaryText),
                 ),
               ],
             ),

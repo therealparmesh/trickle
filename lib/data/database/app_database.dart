@@ -9,6 +9,8 @@ import 'package:path_provider/path_provider.dart';
 import '../../core/constants.dart';
 import '../../core/content_filters.dart';
 import '../../core/feed_identity.dart';
+import '../../core/formatters.dart';
+import '../parsing/transcript_document.dart';
 
 part 'app_database.g.dart';
 
@@ -76,6 +78,7 @@ class Episodes extends Table {
   TextColumn get title => text()();
   TextColumn get description => text().nullable()();
   TextColumn get enclosureUrl => text()();
+  TextColumn get webpageUrl => text().nullable()();
   TextColumn get mimeType => text().nullable()();
   TextColumn get imageUrl => text().nullable()();
   TextColumn get chaptersUrl => text().nullable()();
@@ -304,8 +307,40 @@ class AppDatabase extends _$AppDatabase {
 
   AppDatabase.forTesting(super.executor);
 
+  void notifyExternalChanges() {
+    notifyUpdates({for (final table in allTables) TableUpdate.onTable(table)});
+  }
+
+  Future<void> removeOrphanNostrAudio(String feedId) async {
+    final orphan =
+        episodes.feedId.equals(feedId) &
+        episodes.guid.like('nostr-media:%') &
+        existsQuery(
+          selectOnly(articleAttachments)
+            ..addColumns([articleAttachments.id])
+            ..where(articleAttachments.id.equalsExp(episodes.id)),
+        ).not() &
+        episodeHasLibraryState(episodes).not();
+    final ids =
+        await (selectOnly(episodes)
+              ..addColumns([episodes.id])
+              ..where(orphan))
+            .map((row) => row.read(episodes.id)!)
+            .get();
+    if (ids.isEmpty) return;
+    await deleteSearchDocuments('episode', ids);
+    await (delete(episodes)..where((_) => orphan)).go();
+  }
+
+  Future<void> deleteSearchDocuments(String kind, List<String> ids) =>
+      customStatement(
+        'DELETE FROM search_documents WHERE kind = ? '
+        'AND entity_id IN (SELECT CAST(value AS TEXT) FROM json_each(?))',
+        [kind, jsonEncode(ids)],
+      );
+
   @override
-  int get schemaVersion => 10;
+  int get schemaVersion => 11;
 
   @override
   MigrationStrategy get migration => MigrationStrategy(
@@ -316,7 +351,7 @@ class AppDatabase extends _$AppDatabase {
       await _createSearchIndex();
     },
     onUpgrade: (migrator, from, to) async {
-      if (from < 1 || from >= 10 || to != 10) {
+      if (from < 1 || from >= 11 || to != 11) {
         throw StateError('Unsupported database migration from $from to $to.');
       }
       if (from < 3) {
@@ -385,7 +420,14 @@ class AppDatabase extends _$AppDatabase {
           await _createRefreshIdentityIndexes();
         });
       }
-      await migrator.createTable(nostrDeletions);
+      if (from < 10) await migrator.createTable(nostrDeletions);
+      await migrator.addColumn(episodes, episodes.webpageUrl);
+      await reindexCachedTranscripts();
+      await customStatement(
+        'UPDATE feeds SET etag = NULL, last_modified = NULL '
+        'WHERE kind = ? AND is_private = 0 AND protocol = ?',
+        [FeedKind.podcast.index, FeedProtocol.syndication.index],
+      );
     },
     beforeOpen: (details) async {
       await customStatement('PRAGMA foreign_keys = ON');
@@ -1223,6 +1265,53 @@ class AppDatabase extends _$AppDatabase {
     if (filter == ArticleFeedFilter.unread) clauses.add('read_at IS NULL');
     if (filter == ArticleFeedFilter.saved) clauses.add('starred = 1');
     return (sql: clauses.join(' AND '), variables: variables);
+  }
+
+  Future<String> episodeSearchBody(String episodeId, String description) async {
+    final rows =
+        await (select(transcripts)
+              ..where(
+                (row) =>
+                    row.episodeId.equals(episodeId) & row.content.isNotNull(),
+              )
+              ..orderBy([(row) => OrderingTerm.asc(row.id)]))
+            .get();
+    return [
+      description,
+      for (final row in rows)
+        if (decodeCachedTranscript(row.content)?.plainText case final text?
+            when text.isNotEmpty)
+          text,
+    ].join(' ');
+  }
+
+  Future<void> reindexCachedTranscripts({Set<String>? episodeIds}) async {
+    final ids =
+        await (selectOnly(transcripts, distinct: true)
+              ..addColumns([transcripts.episodeId])
+              ..where(transcripts.content.isNotNull()))
+            .map((row) => row.read(transcripts.episodeId)!)
+            .get();
+    for (final id in ids) {
+      if (episodeIds == null || episodeIds.contains(id)) {
+        await indexEpisodeTranscript(id);
+      }
+    }
+  }
+
+  Future<void> indexEpisodeTranscript(String id) async {
+    final row = await (select(episodes).join([
+      innerJoin(feeds, feeds.id.equalsExp(episodes.feedId)),
+    ])..where(episodes.id.equals(id))).getSingleOrNull();
+    if (row == null) return;
+    final episode = row.readTable(episodes);
+    await indexSearchItem(
+      entityId: id,
+      kind: 'episode',
+      title: episode.title,
+      body: await episodeSearchBody(id, plainText(episode.description)),
+      feedTitle: row.readTable(feeds).title,
+    );
   }
 
   Future<void> indexSearchItem({

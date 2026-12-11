@@ -1,6 +1,6 @@
 import 'dart:io';
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
@@ -507,9 +507,8 @@ final class AdaptiveDropdownField<T> extends StatelessWidget {
           const SizedBox(height: AppSpacing.sm),
           Text(
             helper,
-            style: Theme.of(
-              context,
-            ).textTheme.bodySmall?.copyWith(color: AppConstants.secondaryText),
+            style: Theme.of(context).textTheme.bodySmall
+                ?.copyWith(color: AppConstants.secondaryText),
           ),
         ],
       ],
@@ -573,9 +572,8 @@ final class AdaptiveSwitchTile extends StatelessWidget {
               if (subtitle != null) ...[
                 const SizedBox(height: AppSpacing.xs),
                 DefaultTextStyle.merge(
-                  style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                    color: AppConstants.secondaryText,
-                  ),
+                  style: Theme.of(context).textTheme.bodyMedium
+                      ?.copyWith(color: AppConstants.secondaryText),
                   child: Text(subtitle!),
                 ),
               ],
@@ -927,9 +925,8 @@ final class LibraryShortcut extends StatelessWidget {
                 const SizedBox(width: AppSpacing.sm),
                 Text(
                   visibleBadge.toString(),
-                  style: Theme.of(
-                    context,
-                  ).textTheme.labelMedium?.copyWith(color: color),
+                  style: Theme.of(context).textTheme.labelMedium
+                      ?.copyWith(color: color),
                 ),
               ],
             ],

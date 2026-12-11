@@ -376,6 +376,14 @@ void main() {
     expect(decodeOpmlBytes([0xEF, 0xBB, 0xBF, ...utf8.encode(source)]), source);
     expect(decodeOpmlBytes(utf16LittleEndian), source);
     expect(decodeOpmlBytes(utf16BigEndian), source);
+    const bareXml = '<opml><head><title>Café</title></head></opml>';
+    for (final littleEndian in [true, false]) {
+      final bytes = <int>[
+        for (final unit in bareXml.codeUnits)
+          ...(littleEndian ? [unit & 255, unit >> 8] : [unit >> 8, unit & 255]),
+      ];
+      expect(decodeOpmlBytes(bytes), bareXml);
+    }
   });
 
   test('imports nested OPML and deduplicates feed URLs', () async {
@@ -542,7 +550,7 @@ void main() {
     expect(attempts, 0);
   });
 
-  test('caps one import at one thousand unique subscriptions', () {
+  test('imports every unique subscription beyond one thousand', () {
     final outlines = List.generate(
       1005,
       (index) => '<outline xmlUrl="https://example.test/$index" />',
@@ -551,9 +559,9 @@ void main() {
       '<opml version="2.0"><body>$outlines</body></opml>',
     );
 
-    expect(subscriptions, hasLength(1000));
+    expect(subscriptions, hasLength(1005));
     expect(subscriptions.first.feedUrl, 'https://example.test/0');
-    expect(subscriptions.last.feedUrl, 'https://example.test/999');
+    expect(subscriptions.last.feedUrl, 'https://example.test/1004');
   });
 }
 

@@ -3,7 +3,7 @@ import 'dart:async';
 import 'package:dio/dio.dart';
 import 'package:drift/drift.dart' hide isNull, isNotNull;
 import 'package:drift/native.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
@@ -163,52 +163,43 @@ void main() {
     },
   );
 
-  test(
-    'private reader requests keep credentials on their own origin and recover from non-HTML pages',
-    () async {
-      final article = await _seed(
-        database,
-        content: '<p>Offline feed text</p><script>unsafe()</script>',
-      );
-      final credential = await secrets.save(
-        PrivateFeedSecret(
-          url: Uri.parse('https://publisher.test/feed'),
-          headers: const {'Authorization': 'Bearer private'},
-        ),
-      );
-      await (database.update(
-        database.feeds,
-      )..where((f) => f.id.equals('feed'))).write(
-        FeedsCompanion(
-          isPrivate: const Value(true),
-          credentialRef: Value(credential),
-        ),
-      );
-      adapter.contentType = 'application/json';
-      adapter.body = '{}';
-      final fallback = await repository.load(article);
-      expect(fallback.text, 'Offline feed text');
-      expect(fallback.status, ReaderStatus.notArticle);
-      expect(
-        adapter.requests.single.headers['Authorization'],
-        'Bearer private',
-      );
-      await repository.load(
-        article.copyWith(canonicalUrl: const Value('https://other.test/page')),
-      );
-      expect(
-        adapter.requests.last.headers.containsKey('Authorization'),
-        isFalse,
-      );
-      final feedOnly = await repository.load(
-        article.copyWith(canonicalUrl: const Value(null)),
-      );
-      expect(feedOnly.text, 'Offline feed text');
-      expect(feedOnly.status, ReaderStatus.content);
-      expect(adapter.requests, hasLength(2));
-      expect((await database.articleById(article.id))?.readerHtml, isNull);
-    },
-  );
+  test('private reader requests keep credentials on their own origin and recover from non-HTML pages', () async {
+    final article = await _seed(
+      database,
+      content: '<p>Offline feed text</p><script>unsafe()</script>',
+    );
+    final credential = await secrets.save(
+      PrivateFeedSecret(
+        url: Uri.parse('https://publisher.test/feed'),
+        headers: const {'Authorization': 'Bearer private'},
+      ),
+    );
+    await (database.update(
+      database.feeds,
+    )..where((f) => f.id.equals('feed'))).write(
+      FeedsCompanion(
+        isPrivate: const Value(true),
+        credentialRef: Value(credential),
+      ),
+    );
+    adapter.contentType = 'application/json';
+    adapter.body = '{}';
+    final fallback = await repository.load(article);
+    expect(fallback.text, 'Offline feed text');
+    expect(fallback.status, ReaderStatus.notArticle);
+    expect(adapter.requests.single.headers['Authorization'], 'Bearer private');
+    await repository.load(
+      article.copyWith(canonicalUrl: const Value('https://other.test/page')),
+    );
+    expect(adapter.requests.last.headers.containsKey('Authorization'), isFalse);
+    final feedOnly = await repository.load(
+      article.copyWith(canonicalUrl: const Value(null)),
+    );
+    expect(feedOnly.text, 'Offline feed text');
+    expect(feedOnly.status, ReaderStatus.content);
+    expect(adapter.requests, hasLength(2));
+    expect((await database.articleById(article.id))?.readerHtml, isNull);
+  });
 
   test(
     'browser-only pages keep the feed link without caching an article',
@@ -217,8 +208,7 @@ void main() {
         database,
         content: '<a href="https://discussion.test/item/123">Comments</a>',
       );
-      adapter.body =
-          '<html><body><div id="app"></div><script src="/app.js"></script></body></html>';
+      adapter.body = '<html><body><div id="app"></div><script src="/app.js"></script></body></html>';
       final result = await repository.load(article);
       expect(result.status, ReaderStatus.notArticle);
       expect(result.text, 'Comments');
@@ -231,21 +221,18 @@ void main() {
     },
   );
 
-  test(
-    'preview discovery still deduplicates requests and stores publisher artwork',
-    () async {
-      final article = await _seed(database);
-      adapter.body =
-          '<head><meta property="og:image" content="/cover.jpg"></head>';
-      final images = await Future.wait([
-        repository.previewImageById(article.id),
-        repository.previewImageById(article.id),
-      ]);
-      expect(images, everyElement('https://publisher.test/cover.jpg'));
-      expect(adapter.requests, hasLength(1));
-      expect((await database.articleById(article.id))?.imageUrl, images.first);
-    },
-  );
+  test('preview discovery still deduplicates requests and stores publisher artwork', () async {
+    final article = await _seed(database);
+    adapter.body =
+        '<head><meta property="og:image" content="/cover.jpg"></head>';
+    final images = await Future.wait([
+      repository.previewImageById(article.id),
+      repository.previewImageById(article.id),
+    ]);
+    expect(images, everyElement('https://publisher.test/cover.jpg'));
+    expect(adapter.requests, hasLength(1));
+    expect((await database.articleById(article.id))?.imageUrl, images.first);
+  });
 
   testWidgets('reader never shows the previous source under a new title', (
     tester,

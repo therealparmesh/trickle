@@ -34,7 +34,7 @@ Private-feed credentials are never sent to the trickle developer. They are sent 
 
 ## Exports and backups
 
-The user-initiated trickle ZIP export includes portable subscriptions, Nostr profiles and relay choices, articles and attachments, reading and playback state, queue entries, bookmarks, and settings. A private-feed URL is included when all access information is contained in that URL. Authorization headers, passwords entered separately from a URL, and downloaded media files are excluded.
+The user-initiated trickle ZIP export includes portable subscriptions, Nostr profiles, relay choices and deletion records, episode transcript links and cached text, articles and attachments, reading and playback state, queue entries, bookmarks, and settings. A private-feed URL is included when all access information is contained in that URL. The export includes the history of feeds that require a separate sign-in and lists the feeds that need to be reconnected after restore. The ZIP can contain private content and access-bearing media or subscription URLs. Separate authorization headers, passwords, and downloaded media files stay on the device.
 
 OPML export includes podcast, RSS, Atom, JSON, and YouTube feed subscriptions whose URLs are portable. Nostr profiles are included in the trickle ZIP backup instead because they are not standard OPML subscriptions.
 

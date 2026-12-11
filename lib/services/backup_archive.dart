@@ -14,6 +14,7 @@ final class BackupArchive {
   static const maxFileBytes = _maxExpandedBytes + 1024 * 1024;
 
   final Directory directory;
+  int version = 4;
   int _expandedBytes = 0;
   final Map<String, int> _chunks = {};
 
@@ -23,7 +24,10 @@ final class BackupArchive {
   static Future<BackupArchive> open(File file) async {
     final archive = await create();
     try {
-      await compute(_unpackBackup, (file.path, archive.directory.path));
+      archive.version = await compute(_unpackBackup, (
+        file.path,
+        archive.directory.path,
+      ));
       return archive;
     } catch (_) {
       await archive.dispose();
@@ -44,9 +48,8 @@ final class BackupArchive {
       if (_expandedBytes > _maxExpandedBytes) {
         throw const BackupException('Backup exceeds the 2 GiB size limit.');
       }
-      await File(
-        p.join(directory.path, _chunkName(table, chunk++)),
-      ).writeAsString(text);
+      await File(p.join(directory.path, _chunkName(table, chunk++)))
+          .writeAsString(text);
       lines.clear();
       size = 2;
     }
@@ -91,7 +94,7 @@ final class BackupArchive {
     await File(p.join(directory.path, 'manifest.json')).writeAsString(
       jsonEncode({
         'format': 'trickle-backup',
-        'version': 3,
+        'version': version,
         'chunks': _chunks,
         'createdAt': DateTime.now().toUtc().toIso8601String(),
       }),
@@ -105,6 +108,8 @@ final class BackupArchive {
 const _recordLimits = {
   'feeds': 5000,
   'episodes': 200000,
+  'transcripts': 500000,
+  'nostrDeletions': 500000,
   'articles': 200000,
   'articleAttachments': 500000,
   'nostrProfiles': 5000,
@@ -114,6 +119,8 @@ const _recordLimits = {
   'bookmarks': 500000,
   'settings': 1000,
 };
+final _v3Tables = _recordLimits.keys.toSet()
+  ..removeAll({'transcripts', 'nostrDeletions'});
 const _maxExpandedBytes = 2 * 1024 * 1024 * 1024;
 const _maxChunkBytes = 32 * 1024 * 1024;
 const _targetChunkBytes = 1024 * 1024;
@@ -128,7 +135,9 @@ List<Map<String, Object?>> _readChunk(String path) =>
 
 void _zipBackup((String, String) paths) {
   final destination = File(paths.$2);
-  final partial = File('${destination.path}.partial');
+  // Stage beside the destination so concurrent exports can each rename atomically.
+  final staging = destination.parent.createTempSync('.trickle-export-');
+  final partial = File(p.join(staging.path, 'backup.zip'));
   final encoder = ZipFileEncoder();
   try {
     encoder.create(partial.path);
@@ -144,11 +153,11 @@ void _zipBackup((String, String) paths) {
     }
     partial.renameSync(destination.path);
   } finally {
-    if (partial.existsSync()) partial.deleteSync();
+    staging.deleteSync(recursive: true);
   }
 }
 
-Future<void> _unpackBackup((String, String) paths) async {
+Future<int> _unpackBackup((String, String) paths) async {
   InputFileStream? input;
   try {
     if (File(paths.$1).lengthSync() > BackupArchive.maxFileBytes) {
@@ -214,25 +223,29 @@ Future<void> _unpackBackup((String, String) paths) async {
         throw const BackupException('Unsupported trickle backup version.');
       }
       final writer = BackupArchive._(Directory(paths.$2));
-      for (final table in _recordLimits.keys) {
+      for (final table in _v3Tables) {
         final rows = (data[table] as List? ?? const []).whereType<Map>().map(
           (row) => row.cast<String, Object?>(),
         );
         await writer.write(table, Stream.fromIterable(rows));
       }
-      return;
+      return version;
     }
     final manifest = zip.findFile('manifest.json');
     if (manifest == null) {
       throw const FormatException('Missing manifest');
     }
     final metadata = jsonDecode(utf8.decode(_verifiedBytes(manifest))) as Map;
-    if (metadata['format'] != 'trickle-backup' || metadata['version'] != 3) {
+    final version = metadata['version'];
+    if (metadata['format'] != 'trickle-backup' ||
+        version is! int ||
+        (version != 3 && version != 4)) {
       throw const BackupException('Unsupported trickle backup version.');
     }
     final expectedChunks = metadata['chunks'] as Map;
-    if (expectedChunks.length != _recordLimits.length ||
-        _recordLimits.keys.any(
+    final tables = version == 3 ? _v3Tables : _recordLimits.keys.toSet();
+    if (expectedChunks.length != tables.length ||
+        tables.any(
           (table) =>
               expectedChunks[table] is! int ||
               (expectedChunks[table] as int) < 0 ||
@@ -246,12 +259,11 @@ Future<void> _unpackBackup((String, String) paths) async {
         zip.files.where((entry) => entry.name != 'manifest.json').toList()
           ..sort((a, b) => a.name.compareTo(b.name));
     for (final entry in entries) {
-      final match = RegExp(
-        r'^([A-Za-z]+)-(\d{6})\.json$',
-      ).firstMatch(entry.name);
+      final match = RegExp(r'^([A-Za-z]+)-(\d{6})\.json$')
+          .firstMatch(entry.name);
       final table = match?.group(1);
       if (table == null ||
-          !_recordLimits.containsKey(table) ||
+          !tables.contains(table) ||
           !entry.isFile ||
           entry.isSymbolicLink) {
         throw const FormatException('Unexpected archive entry');
@@ -272,11 +284,10 @@ Future<void> _unpackBackup((String, String) paths) async {
       }
       File(p.join(paths.$2, _chunkName(table, index))).writeAsBytesSync(bytes);
     }
-    if (_recordLimits.keys.any(
-      (table) => (chunks[table] ?? 0) != expectedChunks[table],
-    )) {
+    if (tables.any((table) => (chunks[table] ?? 0) != expectedChunks[table])) {
       throw const FormatException('Missing backup chunk');
     }
+    return version;
   } on BackupException {
     rethrow;
   } catch (_) {

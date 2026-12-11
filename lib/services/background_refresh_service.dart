@@ -1,6 +1,6 @@
 import 'dart:async';
+import 'dart:ui' show IsolateNameServer;
 
-import 'package:drift/drift.dart';
 import 'package:flutter/widgets.dart';
 import 'package:workmanager/workmanager.dart';
 
@@ -35,6 +35,10 @@ void backgroundCallbackDispatcher() {
       );
       final settings = SettingsRepository(database);
       final startedAt = DateTime.now().toUtc();
+      final notifications = await RefreshNotificationWindow.open(
+        database,
+        now: startedAt,
+      );
       final interval = await settings.refreshInterval();
       final stopwatch = Stopwatch()..start();
       Duration remaining() =>
@@ -65,49 +69,29 @@ void backgroundCallbackDispatcher() {
         ),
       );
       await downloads.cleanupPlayed();
-      final notifiedFeedIds =
-          (await (database.select(
-                database.feeds,
-              )..where((row) => row.notifications.equals(true))).get())
-              .map((feed) => feed.id)
-              .toSet();
-      if (notifiedFeedIds.isNotEmpty) {
-        final episodes =
-            await (database.select(database.episodes)..where(
-                  (row) => row.discoveredAt.isBiggerOrEqualValue(startedAt),
-                ))
-                .get();
-        final articles =
-            await (database.select(database.articles)..where(
-                  (row) => row.discoveredAt.isBiggerOrEqualValue(startedAt),
-                ))
-                .get();
-        try {
-          await NotificationService()
-              .showNewItems(
-                episodes: episodes
-                    .where(
-                      (episode) => notifiedFeedIds.contains(episode.feedId),
-                    )
-                    .length,
-                articles: articles
-                    .where(
-                      (article) => notifiedFeedIds.contains(article.feedId),
-                    )
-                    .length,
-              )
-              .timeout(AppConstants.shortOperationTimeout);
-        } on Object {
-          // A denied notification permission must not fail feed refresh.
-        }
+      try {
+        final counts = await notifications.counts();
+        await NotificationService()
+            .showNewItems(episodes: counts.episodes, articles: counts.articles)
+            .timeout(AppConstants.shortOperationTimeout);
+      } on Object {
+        // A denied notification permission must not fail feed refresh.
       }
       return true;
     } on Object {
       return false;
     } finally {
-      await downloads?.dispose();
-      network?.close();
-      await database.close();
+      try {
+        await downloads?.dispose();
+      } finally {
+        network?.close();
+        try {
+          await database.close();
+        } finally {
+          IsolateNameServer.lookupPortByName(backgroundDatabaseUpdatePort)
+              ?.send(true);
+        }
+      }
     }
   });
 }

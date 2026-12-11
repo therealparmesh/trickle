@@ -48,11 +48,11 @@ On launch, the centered mark stays in place until Home's initial local data and 
 
 ## Prerequisites
 
-- Flutter 3.44.4 or later with Dart 3.12.2 or later; the current release is verified with Flutter 3.47.9
+- Flutter 3.50.3 stable with Dart 3.14.3
 - oxfmt 0.57.0 or later for Markdown formatting
-- Android SDK 36 for Android builds
+- Android SDK 37 for Android builds
 - JDK 17 or 21 for Android builds; JDK 26 is not supported by the current Android toolchain
-- Xcode 26 or later and CocoaPods for iOS builds
+- Xcode 26 or later with Swift Package Manager for iOS builds
 
 ## Getting started
 
@@ -66,7 +66,7 @@ Select an Android emulator/device or an iOS Simulator/device when Flutter prompt
 Generated Drift sources are committed. Regenerate them only after changing the database schema:
 
 ```sh
-dart run build_runner build --delete-conflicting-outputs
+dart run build_runner build
 ```
 
 ## Quality checks
@@ -95,7 +95,7 @@ The unsigned build commands verify compilation without requiring publisher crede
 
 ### Data and refresh
 
-The SQLite database uses schema version 10, WAL mode, foreign keys, indexed timeline queries, and FTS5 search backed by stable document IDs. Upgrades preserve library data and search text. Feed HTML and downloaded reader HTML are stored separately. The reader builds its own cache without converting old article content. Cache timestamps prevent stale downloads from replacing newer text. Routine refresh reads are limited to incoming items and explicit Nostr deletion targets. Verified Nostr deletions are remembered on the device for the life of the feed record, so lagging relays cannot bring those posts back. When an existing feed becomes private, its item IDs stay stable and refresh uses indexed aliases where needed. Older refresh results cannot replace newer content or settings. Automatic Up next additions are staged until the audio handler merges them. Download retries do not re-add episodes you removed from the queue. Unsubscribing retains queued episodes; clearing Up next removes staged and visible entries together.
+The SQLite database uses schema version 11, WAL mode, foreign keys, indexed timeline queries, and FTS5 search backed by stable document IDs. Upgrades preserve library data and search text. Feed HTML and downloaded reader HTML are stored separately. The reader builds its own cache without converting old article content. Cache timestamps prevent stale downloads from replacing newer text. Routine refresh reads are limited to incoming items and explicit Nostr deletion targets. Verified Nostr deletions are remembered on the device for the life of the feed record, so lagging relays cannot bring those posts back. When an existing feed becomes private, its item IDs stay stable and refresh uses indexed aliases where needed. Older refresh results cannot replace newer content or settings. Automatic Up next additions are staged until the audio handler merges them. Download retries do not re-add episodes you removed from the queue. Unsubscribing retains queued episodes; clearing Up next removes staged and visible entries together.
 
 Catalog subscriptions and typed OPML imports carry an explicit feed type. Untyped manual and mixed OPML adds use podcast metadata or an all-audio entry list to identify podcasts. Once stored, a subscription keeps its type across refreshes, including empty feeds and text-only announcements. Subscription identity uses the complete normalized URL and authorization headers; token differences do not merge different feeds. OPML exports record the type in an optional namespaced attribute while retaining standard RSS outlines and category folders.
 
@@ -103,7 +103,7 @@ Episodes without GUIDs use the enclosure URL and publication date (or title if n
 
 Articles without GUIDs use the same rule with the article link. Without a link, trickle falls back to title and publication date. For a private feed, rotating a recognized access token keeps the saved reader text without merging different article links.
 
-New ZIP backups use version 3: a manifest and numbered JSON chunks. Export reads a consistent database snapshot in batches; restore validates every chunk before applying an atomic merge. Portable private URLs restore to secure storage on a new device. They match an existing private subscription only when the full URL matches and no separate sign-in headers are required. The shared limits are 2 GiB of expanded records, 32 MiB per chunk, 5,000 feeds, 200,000 episodes and articles each, and 500,000 attachments. Version 1 and 2 backups remain readable within their original 50 MiB expanded-size limit. Sign-in headers and downloaded media are excluded.
+Version 4 ZIP backups use a manifest and numbered JSON chunks. They preserve transcript links, cached transcript text, and Nostr deletions. Version 3 archives remain readable. Export reads a consistent database snapshot in batches; restore validates every chunk before applying an atomic merge. Portable private URLs restore to secure storage on a new device. They match an existing private subscription only when the full URL matches and no separate sign-in headers are required. The shared limits are 2 GiB of expanded records, 32 MiB per chunk, 5,000 feeds, 200,000 episodes and articles each, and 500,000 attachments. Version 1 and 2 backups remain readable within their original 50 MiB expanded-size limit. Feeds with separate or unavailable credentials restore with their local history. Open their feed settings and choose **Update private access** to reconnect. Downloaded media files stay on the original device.
 
 ### Playback
 

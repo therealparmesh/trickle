@@ -2,34 +2,44 @@ import Social
 import UniformTypeIdentifiers
 
 final class ShareViewController: SLComposeServiceViewController {
-  private let appGroup = "group.com.parmscript.trickle"
-  private let incomingShareKey = "incomingShareText"
+  private var attachments: [NSItemProvider] {
+    (extensionContext?.inputItems as? [NSExtensionItem] ?? []).flatMap { $0.attachments ?? [] }
+  }
+
+  private let acceptedTypes = [UTType.url.identifier, UTType.plainText.identifier]
 
   override func isContentValid() -> Bool {
-    let hasText = (contentText ?? "")
-      .trimmingCharacters(in: .whitespacesAndNewlines)
-      .isEmpty == false
-    return hasText || extensionContext?.inputItems.isEmpty == false
+    if !(contentText ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return true }
+    return attachments.contains { provider in
+      acceptedTypes.contains { provider.hasItemConformingToTypeIdentifier($0) }
+    }
   }
 
   override func didSelectPost() {
     Task { @MainActor in
-      var parts = [
-        (contentText ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-      ]
-        .filter { $0.isEmpty == false }
-      if let items = extensionContext?.inputItems as? [NSExtensionItem] {
-        for attachment in items.compactMap({ $0.attachments }).flatMap({ $0 }) {
-          if let value = await loadSharedValue(from: attachment) {
+      let comment = (contentText ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+      var parts = comment.isEmpty ? [] : [comment]
+      for attachment in attachments {
+        for type in acceptedTypes where attachment.hasItemConformingToTypeIdentifier(type) {
+          if let value = await loadSharedValue(from: attachment, type: type), !value.isEmpty {
             parts.append(value)
+            break
           }
         }
       }
-      let text = parts.joined(separator: "\n")
-      if text.isEmpty == false {
-        UserDefaults(suiteName: appGroup)?.set(text, forKey: incomingShareKey)
+      guard !parts.isEmpty else {
+        extensionContext?.cancelRequest(withError: NSError(
+          domain: "com.parmscript.trickle.share", code: 1,
+          userInfo: [NSLocalizedDescriptionKey: "The shared text or URL could not be read."]
+        ))
+        return
       }
-      extensionContext?.completeRequest(returningItems: nil)
+      do {
+        try IncomingShareInbox.shared().enqueue(parts.joined(separator: "\n"))
+        extensionContext?.completeRequest(returningItems: nil)
+      } catch {
+        extensionContext?.cancelRequest(withError: error)
+      }
     }
   }
 
@@ -40,16 +50,13 @@ final class ShareViewController: SLComposeServiceViewController {
     placeholder = "Feed or website address"
   }
 
-  private func loadSharedValue(from provider: NSItemProvider) async -> String? {
-    let type = provider.hasItemConformingToTypeIdentifier(UTType.url.identifier)
-      ? UTType.url.identifier
-      : UTType.plainText.identifier
-    guard provider.hasItemConformingToTypeIdentifier(type) else { return nil }
+  private func loadSharedValue(from provider: NSItemProvider, type: String) async -> String? {
     return await withCheckedContinuation { continuation in
       provider.loadItem(forTypeIdentifier: type) { item, _ in
         let value: String? = switch item {
         case let url as URL: url.absoluteString
         case let text as String: text
+        case let data as Data: String(data: data, encoding: .utf8)
         default: nil
         }
         continuation.resume(returning: value?.trimmingCharacters(in: .whitespacesAndNewlines))

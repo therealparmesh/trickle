@@ -1,6 +1,6 @@
 import 'dart:async';
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -229,8 +229,7 @@ class _FeedDetailPageState extends ConsumerState<FeedDetailPage> {
                           ? SliverToBoxAdapter(
                               child: _filteredEmptyState(
                                 noun: 'episodes',
-                                allEmptyMessage:
-                                    'Refresh this podcast to check for episodes.',
+                                allEmptyMessage: 'Refresh this podcast to check for episodes.',
                               ),
                             )
                           : StableSliverList(
@@ -956,6 +955,9 @@ ParsedFeed _storedPodcastPreview(Feed feed, List<Episode> episodes) {
           title: episode.title,
           description: episode.description,
           enclosureUrl: Uri.parse(episode.enclosureUrl),
+          webpageUrl: episode.webpageUrl == null
+              ? null
+              : Uri.tryParse(episode.webpageUrl!),
           mimeType: episode.mimeType,
           imageUrl: episode.imageUrl == null
               ? null
@@ -1094,9 +1096,8 @@ final class _SubscriptionControl extends StatelessWidget {
                         const SizedBox(width: AppSpacing.xs),
                         Text(
                           label,
-                          style: Theme.of(
-                            context,
-                          ).textTheme.labelSmall?.copyWith(color: color),
+                          style: Theme.of(context).textTheme.labelSmall
+                              ?.copyWith(color: color),
                         ),
                       ],
                     ),

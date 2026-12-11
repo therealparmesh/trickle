@@ -21,6 +21,7 @@ import 'package:trickle/data/security/private_feed_store.dart';
 import 'package:trickle/services/backup_service.dart';
 
 import 'support/playback_harness.dart';
+import 'support/secondary_device_database.dart';
 
 void main() {
   late AppDatabase database;
@@ -46,6 +47,72 @@ void main() {
   });
 
   tearDown(() => database.close());
+
+  test('concurrent exports replace only their destination', () async {
+    final dir = await Directory.systemTemp.createTemp('concurrent-exports-');
+    addTearDown(() => dir.delete(recursive: true));
+    final destination = File('${dir.path}/library.zip');
+    final sibling = File('${destination.path}.partial');
+    await sibling.writeAsString('unrelated file');
+    final service = BackupService(database);
+    await Future.wait([
+      service.exportToFile(destination),
+      service.exportToFile(destination),
+    ]);
+    final archive = ZipDecoder().decodeBytes(await destination.readAsBytes());
+    expect(archive.findFile('manifest.json'), isNotNull);
+    expect(await sibling.readAsString(), 'unrelated file');
+    expect(await dir.list().length, 2);
+  });
+
+  test('fresh restore remaps transcript links, cached words and the episode share URL', () async {
+    await database.customStatement("""
+      INSERT INTO episodes(id,feed_id,title,enclosure_url,webpage_url,discovered_at)
+      VALUES ('old-id','local-feed','Episode','https://example.test/ep.mp3','https://example.test/episode',1)
+    """);
+    await database.customStatement("""
+      INSERT INTO transcripts(id,episode_id,url,content,fetched_at)
+      VALUES ('old-transcript','old-id','https://example.test/transcript','searchableword',1)
+    """);
+    await database.customStatement("UPDATE feeds SET etag = 'etag'");
+    final bytes = await backups.exportBytes();
+    await database.close();
+    database = AppDatabase.forTesting(NativeDatabase.memory());
+    final restore = BackupService(database);
+    await restore.importBytes(bytes);
+    final episode = (await database.select(database.episodes).get()).single;
+    expect(episode.webpageUrl, 'https://example.test/episode');
+    final transcript =
+        (await database.select(database.transcripts).get()).single;
+    expect(transcript.episodeId, episode.id);
+    expect(transcript.url, 'https://example.test/transcript');
+    expect(transcript.content, 'searchableword');
+    expect(
+      (await database.search('searchableword')).single.entityId,
+      episode.id,
+    );
+    await restore.importBytes(bytes);
+    expect(await database.select(database.transcripts).get(), hasLength(1));
+
+    final v3 = Archive();
+    for (final entry in ZipDecoder().decodeBytes(bytes).files) {
+      if (entry.name.startsWith('transcripts-')) continue;
+      if (entry.name != 'manifest.json') {
+        v3.addFile(entry);
+        continue;
+      }
+      final manifest = jsonDecode(utf8.decode(entry.readBytes()!)) as Map;
+      manifest['version'] = 3;
+      (manifest['chunks'] as Map)
+        ..remove('transcripts')
+        ..remove('nostrDeletions');
+      v3.addFile(ArchiveFile.string('manifest.json', jsonEncode(manifest)));
+    }
+    await database.close();
+    database = AppDatabase.forTesting(NativeDatabase.memory());
+    await BackupService(database).importBytes(ZipEncoder().encode(v3));
+    expect((await database.select(database.feeds).get()).single.etag, isNull);
+  });
 
   test(
     'restore skips obsolete queue entries but keeps deliberate requeues',
@@ -156,67 +223,64 @@ void main() {
     },
   );
 
-  test(
-    'an older backup does not repopulate unsubscribed feeds with untouched items',
-    () async {
-      const readerUrl = 'https://example.test/reader';
-      await database.customStatement(
-        "INSERT INTO feeds(id,title,feed_url,created_at,updated_at) VALUES ('reader','Reader',?,1,1)",
-        [readerUrl],
-      );
-      await database.customStatement('''
+  test('an older backup does not repopulate unsubscribed feeds with untouched items', () async {
+    const readerUrl = 'https://example.test/reader';
+    await database.customStatement(
+      "INSERT INTO feeds(id,title,feed_url,created_at,updated_at) VALUES ('reader','Reader',?,1,1)",
+      [readerUrl],
+    );
+    await database.customStatement('''
       INSERT INTO articles(id,feed_id,guid,title,discovered_at,starred) VALUES
       ('discarded-article','reader','discarded','Discarded article',1,0),
       ('saved-article','reader','saved','Saved article',1,1)
     ''');
-      await database.customStatement('''
+    await database.customStatement('''
       INSERT INTO episodes(id,feed_id,guid,title,enclosure_url,discovered_at) VALUES
       ('discarded-episode','local-feed','discarded','Discarded episode','https://example.test/discarded.mp3',1),
       ('played-episode','local-feed','started','Started episode','https://example.test/started.mp3',1)
     ''');
-      await database.customStatement(
-        "INSERT INTO playback_progresses(episode_id,position_ms,updated_at) VALUES ('played-episode',18000,1)",
-      );
-      final bytes = await backups.exportBytes();
-      final network = SafeNetworkClient.forTesting(
-        Dio(),
-        addressValidator: (_) async {},
-      );
-      addTearDown(network.close);
-      final repository = FeedRepository(
-        database: database,
-        network: network,
-        privateFeeds: PrivateFeedStore(),
-      );
-      await repository.deleteFeed('reader');
-      await repository.deleteFeed('local-feed');
-      expect((await database.feedById('reader'))?.subscribed, isFalse);
-      expect((await database.feedById('local-feed'))?.subscribed, isFalse);
-      // Missing locally, but still kept in the backup because it was started.
-      await (database.delete(
-        database.episodes,
-      )..where((row) => row.id.equals('played-episode'))).go();
+    await database.customStatement(
+      "INSERT INTO playback_progresses(episode_id,position_ms,updated_at) VALUES ('played-episode',18000,1)",
+    );
+    final bytes = await backups.exportBytes();
+    final network = SafeNetworkClient.forTesting(
+      Dio(),
+      addressValidator: (_) async {},
+    );
+    addTearDown(network.close);
+    final repository = FeedRepository(
+      database: database,
+      network: network,
+      privateFeeds: PrivateFeedStore(),
+    );
+    await repository.deleteFeed('reader');
+    await repository.deleteFeed('local-feed');
+    expect((await database.feedById('reader'))?.subscribed, isFalse);
+    expect((await database.feedById('local-feed'))?.subscribed, isFalse);
+    // Missing locally, but still kept in the backup because it was started.
+    await (database.delete(
+      database.episodes,
+    )..where((row) => row.id.equals('played-episode'))).go();
 
-      await backups.importBytes(bytes);
-      expect((await database.feedById('reader'))?.subscribed, isFalse);
-      expect((await database.feedById('local-feed'))?.subscribed, isFalse);
-      expect(
-        (await database.select(database.articles).get()).map((a) => a.title),
-        ['Saved article'],
-      );
-      expect(
-        (await database.select(database.episodes).get()).map((e) => e.title),
-        ['Started episode'],
-      );
-      expect(await database.search('Discarded'), isEmpty);
-      final restored = await database.select(database.episodes).getSingle();
-      expect(
-        (await database.watchPlaybackProgressForEpisode(restored.id).first)
-            ?.positionMs,
-        18000,
-      );
-    },
-  );
+    await backups.importBytes(bytes);
+    expect((await database.feedById('reader'))?.subscribed, isFalse);
+    expect((await database.feedById('local-feed'))?.subscribed, isFalse);
+    expect(
+      (await database.select(database.articles).get()).map((a) => a.title),
+      ['Saved article'],
+    );
+    expect(
+      (await database.select(database.episodes).get()).map((e) => e.title),
+      ['Started episode'],
+    );
+    expect(await database.search('Discarded'), isEmpty);
+    final restored = await database.select(database.episodes).getSingle();
+    expect(
+      (await database.watchPlaybackProgressForEpisode(restored.id).first)
+          ?.positionMs,
+      18000,
+    );
+  });
 
   test('invalid archives return a safe, actionable backup error', () async {
     final damaged = Uint8List.fromList(await backups.exportBytes());
@@ -249,68 +313,63 @@ void main() {
     }
   });
 
-  test(
-    'large backups restore bodies, saved state, and reader settings beyond 50 MiB',
-    () async {
-      await database.customStatement(
-        "INSERT INTO feeds(id,title,feed_url,created_at,updated_at) VALUES ('reader','Reader','https://example.test/reader',1,1)",
-      );
-      await database.customStatement('''
+  test('large backups restore bodies, saved state, and reader settings beyond 50 MiB', () async {
+    await database.customStatement(
+      "INSERT INTO feeds(id,title,feed_url,created_at,updated_at) VALUES ('reader','Reader','https://example.test/reader',1,1)",
+    );
+    await database.customStatement('''
       WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<9000)
       INSERT INTO articles(id,feed_id,title,content_html,canonical_url,discovered_at,read_at,starred)
       SELECT 'a'||x,'reader','Article '||x,replace(hex(zeroblob(3000)),'0','x'),
         'https://example.test/article/'||x,x,CASE WHEN x=9000 THEN x ELSE NULL END,x=9000 FROM n
     ''');
-      await database.customStatement(
-        "UPDATE articles SET reader_html='<p>Saved offline article</p>', reader_fetched_at=100 WHERE id='a9000'",
-      );
-      await database
-          .into(database.appSettings)
-          .insert(
-            AppSettingsCompanion.insert(
-              key: 'reader_text_scale',
-              value: '130',
-              updatedAt: DateTime.utc(2026, 9, 8),
-            ),
-          );
-      final directory = await Directory.systemTemp.createTemp(
-        'trickle-large-backup-test-',
-      );
-      addTearDown(() => directory.delete(recursive: true));
-      final file = File('${directory.path}/backup.zip');
-      await backups.exportToFile(file);
-      final zip = ZipDecoder().decodeBytes(await file.readAsBytes());
-      expect(
-        zip.files.fold<int>(0, (sum, entry) => sum + entry.size),
-        greaterThan(50 * 1024 * 1024),
-      );
-      expect(
-        zip.files.where((entry) => entry.name.startsWith('articles-')).length,
-        greaterThan(1),
-      );
-      await database.close();
-      database = AppDatabase.forTesting(NativeDatabase.memory());
-      final result = await BackupService(database).importFile(file);
-      expect(result.articles, 9000);
-      final last =
-          await (database.select(database.articles)..where(
-                (row) => row.canonicalUrl.equals(
-                  'https://example.test/article/9000',
-                ),
-              ))
-              .getSingle();
-      expect(last.contentHtml, 'x' * 6000);
-      expect(last.readerHtml, '<p>Saved offline article</p>');
-      expect(last.readerFetchedAt, DateTime.fromMillisecondsSinceEpoch(100000));
-      expect(last.starred, isTrue);
-      expect(last.readAt, isNotNull);
-      expect(
-        (await database.select(database.appSettings).get()).single.value,
-        '130',
-      );
-    },
-    timeout: const Timeout(Duration(minutes: 2)),
-  );
+    await database.customStatement(
+      "UPDATE articles SET reader_html='<p>Saved offline article</p>', reader_fetched_at=100 WHERE id='a9000'",
+    );
+    await database
+        .into(database.appSettings)
+        .insert(
+          AppSettingsCompanion.insert(
+            key: 'reader_text_scale',
+            value: '130',
+            updatedAt: DateTime.utc(2026, 9, 8),
+          ),
+        );
+    final directory = await Directory.systemTemp.createTemp(
+      'trickle-large-backup-test-',
+    );
+    addTearDown(() => directory.delete(recursive: true));
+    final file = File('${directory.path}/backup.zip');
+    await backups.exportToFile(file);
+    final zip = ZipDecoder().decodeBytes(await file.readAsBytes());
+    expect(
+      zip.files.fold<int>(0, (sum, entry) => sum + entry.size),
+      greaterThan(50 * 1024 * 1024),
+    );
+    expect(
+      zip.files.where((entry) => entry.name.startsWith('articles-')).length,
+      greaterThan(1),
+    );
+    await database.close();
+    database = AppDatabase.forTesting(NativeDatabase.memory());
+    final result = await BackupService(database).importFile(file);
+    expect(result.articles, 9000);
+    final last =
+        await (database.select(database.articles)..where(
+              (row) =>
+                  row.canonicalUrl.equals('https://example.test/article/9000'),
+            ))
+            .getSingle();
+    expect(last.contentHtml, 'x' * 6000);
+    expect(last.readerHtml, '<p>Saved offline article</p>');
+    expect(last.readerFetchedAt, DateTime.fromMillisecondsSinceEpoch(100000));
+    expect(last.starred, isTrue);
+    expect(last.readAt, isNotNull);
+    expect(
+      (await database.select(database.appSettings).get()).single.value,
+      '130',
+    );
+  }, timeout: const Timeout(Duration(minutes: 2)));
 
   test(
     'a missing final backup chunk is rejected before changing the library',
@@ -446,7 +505,9 @@ void main() {
   test(
     'restore failure preserves the paused checkpoint and permits a retry',
     () async {
-      final target = createPlaybackHarness();
+      final target = createPlaybackHarness(
+        database: SecondaryDeviceDatabase.inMemory(),
+      );
       addTearDown(() => disposePlaybackHarness(target));
       final handler = target.handler;
       final now = DateTime.utc(2026, 7, 15);
@@ -519,7 +580,9 @@ void main() {
   test(
     'restore preserves queued and staged order and blocks concurrent edits',
     () async {
-      final target = createPlaybackHarness();
+      final target = createPlaybackHarness(
+        database: SecondaryDeviceDatabase.inMemory(),
+      );
       addTearDown(() => disposePlaybackHarness(target));
       final (_, current, _) = await seedPlaybackQueue(target);
       await target.database
@@ -636,8 +699,7 @@ void main() {
       final feed = Feed(
         id: 'orphan-nostr',
         title: 'Orphan profile',
-        feedUrl:
-            'nostr:npub180cvv07tjdrrgpa0j7j7tmnyl2yr6yr7l8j4s3evf6u64th6gkwsyjh6w6',
+        feedUrl: 'nostr:npub180cvv07tjdrrgpa0j7j7tmnyl2yr6yr7l8j4s3evf6u64th6gkwsyjh6w6',
         kind: FeedKind.reader.index,
         protocol: FeedProtocol.nostr.index,
         subscribed: true,
@@ -739,7 +801,7 @@ void main() {
       expect(progress.episodeId, episode.id);
       expect(progress.positionMs, 12000);
 
-      final otherDevice = AppDatabase.forTesting(NativeDatabase.memory());
+      final otherDevice = SecondaryDeviceDatabase.inMemory();
       addTearDown(otherDevice.close);
       final restore = BackupService(otherDevice);
       await restore.importBytes(beforeMove);
@@ -901,145 +963,142 @@ void main() {
     },
   );
 
-  test(
-    'restoring and re-exporting keeps newer progress, saved text, and one bookmark',
-    () async {
-      final old = DateTime.utc(2026, 7, 15);
-      final latest = old.add(const Duration(days: 1));
+  test('restoring and re-exporting keeps newer progress, saved text, and one bookmark', () async {
+    final old = DateTime.utc(2026, 7, 15);
+    final latest = old.add(const Duration(days: 1));
+    await database
+        .into(database.feeds)
+        .insert(
+          FeedsCompanion.insert(
+            id: 'reader',
+            title: 'Reader',
+            feedUrl: 'https://example.test/reader.xml',
+            createdAt: old,
+            updatedAt: old,
+          ),
+        );
+    await database
+        .into(database.articles)
+        .insert(
+          ArticlesCompanion.insert(
+            id: 'article',
+            feedId: 'reader',
+            title: 'Article',
+            discoveredAt: old,
+            readerHtml: const Value('<p>Old reader body</p>'),
+            readerFetchedAt: Value(old),
+            readAt: Value(old),
+            starred: const Value(true),
+          ),
+        );
+    for (final id in ['episode', 'staged']) {
       await database
-          .into(database.feeds)
+          .into(database.episodes)
           .insert(
-            FeedsCompanion.insert(
-              id: 'reader',
-              title: 'Reader',
-              feedUrl: 'https://example.test/reader.xml',
-              createdAt: old,
-              updatedAt: old,
-            ),
-          );
-      await database
-          .into(database.articles)
-          .insert(
-            ArticlesCompanion.insert(
-              id: 'article',
-              feedId: 'reader',
-              title: 'Article',
+            EpisodesCompanion.insert(
+              id: id,
+              feedId: 'local-feed',
+              title: id,
+              enclosureUrl: 'https://example.test/$id.mp3',
               discoveredAt: old,
-              readerHtml: const Value('<p>Old reader body</p>'),
-              readerFetchedAt: Value(old),
-              readAt: Value(old),
-              starred: const Value(true),
             ),
           );
-      for (final id in ['episode', 'staged']) {
-        await database
-            .into(database.episodes)
-            .insert(
-              EpisodesCompanion.insert(
-                id: id,
-                feedId: 'local-feed',
-                title: id,
-                enclosureUrl: 'https://example.test/$id.mp3',
-                discoveredAt: old,
-              ),
-            );
-      }
-      await (database.update(database.feeds)
-            ..where((row) => row.id.equals('local-feed')))
-          .write(const FeedsCompanion(autoQueue: Value(true)));
-      await database.stageAutomaticQueueAdditions(['staged']);
-      await database
-          .into(database.playbackProgresses)
-          .insert(
-            PlaybackProgressesCompanion.insert(
-              episodeId: 'episode',
-              positionMs: const Value(1000),
-              updatedAt: old,
-            ),
-          );
-      await database
-          .into(database.bookmarks)
-          .insert(
-            BookmarksCompanion.insert(
-              id: 'bookmark',
-              episodeId: 'episode',
-              positionMs: 1000,
-              createdAt: old,
-            ),
-          );
-      final original = await backups.exportBytes();
+    }
+    await (database.update(database.feeds)
+          ..where((row) => row.id.equals('local-feed')))
+        .write(const FeedsCompanion(autoQueue: Value(true)));
+    await database.stageAutomaticQueueAdditions(['staged']);
+    await database
+        .into(database.playbackProgresses)
+        .insert(
+          PlaybackProgressesCompanion.insert(
+            episodeId: 'episode',
+            positionMs: const Value(1000),
+            updatedAt: old,
+          ),
+        );
+    await database
+        .into(database.bookmarks)
+        .insert(
+          BookmarksCompanion.insert(
+            id: 'bookmark',
+            episodeId: 'episode',
+            positionMs: 1000,
+            createdAt: old,
+          ),
+        );
+    final original = await backups.exportBytes();
 
-      final other = AppDatabase.forTesting(NativeDatabase.memory());
-      addTearDown(other.close);
-      final transferred = BackupService(other);
-      await transferred.importBytes(original);
-      final staged = (await other.watchQueuedEpisodes().first).single;
-      expect(staged.title, 'staged');
-      final reExported = await transferred.exportBytes();
-      await other.delete(other.queueEntries).go();
-      await other.stageAutomaticQueueAdditions([staged.id]);
-      expect(await other.select(other.pendingQueueAdds).get(), isEmpty);
-      await transferred.importBytes(reExported);
-      await other
-          .update(other.bookmarks)
-          .write(const BookmarksCompanion(id: Value('legacy-remapped-id')));
-      final legacyReExported = await transferred.exportBytes();
+    final other = SecondaryDeviceDatabase.inMemory();
+    addTearDown(other.close);
+    final transferred = BackupService(other);
+    await transferred.importBytes(original);
+    final staged = (await other.watchQueuedEpisodes().first).single;
+    expect(staged.title, 'staged');
+    final reExported = await transferred.exportBytes();
+    await other.delete(other.queueEntries).go();
+    await other.stageAutomaticQueueAdditions([staged.id]);
+    expect(await other.select(other.pendingQueueAdds).get(), isEmpty);
+    await transferred.importBytes(reExported);
+    await other
+        .update(other.bookmarks)
+        .write(const BookmarksCompanion(id: Value('legacy-remapped-id')));
+    final legacyReExported = await transferred.exportBytes();
 
-      await database
-          .update(database.playbackProgresses)
-          .write(
-            PlaybackProgressesCompanion(
-              positionMs: const Value(60000),
-              completed: const Value(true),
-              completedAt: Value(latest),
-              updatedAt: Value(latest),
-            ),
-          );
-      await (database.update(database.episodes)
-            ..where((row) => row.id.equals('episode')))
-          .write(const EpisodesCompanion(played: Value(true)));
-      await database
-          .update(database.articles)
-          .write(
-            ArticlesCompanion(
-              readerHtml: const Value('<p>Latest offline body</p>'),
-              readerFetchedAt: Value(latest),
-              readAt: const Value(null),
-            ),
-          );
-      await (database.update(
-        database.feeds,
-      )..where((row) => row.id.equals('reader'))).write(
-        FeedsCompanion(category: const Value('News'), updatedAt: Value(latest)),
-      );
+    await database
+        .update(database.playbackProgresses)
+        .write(
+          PlaybackProgressesCompanion(
+            positionMs: const Value(60000),
+            completed: const Value(true),
+            completedAt: Value(latest),
+            updatedAt: Value(latest),
+          ),
+        );
+    await (database.update(database.episodes)
+          ..where((row) => row.id.equals('episode')))
+        .write(const EpisodesCompanion(played: Value(true)));
+    await database
+        .update(database.articles)
+        .write(
+          ArticlesCompanion(
+            readerHtml: const Value('<p>Latest offline body</p>'),
+            readerFetchedAt: Value(latest),
+            readAt: const Value(null),
+          ),
+        );
+    await (database.update(
+      database.feeds,
+    )..where((row) => row.id.equals('reader'))).write(
+      FeedsCompanion(category: const Value('News'), updatedAt: Value(latest)),
+    );
 
-      await backups.importBytes(original);
-      await backups.importBytes(reExported);
-      await backups.importBytes(legacyReExported);
-      expect(
-        (await database.select(database.bookmarks).getSingle()).id,
-        'bookmark',
-      );
-      expect(
-        (await database.select(database.playbackProgresses).getSingle())
-            .positionMs,
-        60000,
-      );
-      expect((await database.episodeById('episode'))?.played, isTrue);
-      expect((await database.feedById('reader'))?.category, 'News');
-      expect((await database.articleById('article'))?.readAt, isNull);
-      expect(await database.search('latest offline'), hasLength(1));
-      expect(await database.search('old reader'), isEmpty);
+    await backups.importBytes(original);
+    await backups.importBytes(reExported);
+    await backups.importBytes(legacyReExported);
+    expect(
+      (await database.select(database.bookmarks).getSingle()).id,
+      'bookmark',
+    );
+    expect(
+      (await database.select(database.playbackProgresses).getSingle())
+          .positionMs,
+      60000,
+    );
+    expect((await database.episodeById('episode'))?.played, isTrue);
+    expect((await database.feedById('reader'))?.category, 'News');
+    expect((await database.articleById('article'))?.readAt, isNull);
+    expect(await database.search('latest offline'), hasLength(1));
+    expect(await database.search('old reader'), isEmpty);
 
-      await transferred.importBytes(await backups.exportBytes());
-      expect(
-        (await other.select(other.playbackProgresses).getSingle()).positionMs,
-        60000,
-      );
-      expect((await other.watchQueuedEpisodes().first).single.title, 'staged');
-      expect(await other.search('latest offline'), hasLength(1));
-    },
-  );
+    await transferred.importBytes(await backups.exportBytes());
+    expect(
+      (await other.select(other.playbackProgresses).getSingle()).positionMs,
+      60000,
+    );
+    expect((await other.watchQueuedEpisodes().first).single.title, 'staged');
+    expect(await other.search('latest offline'), hasLength(1));
+  });
 
   test('restore keeps items without GUIDs that reuse a media URL', () async {
     final localFeed = (await database.select(database.feeds).get()).single;
@@ -1156,9 +1215,8 @@ void main() {
           .getSingle();
       expect(progress.positionMs, 18000);
       expect(
-        (await store.readMediaUrl(
-          progress.episodeId,
-        ))?.queryParameters['episode'],
+        (await store.readMediaUrl(progress.episodeId))
+            ?.queryParameters['episode'],
         '42',
       );
     },
@@ -1228,8 +1286,7 @@ void main() {
           FeedsCompanion.insert(
             id: 'nostr-feed',
             title: 'Signal Author',
-            feedUrl:
-                'nostr:npub180cvv07tjdrrgpa0j7j7tmnyl2yr6yr7l8j4s3evf6u64th6gkwsyjh6w6',
+            feedUrl: 'nostr:npub180cvv07tjdrrgpa0j7j7tmnyl2yr6yr7l8j4s3evf6u64th6gkwsyjh6w6',
             category: const Value('Technology'),
             kind: Value(FeedKind.reader.index),
             protocol: Value(FeedProtocol.nostr.index),
@@ -1404,6 +1461,17 @@ void main() {
       isEmpty,
     );
     expect(await restoredDatabase.episodeById(restoredEpisode.id), isNull);
+    final deletionArchive = await BackupService(restoredDatabase).exportBytes();
+    final fresh = SecondaryDeviceDatabase.inMemory();
+    addTearDown(fresh.close);
+    final migrated = BackupService(fresh);
+    await migrated.importBytes(bytes);
+    expect(await fresh.select(fresh.articles).get(), isNotEmpty);
+    await migrated.importBytes(deletionArchive);
+    expect(await fresh.select(fresh.articles).get(), isEmpty);
+    await migrated.importBytes(bytes);
+    expect(await fresh.select(fresh.articles).get(), isEmpty);
+    expect(await fresh.select(fresh.nostrDeletions).get(), hasLength(1));
   });
 
   test(
@@ -1502,224 +1570,307 @@ void main() {
     },
   );
 
-  test(
-    'tokenized backups merge into the matching private feed and restore on a new device',
-    () async {
-      final now = DateTime.utc(2026, 7, 26);
-      final privateFeeds = PrivateFeedStore(
-        storage: const FlutterSecureStorage(),
-      );
-      final feedUrl = Uri.parse('https://example.com/feed.xml?token=portable');
-      final mediaUrl = Uri.parse(
-        'https://cdn.example/audio.mp3?token=portable',
-      );
-      final credentialRef = await privateFeeds.save(
-        PrivateFeedSecret(url: feedUrl, headers: const {}),
-      );
-      final otherCredentialRef = await privateFeeds.save(
-        PrivateFeedSecret(
-          url: feedUrl,
-          headers: const {'Authorization': 'Bearer separate'},
-        ),
-      );
-      for (final (id, ref) in [
-        ('token-feed', credentialRef),
-        ('other-access', otherCredentialRef),
-      ]) {
-        await database
-            .into(database.feeds)
-            .insert(
-              FeedsCompanion.insert(
-                id: id,
-                title: 'Token podcast',
-                feedUrl: 'private://$ref',
-                kind: Value(FeedKind.podcast.index),
-                isPrivate: const Value(true),
-                credentialRef: Value(ref),
-                createdAt: now,
-                updatedAt: now,
-              ),
-            );
-      }
-      final episodeId = stableContentId(
-        'token-feed',
-        legacyPrivateEpisodeIdentity(
-          enclosureUrl: mediaUrl,
-          publishedAt: null,
-          title: 'Private episode',
-        ),
-      );
+  test('credentialed feed history survives a missing media URL and repeated restores', () async {
+    final store = PrivateFeedStore();
+    final credential = await store.save(
+      PrivateFeedSecret(
+        url: Uri.parse('https://example.test/members/unique-private-address'),
+        headers: const {'Authorization': 'Basic private-header-value'},
+      ),
+    );
+    await database.customStatement(
+      'UPDATE feeds SET feed_url = ?, credential_ref = ?, is_private = 1',
+      ['private://$credential', credential],
+    );
+    await database.customStatement('''
+      INSERT INTO episodes(id,feed_id,title,enclosure_url,discovered_at,starred)
+      VALUES ('original','local-feed','Saved episode','private-media://original',1,1)
+    ''');
+    await database.customStatement('''
+      INSERT INTO playback_progresses(episode_id,position_ms,updated_at)
+      VALUES ('original',25000,2)
+    ''');
+    await database.customStatement('''
+      INSERT INTO queue_entries(id,episode_id,sort_key,added_at)
+      VALUES ('q','original',1024,2)
+    ''');
+    await database.customStatement('''
+      INSERT INTO bookmarks(id,episode_id,position_ms,created_at,note)
+      VALUES ('b','original',20000,2,'Saved passage')
+    ''');
+    final bytes = await BackupService(
+      database,
+      privateFeeds: store,
+    ).exportBytes();
+    for (final file in ZipDecoder().decodeBytes(bytes).files) {
+      final text = utf8.decode(file.readBytes()!);
+      expect(text, isNot(contains('private-header-value')));
+      expect(text, isNot(contains('unique-private-address')));
+      expect(text, isNot(contains(credential)));
+    }
+    await database.close();
+    FlutterSecureStorage.setMockInitialValues({});
+    database = AppDatabase.forTesting(NativeDatabase.memory());
+    final restore = BackupService(database, privateFeeds: store);
+    await restore.importBytes(bytes);
+    await restore.importBytes(bytes);
+    await restore.importBytes(await restore.exportBytes());
+    final feed = await database.select(database.feeds).getSingle();
+    final episode = await database.select(database.episodes).getSingle();
+    expect(feed.isPrivate, isTrue);
+    expect(feed.credentialRef, isNull);
+    expect(episode.id, 'original');
+    expect(episode.feedId, feed.id);
+    expect(episode.starred, isTrue);
+    expect(
+      (await database.select(database.playbackProgresses).getSingle())
+          .positionMs,
+      25000,
+    );
+    expect(
+      (await database.select(database.queueEntries).getSingle()).episodeId,
+      episode.id,
+    );
+    expect(
+      (await database.select(database.bookmarks).getSingle()).note,
+      'Saved passage',
+    );
+  });
+
+  test('tokenized backups merge into the matching private feed and restore on a new device', () async {
+    final now = DateTime.utc(2026, 7, 26);
+    final privateFeeds = PrivateFeedStore(
+      storage: const FlutterSecureStorage(),
+    );
+    final feedUrl = Uri.parse('https://example.com/feed.xml?token=portable');
+    final mediaUrl = Uri.parse('https://cdn.example/audio.mp3?token=portable');
+    final credentialRef = await privateFeeds.save(
+      PrivateFeedSecret(url: feedUrl, headers: const {}),
+    );
+    final otherCredentialRef = await privateFeeds.save(
+      PrivateFeedSecret(
+        url: feedUrl,
+        headers: const {'Authorization': 'Bearer separate'},
+      ),
+    );
+    for (final (id, ref) in [
+      ('token-feed', credentialRef),
+      ('other-access', otherCredentialRef),
+    ]) {
       await database
-          .into(database.episodes)
+          .into(database.feeds)
           .insert(
-            EpisodesCompanion.insert(
-              id: episodeId,
-              feedId: 'token-feed',
-              title: 'Private episode',
-              enclosureUrl: 'private-media://$episodeId',
-              discoveredAt: now,
-            ),
-          );
-      await privateFeeds.saveMediaUrl(episodeId, mediaUrl);
-      await database
-          .into(database.playbackProgresses)
-          .insert(
-            PlaybackProgressesCompanion.insert(
-              episodeId: episodeId,
-              positionMs: const Value(15000),
+            FeedsCompanion.insert(
+              id: id,
+              title: 'Token podcast',
+              feedUrl: 'private://$ref',
+              kind: Value(FeedKind.podcast.index),
+              isPrivate: const Value(true),
+              credentialRef: Value(ref),
+              createdAt: now,
               updatedAt: now,
             ),
           );
+    }
+    final episodeId = stableContentId(
+      'token-feed',
+      legacyPrivateEpisodeIdentity(
+        enclosureUrl: mediaUrl,
+        publishedAt: null,
+        title: 'Private episode',
+      ),
+    );
+    await database
+        .into(database.episodes)
+        .insert(
+          EpisodesCompanion.insert(
+            id: episodeId,
+            feedId: 'token-feed',
+            title: 'Private episode',
+            enclosureUrl: 'private-media://$episodeId',
+            discoveredAt: now,
+          ),
+        );
+    await privateFeeds.saveMediaUrl(episodeId, mediaUrl);
+    await database
+        .into(database.playbackProgresses)
+        .insert(
+          PlaybackProgressesCompanion.insert(
+            episodeId: episodeId,
+            positionMs: const Value(15000),
+            updatedAt: now,
+          ),
+        );
 
-      final bytes = await BackupService(
-        database,
-        privateFeeds: privateFeeds,
-      ).exportBytes();
-      final currentMedia = mediaUrl.replace(query: 'token=newer');
-      await privateFeeds.saveMediaUrl(episodeId, currentMedia);
-      await BackupService(
-        database,
-        privateFeeds: privateFeeds,
-      ).importBytes(bytes);
-      expect(await database.feedByUrl(feedUrl.toString()), isNull);
-      expect(
-        (await database.feedById('token-feed'))?.credentialRef,
-        credentialRef,
-      );
-      expect(
-        (await database.feedById('other-access'))?.credentialRef,
-        otherCredentialRef,
-      );
-      expect(
-        (await database.select(database.episodes).getSingle()).id,
-        episodeId,
-      );
-      expect(await privateFeeds.readMediaUrl(episodeId), currentMedia);
-      expect(
-        (await database.select(database.playbackProgresses).getSingle())
-            .positionMs,
-        15000,
-      );
+    final needsAccess = <String>[];
+    final bytes = await BackupService(
+      database,
+      privateFeeds: privateFeeds,
+    ).exportBytes(needsAccess: needsAccess);
+    expect(needsAccess, ['Token podcast']);
+    final currentMedia = mediaUrl.replace(query: 'token=newer');
+    await privateFeeds.saveMediaUrl(episodeId, currentMedia);
+    await BackupService(
+      database,
+      privateFeeds: privateFeeds,
+    ).importBytes(bytes);
+    expect(await database.feedByUrl(feedUrl.toString()), isNull);
+    expect(
+      (await database.feedById('token-feed'))?.credentialRef,
+      credentialRef,
+    );
+    expect(
+      (await database.feedById('other-access'))?.credentialRef,
+      otherCredentialRef,
+    );
+    expect(
+      (await database.select(database.episodes).getSingle()).id,
+      episodeId,
+    );
+    expect(await privateFeeds.readMediaUrl(episodeId), currentMedia);
+    expect(
+      (await database.select(database.playbackProgresses).getSingle())
+          .positionMs,
+      15000,
+    );
 
-      await database.close();
-      database = AppDatabase.forTesting(NativeDatabase.memory());
-      FlutterSecureStorage.setMockInitialValues({});
-      final deviceStore = PrivateFeedStore();
-      final dio = Dio()
-        ..interceptors.add(
-          InterceptorsWrapper(
-            onRequest: (options, handler) => handler.resolve(
-              Response<ResponseBody>(
-                requestOptions: options,
-                statusCode: 200,
-                data: ResponseBody.fromString('''
+    await database.close();
+    database = AppDatabase.forTesting(NativeDatabase.memory());
+    FlutterSecureStorage.setMockInitialValues({});
+    final deviceStore = PrivateFeedStore();
+    final dio = Dio()
+      ..interceptors.add(
+        InterceptorsWrapper(
+          onRequest: (options, handler) => handler.resolve(
+            Response<ResponseBody>(
+              requestOptions: options,
+              statusCode: 200,
+              data: ResponseBody.fromString('''
           <rss version="2.0"><channel><title>Token podcast</title><item>
           <title>Private episode</title>
           <enclosure url="https://cdn.example/audio.mp3?token=refreshed" type="audio/mpeg"/>
           </item></channel></rss>
           ''', 200),
-              ),
             ),
           ),
-        );
-      final network = SafeNetworkClient.forTesting(
-        dio,
-        addressValidator: (_) async {},
+        ),
       );
-      addTearDown(network.close);
-      final repository = FeedRepository(
-        database: database,
-        network: network,
-        privateFeeds: deviceStore,
+    final network = SafeNetworkClient.forTesting(
+      dio,
+      addressValidator: (_) async {},
+    );
+    addTearDown(network.close);
+    final repository = FeedRepository(
+      database: database,
+      network: network,
+      privateFeeds: deviceStore,
+    );
+    final temporaryFeed = await repository.subscribe(
+      'https://example.test/temporary.xml',
+    );
+    await repository.deleteFeed(temporaryFeed.id);
+    final target = BackupService(
+      database,
+      privateFeeds: deviceStore,
+      onImported: () async => repository.invalidatePrivateFeedIndex(),
+    );
+    // An older ZIP has the portable token URL, but no private marker.
+    final archive = ZipDecoder().decodeBytes(bytes);
+    final feedsChunk = archive.findFile('feeds-000000.json')!;
+    final records = jsonDecode(utf8.decode(feedsChunk.readBytes()!)) as List;
+    for (final record in records.cast<Map<String, dynamic>>()) {
+      record.remove('portablePrivate');
+    }
+    final legacy = Archive();
+    for (final entry in archive.files) {
+      legacy.addFile(
+        entry.name == feedsChunk.name
+            ? ArchiveFile.string(feedsChunk.name, jsonEncode(records))
+            : entry,
       );
-      final temporaryFeed = await repository.subscribe(
-        'https://example.test/temporary.xml',
-      );
-      await repository.deleteFeed(temporaryFeed.id);
-      final target = BackupService(
-        database,
-        privateFeeds: deviceStore,
-        onImported: () async => repository.invalidatePrivateFeedIndex(),
-      );
-      // An older ZIP has the portable token URL, but no private marker.
-      final archive = ZipDecoder().decodeBytes(bytes);
-      final feedsChunk = archive.findFile('feeds-000000.json')!;
-      final records = jsonDecode(utf8.decode(feedsChunk.readBytes()!)) as List;
-      for (final record in records.cast<Map<String, dynamic>>()) {
-        record.remove('portablePrivate');
-      }
-      final legacy = Archive();
-      for (final entry in archive.files) {
-        legacy.addFile(
-          entry.name == feedsChunk.name
-              ? ArchiveFile.string(feedsChunk.name, jsonEncode(records))
-              : entry,
-        );
-      }
-      final legacyBytes = ZipEncoder().encode(legacy);
-      await database.customStatement('''
+    }
+    final legacyBytes = ZipEncoder().encode(legacy);
+    await database.customStatement('''
         CREATE TEMP TRIGGER reject_restored_progress
         BEFORE INSERT ON playback_progresses
         BEGIN
           SELECT RAISE(FAIL, 'forced restore failure');
         END
       ''');
-      await expectLater(
-        target.importBytes(legacyBytes),
-        throwsA(isA<Exception>()),
-      );
-      expect(await database.feedById('token-feed'), isNull);
-      expect(await const FlutterSecureStorage().readAll(), isEmpty);
-      await database.customStatement('DROP TRIGGER reject_restored_progress');
-      final result = await target.importBytes(legacyBytes);
-      expect(
-        result.feeds,
-        2,
-        reason: 'The feed that needs an Authorization header is excluded',
-      );
+    await expectLater(
+      target.importBytes(legacyBytes),
+      throwsA(isA<Exception>()),
+    );
+    expect(await database.feedById('token-feed'), isNull);
+    expect(await const FlutterSecureStorage().readAll(), isEmpty);
+    await database.customStatement('DROP TRIGGER reject_restored_progress');
+    final result = await target.importBytes(legacyBytes);
+    expect(
+      result.feeds,
+      3,
+      reason: 'The separate private subscription is also restored',
+    );
 
-      final restored = (await database.feedById('token-feed'))!;
-      final restoredEpisodeId = stableContentId(
-        restored.id,
-        episodeIdentity(
-          guid: null,
-          enclosureUrl: mediaUrl,
-          publishedAt: null,
-          title: 'Private episode',
-        ),
-      );
-      expect(restored.isPrivate, isTrue);
-      expect(await database.feedByUrl(feedUrl.toString()), isNull);
-      expect((await deviceStore.read(restored.credentialRef!))?.url, feedUrl);
-      expect(await repository.refreshFeed(restored), isTrue);
-      expect((await repository.subscribe(feedUrl.toString())).id, restored.id);
-      expect(
-        (await database.select(database.episodes).getSingle()).id,
-        restoredEpisodeId,
-      );
-      expect(
-        (await deviceStore.readMediaUrl(
-          restoredEpisodeId,
-        ))?.queryParameters['token'],
-        'refreshed',
-      );
-      final restoredProgress = await database
-          .select(database.playbackProgresses)
-          .getSingle();
-      expect(restoredProgress.episodeId, restoredEpisodeId);
-      expect(restoredProgress.positionMs, 15000);
-    },
-  );
+    final offline = (await database.feedById('other-access'))!;
+    expect(offline.isPrivate, isTrue);
+    expect(offline.credentialRef, isNull);
+    expect(offline.refreshError, contains('Update private access'));
+    expect(records.toString(), isNot(contains('Bearer separate')));
+    await repository.updatePrivateAccess(
+      offline.id,
+      feedUrl.toString(),
+      bearerToken: 'new-access',
+    );
+    final connected = (await database.feedById(offline.id))!;
+    expect(
+      (await deviceStore.read(connected.credentialRef!))
+          ?.headers['Authorization'],
+      'Bearer new-access',
+    );
+
+    final restored = (await database.feedById('token-feed'))!;
+    final restoredEpisodeId = stableContentId(
+      restored.id,
+      episodeIdentity(
+        guid: null,
+        enclosureUrl: mediaUrl,
+        publishedAt: null,
+        title: 'Private episode',
+      ),
+    );
+    expect(restored.isPrivate, isTrue);
+    expect(await database.feedByUrl(feedUrl.toString()), isNull);
+    expect((await deviceStore.read(restored.credentialRef!))?.url, feedUrl);
+    expect(await repository.refreshFeed(restored), isTrue);
+    expect((await repository.subscribe(feedUrl.toString())).id, restored.id);
+    expect(
+      (await (database.select(
+        database.episodes,
+      )..where((row) => row.feedId.equals(restored.id))).getSingle()).id,
+      restoredEpisodeId,
+    );
+    expect(
+      (await deviceStore.readMediaUrl(restoredEpisodeId))
+          ?.queryParameters['token'],
+      'refreshed',
+    );
+    final restoredProgress = await database
+        .select(database.playbackProgresses)
+        .getSingle();
+    expect(restoredProgress.episodeId, restoredEpisodeId);
+    expect(restoredProgress.positionMs, 15000);
+  });
 }
 
 extension on BackupService {
-  Future<List<int>> exportBytes() async {
+  Future<List<int>> exportBytes({List<String>? needsAccess}) async {
     final directory = await Directory.systemTemp.createTemp(
       'trickle-backup-test-',
     );
     try {
       final file = File('${directory.path}/backup.zip');
-      await exportToFile(file);
+      final reconnect = await exportToFile(file);
+      needsAccess?.addAll(reconnect);
       return await file.readAsBytes();
     } finally {
       await directory.delete(recursive: true);

@@ -9,50 +9,11 @@ import '../../core/constants.dart';
 import '../../core/url_identity.dart';
 import '../database/app_database.dart';
 import '../network/safe_network_client.dart';
+import '../parsing/transcript_document.dart';
 import '../security/private_feed_store.dart';
 
-const _transcriptCachePrefix = 'trickle-transcript-v1:';
-
-final class TranscriptSegment {
-  const TranscriptSegment({
-    required this.text,
-    this.startMs,
-    this.endMs,
-    this.speaker,
-  });
-
-  final String text;
-  final int? startMs;
-  final int? endMs;
-  final String? speaker;
-}
-
-final class TranscriptDocument {
-  const TranscriptDocument(this.segments);
-
-  final List<TranscriptSegment> segments;
-
-  String get plainText => segments.map((segment) => segment.text).join('\n\n');
-  bool get hasTiming => segments.any((segment) => segment.startMs != null);
-
-  static TranscriptDocument fromPayload(Map<String, Object?> payload) {
-    final rawSegments = payload['segments'];
-    if (rawSegments is! List) return const TranscriptDocument([]);
-    return TranscriptDocument([
-      for (final raw in rawSegments.whereType<Map>())
-        if ((raw['text']?.toString().trim() ?? '').isNotEmpty)
-          TranscriptSegment(
-            text: raw['text']!.toString().trim(),
-            startMs: _intOrNull(raw['startMs']),
-            endMs: _intOrNull(raw['endMs']),
-            speaker: switch (raw['speaker']?.toString().trim()) {
-              final value? when value.isNotEmpty => value,
-              _ => null,
-            },
-          ),
-    ]);
-  }
-}
+export '../parsing/transcript_document.dart'
+    show TranscriptDocument, TranscriptSegment;
 
 final class EpisodeExtrasRepository {
   EpisodeExtrasRepository(this._database, this._network, this._privateFeeds);
@@ -123,9 +84,8 @@ final class EpisodeExtrasRepository {
     )..where((row) => row.episodeId.equals(episodeId))).get();
     if (rows.isEmpty) return null;
     rows.sort((left, right) {
-      final type = _transcriptPriority(
-        left.mimeType,
-      ).compareTo(_transcriptPriority(right.mimeType));
+      final type = _transcriptPriority(left.mimeType)
+          .compareTo(_transcriptPriority(right.mimeType));
       return type == 0 ? left.url.compareTo(right.url) : type;
     });
     final selected = rows.firstWhere(
@@ -133,9 +93,9 @@ final class EpisodeExtrasRepository {
       orElse: () => rows.first,
     );
     final freshAfter = DateTime.now().toUtc().subtract(const Duration(days: 7));
-    final cached = _decodeCachedTranscript(selected.content);
+    final cached = decodeCachedTranscript(selected.content);
     if (cached != null &&
-        selected.content?.startsWith(_transcriptCachePrefix) == true &&
+        selected.content?.startsWith(transcriptCachePrefix) == true &&
         selected.fetchedAt?.isAfter(freshAfter) == true) {
       return cached;
     }
@@ -159,27 +119,19 @@ final class EpisodeExtrasRepository {
       rethrow;
     }
     final transcript = TranscriptDocument.fromPayload(payload);
-    final content = '$_transcriptCachePrefix${jsonEncode(payload)}';
-    final updated =
-        await (_database.update(
-          _database.transcripts,
-        )..where((row) => row.id.equals(selected.id))).write(
-          TranscriptsCompanion(
-            content: Value(content),
-            fetchedAt: Value(DateTime.now().toUtc()),
-          ),
-        );
-    if (updated > 0) {
-      final feed = await _database.feedById(episode.feedId);
-      await _database.indexSearchItem(
-        entityId: episode.id,
-        kind: 'episode',
-        title: episode.title,
-        body:
-            '${html_parser.parseFragment(episode.description ?? '').text ?? ''} ${transcript.plainText}',
-        feedTitle: feed?.title ?? '',
-      );
-    }
+    final content = '$transcriptCachePrefix${jsonEncode(payload)}';
+    await _database.transaction(() async {
+      final updated =
+          await (_database.update(
+            _database.transcripts,
+          )..where((row) => row.id.equals(selected.id))).write(
+            TranscriptsCompanion(
+              content: Value(content),
+              fetchedAt: Value(DateTime.now().toUtc()),
+            ),
+          );
+      if (updated > 0) await _database.indexEpisodeTranscript(episodeId);
+    });
     return transcript;
   }
 
@@ -219,22 +171,6 @@ final class EpisodeExtrasRepository {
     if (type.contains('srt')) return 2;
     if (type.startsWith('text/')) return 3;
     return 4;
-  }
-}
-
-TranscriptDocument? _decodeCachedTranscript(String? content) {
-  final value = content?.trim();
-  if (value == null || value.isEmpty) return null;
-  if (!value.startsWith(_transcriptCachePrefix)) {
-    return TranscriptDocument([TranscriptSegment(text: value)]);
-  }
-  try {
-    final decoded = jsonDecode(value.substring(_transcriptCachePrefix.length));
-    return decoded is Map
-        ? TranscriptDocument.fromPayload(decoded.cast<String, Object?>())
-        : null;
-  } on Object {
-    return null;
   }
 }
 
@@ -280,7 +216,9 @@ Map<String, Object?> _parseTranscriptPayload((String, String?, String) input) {
       final startMs = _timestampMs(timing.first);
       if (text.isEmpty || startMs == null) continue;
       final segment = <String, Object?>{'text': text, 'startMs': startMs};
-      final endMs = _timestampMs(timing.last.split(RegExp(r'\s+')).first);
+      final endMs = _timestampMs(
+        timing.last.trim().split(RegExp(r'\s+')).first,
+      );
       if (endMs != null) segment['endMs'] = endMs;
       segments.add(segment);
     }
@@ -340,9 +278,4 @@ int? _timestampMs(String value) {
     return null;
   }
   return ((hours * 3600 + minutes * 60 + seconds) * 1000).round();
-}
-
-int? _intOrNull(Object? value) {
-  if (value is int) return value;
-  return int.tryParse('$value');
 }

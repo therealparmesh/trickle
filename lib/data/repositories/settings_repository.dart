@@ -55,6 +55,8 @@ final class SettingsRepository {
     return _write(_refreshKey, value.name);
   }
 
+  Future<bool> remoteImages() async =>
+      _parseBool(await _read(_remoteImagesKey), true);
   Stream<bool> watchRemoteImages() => _watchBool(_remoteImagesKey, true);
   Future<void> setRemoteImages(bool value) =>
       _write(_remoteImagesKey, '$value');

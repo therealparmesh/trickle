@@ -2,7 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -16,6 +16,7 @@ import '../../core/youtube_support.dart';
 import '../../data/database/app_database.dart';
 import '../../features/player/trickle_audio_handler.dart';
 import '../../features/video/video_session.dart';
+import '../../features/video/web_video_observer.dart';
 import 'common.dart';
 import 'design_system.dart';
 
@@ -37,29 +38,27 @@ class _VideoPlayerHostState extends ConsumerState<VideoPlayerHost>
   StreamSubscription<int>? _mediaPlaybackIntentSubscription;
   late final TrickleAudioHandler _audioHandler;
   Future<void> _navigationTail = Future<void>.value();
-  String? _loadedArticleId;
-  Uri? _loadedUri;
-  int? _loadedIntentRevision;
+  VideoSession? _loadedSession;
   Uri? _activeRequestUri;
   Timer? _loadTimeout;
   Timer? _playerMessageTimer;
   int _sessionGeneration = 0;
   int _controllerToken = 0;
   int _videoObserverToken = 0;
-  int _activeVideoObserverToken = 0;
   int _lastVideoStateRevision = 0;
   int _videoControlRevision = 0;
   int _progress = 0;
   bool _pageLoaded = false;
-  bool _ready = false;
-  bool _videoPlaying = false;
-  bool _videoBuffering = false;
+  ({bool playing, bool buffering})? _playback;
+  bool get _ready => _playback != null;
+  bool get _videoPlaying => _playback?.playing ?? false;
+  bool get _videoBuffering => _playback?.buffering ?? false;
   bool _pausedForBackground = false;
   bool _requestingPictureInPicture = false;
   bool _pictureInPictureBackgrounded = false;
   Timer? _playbackReplyTimeout;
   bool _awaitingPictureInPictureResume = false;
-  _VideoEvent? _lastObservedPlayback;
+  WebVideoEvent? _lastObservedPlayback;
   Timer? _pictureInPictureRequestTimeout;
   AppLifecycleState _lifecycleState =
       WidgetsBinding.instance.lifecycleState ?? AppLifecycleState.resumed;
@@ -100,7 +99,7 @@ class _VideoPlayerHostState extends ConsumerState<VideoPlayerHost>
     _clearPlayerMessage();
     _pictureInPictureRequestTimeout?.cancel();
     _clearPlaybackReply();
-    final intent = _loadedIntentRevision;
+    final intent = _loadedSession?.intentRevision;
     if (intent != null) {
       unawaited(
         _audioHandler.endWebVideoPlayback(intent).catchError((Object _) {}),
@@ -169,15 +168,11 @@ class _VideoPlayerHostState extends ConsumerState<VideoPlayerHost>
         }
       });
     } else if (session != null &&
-        (session.articleId != _loadedArticleId ||
-            session.playbackUri != _loadedUri ||
-            session.intentRevision != _loadedIntentRevision)) {
+        session.playbackIdentity != _loadedSession?.playbackIdentity) {
       // Reserve this session before scheduling the load. A controller startup
       // failure must leave a stable retry state instead of scheduling itself
       // again on every rebuild.
-      _loadedArticleId = session.articleId;
-      _loadedUri = session.playbackUri;
-      _loadedIntentRevision = session.intentRevision;
+      _loadedSession = session;
       final generation = ++_sessionGeneration;
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) unawaited(_load(session, generation: generation));
@@ -560,9 +555,8 @@ class _VideoPlayerHostState extends ConsumerState<VideoPlayerHost>
                       session.title,
                       maxLines: 2,
                       overflow: TextOverflow.ellipsis,
-                      style: Theme.of(
-                        context,
-                      ).textTheme.titleSmall?.copyWith(height: 1.2),
+                      style: Theme.of(context).textTheme.titleSmall
+                          ?.copyWith(height: 1.2),
                     ),
                     const SizedBox(height: AppSpacing.xs),
                     Text(
@@ -710,32 +704,24 @@ class _VideoPlayerHostState extends ConsumerState<VideoPlayerHost>
     Uri? uri,
     int controllerToken,
   ) async {
-    if (!_isCurrentController(controller, controllerToken) ||
-        ref.read(videoSessionProvider) == null ||
-        !_isActivePlaybackUri(uri)) {
-      return;
-    }
+    bool isCurrentPage() =>
+        _isCurrentController(controller, controllerToken) &&
+        ref.read(videoSessionProvider) != null &&
+        _isActivePlaybackUri(uri);
+    if (!isCurrentPage()) return;
     try {
       await controller.runJavaScript(
-        _videoPresentationObserver(_activeVideoObserverToken),
+        webVideoObserverScript(_videoObserverToken),
       );
     } on Object {
       // Foreground playback remains usable if state observation is blocked.
     }
-    if (!_isCurrentController(controller, controllerToken) ||
-        ref.read(videoSessionProvider) == null ||
-        !_isActivePlaybackUri(uri)) {
-      return;
-    }
+    if (!isCurrentPage()) return;
     final session = ref.read(videoSessionProvider)!;
     if (shouldPauseVideoForLifecycle(_lifecycleState, session.presentation)) {
       await _pauseForBackground();
     }
-    if (!_isCurrentController(controller, controllerToken) ||
-        ref.read(videoSessionProvider) == null ||
-        !_isActivePlaybackUri(uri)) {
-      return;
-    }
+    if (!isCurrentPage()) return;
     setState(() {
       _progress = 100;
       _pageLoaded = true;
@@ -758,7 +744,7 @@ class _VideoPlayerHostState extends ConsumerState<VideoPlayerHost>
     _activeRequestUri = requestUri;
     _source = selectedSource;
     _videoControlRevision++;
-    _activeVideoObserverToken = ++_videoObserverToken;
+    _videoObserverToken++;
     _lastVideoStateRevision = 0;
     _loadTimeout?.cancel();
     _clearPlayerMessage();
@@ -769,9 +755,7 @@ class _VideoPlayerHostState extends ConsumerState<VideoPlayerHost>
       setState(() {
         _progress = 0;
         _pageLoaded = false;
-        _ready = false;
-        _videoPlaying = false;
-        _videoBuffering = false;
+        _playback = null;
         _requestingPictureInPicture = false;
         _error = null;
       });
@@ -810,9 +794,8 @@ class _VideoPlayerHostState extends ConsumerState<VideoPlayerHost>
           if (selectedSource == VideoPlaybackSource.directMedia) {
             // WebKit can render a raw media URL in a native document without
             // a scriptable video element. Use a regular HTML5 player instead.
-            final source = const HtmlEscape(
-              HtmlEscapeMode.attribute,
-            ).convert(requestUri.toString());
+            final source = const HtmlEscape(HtmlEscapeMode.attribute)
+                .convert(requestUri.toString());
             await controller.loadHtmlString('''
 <!doctype html>
 <html lang="en">
@@ -892,9 +875,7 @@ class _VideoPlayerHostState extends ConsumerState<VideoPlayerHost>
     _pictureInPictureRequestTimeout = null;
     setState(() {
       _pageLoaded = false;
-      _ready = false;
-      _videoPlaying = false;
-      _videoBuffering = false;
+      _playback = null;
       _requestingPictureInPicture = false;
       _error = message;
     });
@@ -914,19 +895,15 @@ class _VideoPlayerHostState extends ConsumerState<VideoPlayerHost>
     _clearPlayerMessage();
     _pictureInPictureRequestTimeout?.cancel();
     _pictureInPictureRequestTimeout = null;
-    _loadedArticleId = null;
-    _loadedUri = null;
-    _loadedIntentRevision = null;
+    _loadedSession = null;
     _activeRequestUri = null;
     _pageLoaded = false;
-    _ready = false;
-    _videoPlaying = false;
-    _videoBuffering = false;
+    _playback = null;
     _pausedForBackground = false;
     _requestingPictureInPicture = false;
     _pictureInPictureBackgrounded = false;
     _clearPlaybackReply();
-    _activeVideoObserverToken = ++_videoObserverToken;
+    _videoObserverToken++;
     _lastVideoStateRevision = 0;
     _source = VideoPlaybackSource.privacyWrapper;
     _error = null;
@@ -1008,10 +985,10 @@ class _VideoPlayerHostState extends ConsumerState<VideoPlayerHost>
         ref.read(videoSessionProvider) == null) {
       return;
     }
-    final event = _decodeVideoEvent(message.message);
+    final event = WebVideoEvent.decode(message.message);
     if (event == null ||
         !shouldAcceptVideoStateRevision(
-          activeObserverToken: _activeVideoObserverToken,
+          activeObserverToken: _videoObserverToken,
           lastRevision: _lastVideoStateRevision,
           observerToken: event.observerToken,
           revision: event.revision,
@@ -1022,14 +999,12 @@ class _VideoPlayerHostState extends ConsumerState<VideoPlayerHost>
     _lastVideoStateRevision = event.revision;
     switch (event.state) {
       case 'pip-start':
+      case 'pip-request-succeeded':
         _completePictureInPictureRequest();
         _markPictureInPictureActive();
       case 'pip-active':
         _completePictureInPictureRequest();
         _pictureInPictureBackgrounded = false;
-        _markPictureInPictureActive();
-      case 'pip-request-succeeded':
-        _completePictureInPictureRequest();
         _markPictureInPictureActive();
       case 'pip-request-failed':
         _completePictureInPictureRequest(showUnavailable: true);
@@ -1061,7 +1036,7 @@ class _VideoPlayerHostState extends ConsumerState<VideoPlayerHost>
     }
   }
 
-  void _applyVideoPlaybackEvent(_VideoEvent event) {
+  void _applyVideoPlaybackEvent(WebVideoEvent event) {
     if (_lifecycleState == AppLifecycleState.detached) return;
     final session = ref.read(videoSessionProvider);
     if (session == null) return;
@@ -1128,60 +1103,18 @@ class _VideoPlayerHostState extends ConsumerState<VideoPlayerHost>
     _lastObservedPlayback = null;
   }
 
-  _VideoEvent? _decodeVideoEvent(String message) {
-    try {
-      final value = jsonDecode(message);
-      if (value is! Map) return null;
-      final state = value['state'];
-      final url = value['url'];
-      final observerToken = value['observerToken'];
-      final revision = value['revision'];
-      if (state is! String ||
-          url is! String ||
-          observerToken is! int ||
-          revision is! int) {
-        return null;
-      }
-      final sourceUri = Uri.tryParse(url);
-      if (sourceUri == null) return null;
-      final playing = value['playing'];
-      final buffering = value['buffering'];
-      final controlRevision = value['controlRevision'];
-      if ((state == 'video-state' || state == 'pip-resume-result') &&
-          (playing is! bool || buffering is! bool)) {
-        return null;
-      }
-      return _VideoEvent(
-        state: state,
-        sourceUri: sourceUri,
-        observerToken: observerToken,
-        revision: revision,
-        playing: playing == true,
-        buffering: buffering == true,
-        backgrounded: value['backgrounded'] == true,
-        controlRevision: controlRevision is int ? controlRevision : null,
-      );
-    } on FormatException {
-      return null;
-    }
-  }
-
   void _updateVideoPlayback({required bool playing, required bool buffering}) {
     if (!mounted ||
-        (_ready &&
-            _pageLoaded &&
+        (_pageLoaded &&
             _error == null &&
-            _videoPlaying == playing &&
-            _videoBuffering == buffering)) {
+            _playback == (playing: playing, buffering: buffering))) {
       return;
     }
     _loadTimeout?.cancel();
     setState(() {
       _pageLoaded = true;
-      _ready = true;
       _error = null;
-      _videoPlaying = playing;
-      _videoBuffering = buffering;
+      _playback = (playing: playing, buffering: buffering);
     });
   }
 
@@ -1467,10 +1400,8 @@ class _VideoPlayerHostState extends ConsumerState<VideoPlayerHost>
   bool _isCurrentSession(VideoSession session, int generation) =>
       mounted &&
       generation == _sessionGeneration &&
-      ref.read(videoSessionProvider)?.intentRevision ==
-          session.intentRevision &&
-      ref.read(videoSessionProvider)?.articleId == session.articleId &&
-      ref.read(videoSessionProvider)?.playbackUri == session.playbackUri;
+      ref.read(videoSessionProvider)?.playbackIdentity ==
+          session.playbackIdentity;
 
   bool _isCurrentSessionGeneration(int generation) =>
       mounted &&
@@ -1495,246 +1426,6 @@ class _VideoPlayerHostState extends ConsumerState<VideoPlayerHost>
     return _videoPlaying ? _VideoPhase.playing : _VideoPhase.paused;
   }
 }
-
-String _videoPresentationObserver(int observerToken) =>
-    '''
-(() => {
-  const observerToken = $observerToken;
-  if (window.__trickleVideoObserverToken === observerToken) {
-    if (typeof window.__trickleVideoReportState === 'function') {
-      window.__trickleVideoReportState();
-    }
-    return;
-  }
-  if (typeof window.__trickleVideoObserverCleanup === 'function') {
-    window.__trickleVideoObserverCleanup();
-  }
-  window.__trickleVideoObserverToken = observerToken;
-
-  let revision = 0;
-  let lastPlaybackSignature = null;
-  const cleanups = [];
-  const send = (state, details = {}) => {
-    if (window.__trickleVideoObserverToken !== observerToken) return;
-    try {
-      window.TrickleVideoState.postMessage(JSON.stringify(Object.assign({
-        state: state,
-        url: window.location.href,
-        observerToken: observerToken,
-        revision: ++revision,
-        backgrounded: document.visibilityState === 'hidden',
-      }, details)));
-    } catch (_) {}
-  };
-  const mode = (video) => {
-    if (video.webkitPresentationMode) return video.webkitPresentationMode;
-    return document.pictureInPictureElement === video
-        ? 'picture-in-picture'
-        : 'inline';
-  };
-  const area = (video) => {
-    const rect = video.getBoundingClientRect();
-    return Math.max(0, rect.width) * Math.max(0, rect.height);
-  };
-  const selectVideo = () => {
-    const videos = Array.from(document.querySelectorAll('video'))
-        .filter((video) => video.isConnected);
-    if (videos.length === 0) return null;
-    const pictureInPicture = videos.find(
-      (video) => mode(video) === 'picture-in-picture'
-    );
-    if (pictureInPicture) return pictureInPicture;
-    const playing = videos.filter((video) => !video.paused && !video.ended);
-    const candidates = playing.length > 0
-        ? playing
-        : videos.filter((video) => !video.ended);
-    const pool = candidates.length > 0 ? candidates : videos;
-    return pool.reduce(
-      (selected, video) => area(video) > area(selected) ? video : selected
-    );
-  };
-  const playbackDetails = (video, buffering = false) => {
-    const playing = !video.paused && !video.ended;
-    return {
-      playing: playing,
-      buffering: playing && buffering,
-    };
-  };
-  const reportState = (buffering = false, force = false) => {
-    const video = selectVideo();
-    if (!video) return;
-    const details = playbackDetails(video, buffering);
-    const signature = details.playing + ':' + details.buffering;
-    if (!force && signature === lastPlaybackSignature) return;
-    lastPlaybackSignature = signature;
-    send('video-state', details);
-  };
-  window.__trickleVideoReportState = reportState;
-
-  const observe = (video) => {
-    if (video.__trickleObservedToken === observerToken) return;
-    video.__trickleObservedToken = observerToken;
-    video.setAttribute('playsinline', '');
-    video.setAttribute('webkit-playsinline', '');
-    let inPictureInPicture = false;
-
-    const listen = (event, callback) => {
-      video.addEventListener(event, callback);
-      cleanups.push(() => video.removeEventListener(event, callback));
-    };
-
-    const updatePresentation = () => {
-      const active = mode(video) === 'picture-in-picture';
-      if (active === inPictureInPicture) return;
-      inPictureInPicture = active;
-      if (active) {
-        send('pip-start');
-        reportState();
-      } else if (video.paused) {
-        send('pip-dismissed');
-      } else {
-        send('pip-restored');
-        reportState();
-      }
-    };
-    listen('webkitpresentationmodechanged', updatePresentation);
-    listen('enterpictureinpicture', updatePresentation);
-    listen('leavepictureinpicture', updatePresentation);
-    listen('play', () => reportState(true));
-    listen('playing', () => reportState());
-    listen('pause', () => reportState());
-    listen('waiting', () => reportState(true));
-    listen('stalled', () => reportState(true));
-    listen('seeking', () => reportState(true));
-    listen('canplay', () => reportState());
-    listen('seeked', () => reportState());
-    listen('timeupdate', () => reportState());
-    listen('ended', () => reportState());
-    listen('emptied', () => reportState());
-    listen('error', () => {
-      if (selectVideo() === video) send('video-error');
-    });
-    reportState();
-  };
-  const command = (video, action, controlRevision) => {
-    if (action === 'play' || action === 'resume-after-picture-in-picture') {
-      const report = action === 'play'
-        ? () => reportState(false, true)
-        : () => send('pip-resume-result', {
-            ...playbackDetails(video), controlRevision,
-          });
-      try {
-        const result = video.play();
-        if (result && typeof result.then === 'function') {
-          result.then(report, report);
-        } else {
-          setTimeout(report, 0);
-        }
-      } catch (_) {
-        report();
-      }
-      return;
-    }
-    if (action === 'picture-in-picture') {
-      let webKitSupport = null;
-      if (typeof video.webkitSupportsPresentationMode === 'function') {
-        try {
-          webKitSupport = video.webkitSupportsPresentationMode(
-            'picture-in-picture'
-          );
-        } catch (_) {
-          webKitSupport = false;
-        }
-      }
-      if (webKitSupport === true &&
-          typeof video.webkitSetPresentationMode === 'function') {
-        try {
-          video.webkitSetPresentationMode('picture-in-picture');
-        } catch (_) {
-          send('pip-request-failed');
-        }
-        return;
-      }
-      if (webKitSupport === false) {
-        send('pip-request-failed');
-        return;
-      }
-      if (typeof video.requestPictureInPicture === 'function') {
-        try {
-          video.requestPictureInPicture().then(
-            () => send('pip-request-succeeded'),
-            () => send('pip-request-failed'),
-          );
-        } catch (_) {
-          send('pip-request-failed');
-        }
-        return;
-      }
-      send('pip-request-failed');
-    }
-  };
-  const dispatchCommand = (action, controlRevision) => {
-    if (action === 'pause') {
-      document.querySelectorAll('video').forEach((video) => video.pause());
-      setTimeout(() => reportState(), 0);
-      return;
-    }
-    const video = selectVideo();
-    if (!video) {
-      if (action === 'resume-after-picture-in-picture') {
-        send('pip-resume-result', {
-          playing: false,
-          buffering: false,
-          controlRevision,
-        });
-      } else if (action === 'play') {
-        send('video-state', {playing: false, buffering: false});
-      } else if (action === 'picture-in-picture-status') {
-        send('pip-dismissed');
-      } else if (action === 'picture-in-picture') {
-        send('pip-request-failed');
-      }
-      return;
-    }
-    if (action === 'picture-in-picture-status') {
-      const active = mode(video) === 'picture-in-picture';
-      send(active ? 'pip-active' : (
-        video.paused ? 'pip-dismissed' : 'pip-restored'
-      ));
-      return;
-    }
-    command(video, action, controlRevision);
-    if (action === 'play' || action === 'resume-after-picture-in-picture') return;
-    setTimeout(() => reportState(), 0);
-    setTimeout(() => reportState(), 250);
-  };
-  const receiveCommand = (event) => {
-    const action = event.data && event.data.__trickleVideoCommand;
-    if (action === 'play' || action === 'pause' ||
-        action === 'picture-in-picture' ||
-        action === 'resume-after-picture-in-picture' ||
-        action === 'picture-in-picture-status') {
-      dispatchCommand(action, event.data.controlRevision);
-    }
-  };
-  window.addEventListener('message', receiveCommand);
-  cleanups.push(() => window.removeEventListener('message', receiveCommand));
-  const scan = (root) => {
-    if (root instanceof HTMLVideoElement) observe(root);
-    if (root.querySelectorAll) root.querySelectorAll('video').forEach(observe);
-  };
-  scan(document);
-  const mutationObserver = new MutationObserver((changes) => {
-    changes.forEach((change) => change.addedNodes.forEach(scan));
-  });
-  mutationObserver.observe(document, {childList: true, subtree: true});
-  window.__trickleVideoObserverCleanup = () => {
-    mutationObserver.disconnect();
-    cleanups.splice(0).forEach((cleanup) => cleanup());
-  };
-  reportState();
-})();
-''';
 
 final class _VideoThumbnail extends ConsumerWidget {
   const _VideoThumbnail({required this.articleId, required this.width});
@@ -1887,28 +1578,6 @@ double videoMiniPlayerHeight(BuildContext context) {
 }
 
 enum _VideoPhase { loading, buffering, playing, paused, error }
-
-final class _VideoEvent {
-  const _VideoEvent({
-    required this.state,
-    required this.sourceUri,
-    required this.observerToken,
-    required this.revision,
-    required this.playing,
-    required this.buffering,
-    required this.backgrounded,
-    required this.controlRevision,
-  });
-
-  final String state;
-  final Uri sourceUri;
-  final int observerToken;
-  final int revision;
-  final bool playing;
-  final bool buffering;
-  final bool backgrounded;
-  final int? controlRevision;
-}
 
 extension on _VideoPhase {
   String get label => switch (this) {

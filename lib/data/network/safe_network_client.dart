@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -8,6 +7,7 @@ import 'package:dio/io.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 
 import '../../core/constants.dart';
+import '../../core/document_text.dart';
 import '../../core/errors.dart';
 import '../../core/url_identity.dart';
 
@@ -30,7 +30,11 @@ final class NetworkDocument {
 
   String get text {
     if (bytes.isEmpty) return '';
-    return utf8.decode(bytes, allowMalformed: true);
+    return decodeDocumentText(
+      bytes,
+      contentType: header('content-type'),
+      allowMalformed: true,
+    );
   }
 
   String? header(String name) => headers[name.toLowerCase()];
@@ -51,8 +55,10 @@ abstract interface class NetworkWebSocket {
   Future<void> close();
 }
 
-typedef NetworkWebSocketConnector =
-    Future<NetworkWebSocket> Function(Uri uri, Duration timeout);
+typedef NetworkWebSocketConnector = Future<NetworkWebSocket> Function(
+  Uri uri,
+  Duration timeout,
+);
 
 final class _IoNetworkWebSocket implements NetworkWebSocket {
   _IoNetworkWebSocket(this._socket, this._client);
@@ -112,8 +118,7 @@ final class SafeNetworkClient {
         headers: {
           'User-Agent':
               'trickle/${package.version} (${Platform.operatingSystem}; podcast and RSS reader)',
-          'Accept':
-              'application/rss+xml, application/atom+xml, application/feed+json, application/json, text/xml, application/xml, text/html;q=0.8, */*;q=0.2',
+          'Accept': 'application/rss+xml, application/atom+xml, application/feed+json, application/json, text/xml, application/xml, text/html;q=0.8, */*;q=0.2',
         },
       ),
     );
@@ -509,9 +514,8 @@ HttpClient _pinnedHttpClient() {
   // directly; it does not implement HTTP proxy tunneling.
   client.findProxy = (_) => 'DIRECT';
   client.connectionFactory = (uri, proxyHost, proxyPort) async {
-    final addresses = await InternetAddress.lookup(
-      uri.host,
-    ).timeout(AppConstants.networkConnectionTimeout);
+    final addresses = await InternetAddress.lookup(uri.host)
+        .timeout(AppConstants.networkConnectionTimeout);
     if (addresses.isEmpty || addresses.any(isPrivateOrReservedAddress)) {
       throw const SocketException('Unsafe server address');
     }

@@ -8,6 +8,19 @@ import 'package:trickle/core/errors.dart';
 import 'package:trickle/data/network/safe_network_client.dart';
 
 void main() {
+  test('decodes feed text using the HTTP charset or XML declaration', () {
+    String decode(String source, String type) => NetworkDocument(
+      url: Uri.parse('https://example.test/feed'),
+      statusCode: 200,
+      bytes: Uint8List.fromList(source.codeUnits),
+      headers: {'content-type': type},
+    ).text;
+    const title = '<title>Café</title>';
+    expect(decode(title, 'application/xml; charset="iso-8859-1"'), title);
+    const xml = '<?xml version="1.0" encoding="ISO-8859-1"?>$title';
+    expect(decode(xml, 'application/rss+xml'), xml);
+  });
+
   test('streaming limit stops a response without a content length', () async {
     final adapter = _FakeAdapter((_, _) async {
       return ResponseBody(

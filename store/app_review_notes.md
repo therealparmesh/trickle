@@ -25,10 +25,10 @@ Podcasts support background and Lock Screen playback. Web-video background audio
 
 ## Private feeds
 
-Private-feed support is optional and is not required for review. Credentials entered by the user are stored in the device Keychain or Keystore and are sent only to the selected feed or media host. No private-feed credentials are provided with the review build.
+Private-feed support is optional and is not required for review. Credentials entered by the user are stored in the device Keychain or Keystore and are sent only to the selected feed or media host. After a restore, choose Update private access in feed settings to reconnect.
 
 ## Content
 
-trickle is a general-purpose app for user-selected content. Podcast search uses Apple's public catalog. Public YouTube URLs resolve to YouTube Atom feeds. Videos play in an embedded web player that falls back to the official feed URL if needed. Nostr profile feeds request signed public events and verify them on the device. trickle does not host or sell third-party content. Episode downloads and saved article text stay on the user's device; videos play through the embedded player.
+trickle is a general-purpose app for user-selected content. Podcast search uses Apple's public catalog. YouTube channel URLs resolve to Atom feeds. Videos play in an embedded web player that falls back to the official feed URL if needed. Nostr profile feeds request signed public events and verify them on the device. trickle does not host or sell third-party content. Episode downloads and saved article text stay on the user's device; videos play through the embedded player.
 
 The App Store screenshots contain only the fictional “Neon Dispatch” podcast and “Field Notes” feed. Their titles, descriptions, articles, and artwork were created specifically for trickle and are owned by the developer; no third-party content or branding appears in the screenshots.

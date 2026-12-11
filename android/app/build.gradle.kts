@@ -15,7 +15,7 @@ if (keystorePropertiesFile.exists()) {
 
 android {
     namespace = "com.parmscript.trickle"
-    compileSdk = 36
+    compileSdk = 37
     ndkVersion = flutter.ndkVersion
 
     compileOptions {
@@ -27,7 +27,7 @@ android {
     defaultConfig {
         applicationId = "com.parmscript.trickle"
         minSdk = 24
-        targetSdk = 36
+        targetSdk = 37
         versionCode = flutter.versionCode
         versionName = flutter.versionName
     }
@@ -68,5 +68,13 @@ flutter {
 }
 
 dependencies {
+    implementation("androidx.core:core-ktx:1.19.1")
+    constraints {
+        implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.11.1") {
+            because("The older transitive lint checks cannot run on AGP 9.5")
+        }
+    }
+    testImplementation("junit:junit:4.13.2")
+    testImplementation("org.robolectric:robolectric:4.18.1")
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.5")
 }

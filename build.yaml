@@ -1,0 +1,7 @@
+targets:
+  $default:
+    builders:
+      drift_dev:
+        options:
+          # The app uses Drift's table API, shared by both supported generators.
+          generate_manager: false

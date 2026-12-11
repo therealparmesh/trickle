@@ -1,6 +1,8 @@
 import 'dart:async';
+import 'dart:isolate';
+import 'dart:ui' show IsolateNameServer;
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter/services.dart';
 import 'package:go_router/go_router.dart';
@@ -29,6 +31,8 @@ class _TrickleAppState extends ConsumerState<TrickleApp>
   late final IncomingShareService _incomingShares;
   late final GoRouter _router = createRouter(navigatorKey: _navigatorKey);
   DateTime? _lastForegroundRefresh;
+  final _backgroundUpdates = ReceivePort();
+  bool _registeredBackgroundUpdates = false;
   bool _checkShareAgain = false;
   bool _checkingShare = false;
 
@@ -38,6 +42,13 @@ class _TrickleAppState extends ConsumerState<TrickleApp>
     _incomingShares = IncomingShareService(
       onAvailable: () => unawaited(_openPendingShare()),
     );
+    _registeredBackgroundUpdates = IsolateNameServer.registerPortWithName(
+      _backgroundUpdates.sendPort,
+      backgroundDatabaseUpdatePort,
+    );
+    _backgroundUpdates.listen((_) {
+      unawaited(widget.sync.resumeMaintenance().catchError((Object _) {}));
+    });
     WidgetsBinding.instance.addObserver(this);
   }
 
@@ -72,6 +83,10 @@ class _TrickleAppState extends ConsumerState<TrickleApp>
 
   @override
   void dispose() {
+    if (_registeredBackgroundUpdates) {
+      IsolateNameServer.removePortNameMapping(backgroundDatabaseUpdatePort);
+    }
+    _backgroundUpdates.close();
     WidgetsBinding.instance.removeObserver(this);
     _incomingShares.dispose();
     _router.dispose();
@@ -108,16 +123,15 @@ class _TrickleAppState extends ConsumerState<TrickleApp>
     try {
       do {
         _checkShareAgain = false;
-        final input = feedInputFromSharedText(
-          await _incomingShares.takePendingText(),
-        );
+        final text = await _incomingShares.takePendingText();
+        if (text != null) _checkShareAgain = true;
+        final input = feedInputFromSharedText(text);
         final context = _navigatorKey.currentContext;
         if (input != null && mounted && context != null && context.mounted) {
           await showDialog<void>(
             context: context,
             builder: (_) => AddFeedDialog(initialInput: input),
           );
-          _checkShareAgain = true;
         }
       } while (mounted && _checkShareAgain);
     } on MissingPluginException {

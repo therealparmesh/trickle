@@ -332,9 +332,8 @@ final class ArticleRepository {
     final fallback = await sanitizeContent(
       content?.isNotEmpty == true
           ? content!
-          : const HtmlEscape(
-              HtmlEscapeMode.element,
-            ).convert(article.summary ?? ''),
+          : const HtmlEscape(HtmlEscapeMode.element)
+                .convert(article.summary ?? ''),
       article.canonicalUrl,
     );
     return ExtractedArticle(

@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../app/app_providers.dart';
@@ -164,9 +164,8 @@ class _EpisodeBodyState extends ConsumerState<_EpisodeBody> {
                     Text(
                       metadata,
                       textAlign: wide ? TextAlign.start : TextAlign.center,
-                      style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                        color: AppConstants.secondaryText,
-                      ),
+                      style: Theme.of(context).textTheme.bodySmall
+                          ?.copyWith(color: AppConstants.secondaryText),
                     ),
                   ],
                   if (progressFraction != null) ...[
@@ -179,9 +178,8 @@ class _EpisodeBodyState extends ConsumerState<_EpisodeBody> {
                     const SizedBox(height: AppSpacing.sm),
                     Text(
                       '${formatDuration(Duration(milliseconds: position))} played · ${formatDuration(Duration(milliseconds: duration - position))} remaining',
-                      style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                        color: AppConstants.secondaryText,
-                      ),
+                      style: Theme.of(context).textTheme.bodySmall
+                          ?.copyWith(color: AppConstants.secondaryText),
                     ),
                   ],
                   const SizedBox(height: AppSpacing.lg),

@@ -2,7 +2,7 @@ import 'dart:async';
 import 'dart:math' as math;
 import 'dart:ui' as ui;
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter/rendering.dart';
 
 /// Carries the root route's visibility across the shell's nested Navigator.
@@ -46,17 +46,16 @@ class _NavigationGlitchState extends State<NavigationGlitch>
   static const _maxCapturePixelRatio = 1.5;
   static const _shaderAsset = 'packages/animated_glitch/shader/glitch.frag';
 
-  final _captureBoundaryKey = GlobalKey();
+  final _snapshot = SnapshotController();
+  late final _painter = _GlitchPainter(_animation);
   late final _random = widget.random ?? math.Random();
   late final _animation = AnimationController(
     vsync: this,
     duration: NavigationGlitch.duration,
   )..addStatusListener(_handleAnimationStatus);
-  ui.Image? _snapshot;
-  ui.FragmentShader? _shader;
   bool _visible = false;
   bool _pending = false;
-  int _captureGeneration = 0;
+  bool _starting = false;
   ModalRoute<dynamic>? _route;
   ModalRoute<dynamic>? _shellRoute;
 
@@ -83,15 +82,15 @@ class _NavigationGlitchState extends State<NavigationGlitch>
 
   @override
   void didChangeAccessibilityFeatures() {
-    if (_reduceMotion) _cancelEffect(rebuild: true);
+    if (_reduceMotion) _cancelEffect();
   }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
-      _scheduleCapture();
+      unawaited(_scheduleCapture());
     } else {
-      _cancelEffect(rebuild: true, keepPending: true);
+      _cancelEffect(keepPending: true);
     }
   }
 
@@ -118,7 +117,7 @@ class _NavigationGlitchState extends State<NavigationGlitch>
       // Choose once on arrival, not again while waiting for the final frame.
       _pending = _random.nextInt(4) == 0;
     }
-    _scheduleCapture();
+    unawaited(_scheduleCapture());
   }
 
   void _listenToRoutes({required bool add}) {
@@ -134,156 +133,115 @@ class _NavigationGlitchState extends State<NavigationGlitch>
   }
 
   void _handleRouteAnimationStatus(AnimationStatus status) {
-    _scheduleCapture();
+    unawaited(_scheduleCapture());
   }
 
-  void _scheduleCapture() {
-    if (!mounted || !_pending || _snapshot != null || !_canCapture) return;
-    unawaited(_captureRoute(++_captureGeneration));
-  }
-
-  Future<void> _captureRoute(int generation, {bool retry = true}) async {
-    if (!mounted || generation != _captureGeneration) return;
-
-    ui.Image? capturedImage;
-    try {
-      // Shader loading can outlast the first layout. Capture only afterward so
-      // the overlay never replays a frame from before the shader was ready.
-      final program = _shader == null
-          ? await ui.FragmentProgram.fromAsset(_shaderAsset)
-          : null;
-      WidgetsBinding.instance.ensureVisualUpdate();
-      await WidgetsBinding.instance.endOfFrame;
-      if (!mounted || generation != _captureGeneration || !_canCapture) {
-        return;
-      }
-      final renderObject = _captureBoundaryKey.currentContext
-          ?.findRenderObject();
-      if (renderObject is! RenderRepaintBoundary) {
-        _pending = false;
-        return;
-      }
-      capturedImage = renderObject.toImageSync(
-        pixelRatio: math.min(
-          MediaQuery.devicePixelRatioOf(context),
-          _maxCapturePixelRatio,
-        ),
-      );
-      if (program != null) _shader ??= program.fragmentShader();
-    } on Object {
-      capturedImage?.dispose();
-      if (!mounted || generation != _captureGeneration) return;
-      if (retry) {
-        unawaited(_captureRoute(generation, retry: false));
-      } else {
-        _pending = false;
-      }
+  Future<void> _scheduleCapture() async {
+    if (!mounted ||
+        !_pending ||
+        !_canCapture ||
+        _starting ||
+        _snapshot.allowSnapshotting) {
       return;
     }
-
-    setState(() => _snapshot = capturedImage);
-    // Start the clock only after the overlay's first frame has been painted.
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted && generation == _captureGeneration) {
-        unawaited(_animation.forward(from: 0));
+    _starting = true;
+    try {
+      if (_painter.shader == null) {
+        final program = await ui.FragmentProgram.fromAsset(_shaderAsset);
+        if (!mounted) return;
+        _painter.shader = program.fragmentShader();
       }
-    });
+      // The nested and root routes must both have painted their final layout.
+      WidgetsBinding.instance.ensureVisualUpdate();
+      await WidgetsBinding.instance.endOfFrame;
+      if (!mounted || !_pending || !_canCapture) return;
+      _snapshot.allowSnapshotting = true;
+      unawaited(_animation.forward(from: 0));
+    } on Object {
+      if (mounted) _cancelEffect();
+    } finally {
+      _starting = false;
+    }
   }
 
   void _handleAnimationStatus(AnimationStatus status) {
-    if (status == AnimationStatus.completed) _finishEffect();
+    if (status == AnimationStatus.completed) _cancelEffect();
   }
 
-  void _finishEffect() {
-    if (!mounted) return;
-    _pending = false;
-    _animation.reset();
-    final image = _snapshot;
-    setState(() => _snapshot = null);
-    if (image != null) _disposeAfterFrame(image);
-  }
-
-  void _cancelEffect({bool rebuild = false, bool keepPending = false}) {
+  void _cancelEffect({bool keepPending = false}) {
     if (!keepPending) _pending = false;
-    _captureGeneration++;
-    _animation
-      ..stop()
-      ..reset();
-    final image = _snapshot;
-    if (image != null && rebuild && mounted) {
-      setState(() => _snapshot = null);
-    } else {
-      _snapshot = null;
-    }
-    if (image != null) _disposeAfterFrame(image);
-  }
-
-  void _disposeAfterFrame(ui.Image image) {
-    WidgetsBinding.instance.addPostFrameCallback((_) => image.dispose());
+    _snapshot.allowSnapshotting = false;
+    _animation.reset();
   }
 
   @override
   void dispose() {
-    _captureGeneration++;
     WidgetsBinding.instance.removeObserver(this);
     _listenToRoutes(add: false);
+    _painter.dispose();
+    _snapshot.dispose();
     _animation.dispose();
-    _shader?.dispose();
-    _snapshot?.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
-    final snapshot = _snapshot;
-    final shader = _shader;
-    return Stack(
-      fit: StackFit.expand,
-      children: [
-        RepaintBoundary(key: _captureBoundaryKey, child: widget.child),
-        if (snapshot != null && shader != null)
-          Positioned.fill(
-            child: ExcludeSemantics(
-              child: IgnorePointer(
-                child: CustomPaint(
-                  key: const ValueKey('navigation-glitch-overlay'),
-                  painter: _GlitchPainter(
-                    image: snapshot,
-                    shader: shader,
-                    animation: _animation,
-                  ),
-                ),
-              ),
-            ),
-          ),
-      ],
+    final media = MediaQuery.of(context);
+    return MediaQuery(
+      data: media.copyWith(
+        devicePixelRatio: math.min(
+          media.devicePixelRatio,
+          _maxCapturePixelRatio,
+        ),
+      ),
+      child: SnapshotWidget(
+        controller: _snapshot,
+        mode: SnapshotMode.permissive,
+        autoresize: true,
+        painter: _painter,
+        child: MediaQuery(data: media, child: widget.child),
+      ),
     );
   }
 }
 
-final class _GlitchPainter extends CustomPainter {
-  _GlitchPainter({
-    required this.image,
-    required this.shader,
-    required this.animation,
-  }) : super(repaint: animation);
+final class _GlitchPainter extends SnapshotPainter {
+  _GlitchPainter(this.animation) {
+    animation.addListener(notifyListeners);
+  }
 
   static const _distortionLevel = 0.018;
   static const _colorChannelLevel = 0.006;
   static const _glitchChance = 100.0;
   static const _glitchSlices = 4.0;
 
-  final ui.Image image;
-  final ui.FragmentShader shader;
+  ui.FragmentShader? shader;
   final Animation<double> animation;
 
   @override
-  void paint(Canvas canvas, Size size) {
+  void paint(
+    PaintingContext context,
+    Offset offset,
+    Size size,
+    PaintingContextCallback painter,
+  ) => painter(context, offset);
+
+  @override
+  void paintSnapshot(
+    PaintingContext context,
+    Offset offset,
+    Size size,
+    ui.Image image,
+    Size sourceSize,
+    double pixelRatio,
+  ) {
+    final effect = shader!;
+    final canvas = context.canvas;
     final elapsedSeconds =
         animation.value *
         NavigationGlitch.duration.inMicroseconds /
         Duration.microsecondsPerSecond;
-    shader
+    effect
       ..setFloat(0, elapsedSeconds)
       ..setFloat(1, size.width)
       ..setFloat(2, size.height)
@@ -298,10 +256,20 @@ final class _GlitchPainter extends CustomPainter {
       ..setFloat(11, _glitchSlices)
       ..setImageSampler(0, image, filterQuality: FilterQuality.medium);
 
-    canvas.drawRect(Offset.zero & size, Paint()..shader = shader);
+    canvas.save();
+    canvas.translate(offset.dx, offset.dy);
+    canvas.drawRect(Offset.zero & size, Paint()..shader = effect);
+    canvas.restore();
   }
 
   @override
   bool shouldRepaint(covariant _GlitchPainter oldDelegate) =>
-      oldDelegate.image != image || oldDelegate.shader != shader;
+      oldDelegate != this;
+
+  @override
+  void dispose() {
+    animation.removeListener(notifyListeners);
+    shader?.dispose();
+    super.dispose();
+  }
 }

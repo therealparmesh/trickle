@@ -79,6 +79,37 @@ final class TrickleAudioHandler extends BaseAudioHandler with SeekHandler {
 
   AudioSession? _session;
   Future<void>? _initialization;
+  late final Future<void> _artworkReady = _watchArtworkPreference();
+  StreamSubscription<bool>? _artworkPreference;
+  bool _remoteImages = false;
+  final _hiddenArtwork = Expando<Uri>();
+
+  Future<void> _watchArtworkPreference() async {
+    _remoteImages = await _settings.remoteImages();
+    if (_disposed) return;
+    _artworkPreference = _settings.watchRemoteImages().distinct().listen((
+      enabled,
+    ) {
+      if (_disposed || _remoteImages == enabled) return;
+      _remoteImages = enabled;
+      final current = mediaItem.value;
+      if (current != null) {
+        final updated = _applyArtworkPreference(current);
+        if (!identical(updated, current)) mediaItem.add(updated);
+      }
+      if (queue.value.isNotEmpty) _publishQueue(queue.value.toList());
+    });
+  }
+
+  MediaItem _applyArtworkPreference(MediaItem item) {
+    final original = item.artUri ?? _hiddenArtwork[item];
+    final visible = _remoteImages ? original : null;
+    if (visible == item.artUri) return item;
+    final updated = item.copyWith(artUri: visible);
+    if (original != null) _hiddenArtwork[updated] = original;
+    return updated;
+  }
+
   bool _audioServiceInitialized = false;
   Timer? _checkpointTimer;
   Timer? _playbackRecoveryTimer;
@@ -158,6 +189,7 @@ final class TrickleAudioHandler extends BaseAudioHandler with SeekHandler {
   Future<void> restoreLastPlayback() async {
     if (mediaItem.value != null || _disposed) return;
     final intent = _mediaIntentRevision;
+    await _artworkReady;
     final rows =
         await (_database.select(_database.playbackProgresses).join([
                 innerJoin(
@@ -402,6 +434,7 @@ final class TrickleAudioHandler extends BaseAudioHandler with SeekHandler {
     final current = mediaItem.value;
     if (current == null || current.duration == duration) return;
     final updated = current.copyWith(duration: duration);
+    _hiddenArtwork[updated] = _hiddenArtwork[current];
     mediaItem.add(updated);
     final index = _queueIndexes[updated.id];
     if (index != null) {
@@ -1125,7 +1158,7 @@ final class TrickleAudioHandler extends BaseAudioHandler with SeekHandler {
       });
       if (generation != _loadGeneration) return;
       _processingState = AudioProcessingState.loading;
-      mediaItem.add(item);
+      mediaItem.add(_applyArtworkPreference(item));
       if (replacingItem) {
         _position = Duration.zero;
         _duration = item.duration ?? Duration.zero;
@@ -1507,6 +1540,7 @@ final class TrickleAudioHandler extends BaseAudioHandler with SeekHandler {
     String episodeId, {
     bool standalone = false,
   }) async {
+    await _artworkReady;
     final episodes = _database.episodes;
     final feeds = _database.feeds;
     final row = await (_database.select(episodes).join([
@@ -1528,30 +1562,33 @@ final class TrickleAudioHandler extends BaseAudioHandler with SeekHandler {
     final articleId = episode.guid?.startsWith('nostr-media:') == true
         ? episode.guid!.substring('nostr-media:'.length)
         : null;
-    return MediaItem(
-      id: episode.id,
-      title: episode.title,
-      album: feed.title,
-      artist: feed.author,
-      duration: episode.durationMs == null
-          ? null
-          : Duration(milliseconds: episode.durationMs!),
-      artUri:
-          artworkUri?.scheme == 'https' && artworkUri?.host.isNotEmpty == true
-          ? artworkUri
-          : null,
-      displayDescription: episode.description,
-      playable: true,
-      extras: {
-        'feedId': episode.feedId,
-        'explicit': episode.explicit,
-        if (articleId?.isNotEmpty == true) 'articleId': articleId,
-        if (standalone) 'standalone': true,
-      },
+    return _applyArtworkPreference(
+      MediaItem(
+        id: episode.id,
+        title: episode.title,
+        album: feed.title,
+        artist: feed.author,
+        duration: episode.durationMs == null
+            ? null
+            : Duration(milliseconds: episode.durationMs!),
+        artUri:
+            artworkUri?.scheme == 'https' && artworkUri?.host.isNotEmpty == true
+            ? artworkUri
+            : null,
+        displayDescription: episode.description,
+        playable: true,
+        extras: {
+          'feedId': episode.feedId,
+          'explicit': episode.explicit,
+          if (articleId?.isNotEmpty == true) 'articleId': articleId,
+          if (standalone) 'standalone': true,
+        },
+      ),
     );
   }
 
   Future<void> _restoreQueue() async {
+    await _artworkReady;
     _publishStoredQueue(await _database.loadQueue());
   }
 
@@ -1644,6 +1681,7 @@ final class TrickleAudioHandler extends BaseAudioHandler with SeekHandler {
     List<MediaItem> items, {
     bool clearPending = false,
   }) async {
+    await _artworkReady;
     final ids = items.map((item) => item.id).toList(growable: false);
     final existing = await _database.replaceQueue(
       ids,
@@ -1662,13 +1700,15 @@ final class TrickleAudioHandler extends BaseAudioHandler with SeekHandler {
     if (_hasCurrentSource && _duration > Duration.zero) {
       final index = items.indexWhere((item) => item.id == currentId);
       if (index >= 0 && items[index].duration != _duration) {
-        items[index] = items[index].copyWith(duration: _duration);
+        final original = items[index];
+        items[index] = original.copyWith(duration: _duration);
+        _hiddenArtwork[items[index]] = _hiddenArtwork[original];
       }
     }
     _queueIndexes = {
       for (var index = 0; index < items.length; index++) items[index].id: index,
     };
-    queue.add(items);
+    queue.add(items.map(_applyArtworkPreference).toList());
   }
 
   Future<T> _serializeQueueOperation<T>(Future<T> Function() operation) {
@@ -2132,6 +2172,7 @@ final class TrickleAudioHandler extends BaseAudioHandler with SeekHandler {
     if (_disposed) return;
     final progress = _persistProgress();
     _disposed = true;
+    unawaited(_artworkPreference?.cancel());
     _cancelPendingInterruptionResume();
     _episodeSelectionGeneration++;
     _clearLoadPlaybackIntent();

@@ -6,6 +6,35 @@ import 'package:trickle/data/parsing/feed_parser.dart';
 void main() {
   const parser = FeedParser();
 
+  test(
+    'recognizes JSON feeds and resolves inherited Atom bases for podcast links',
+    () {
+      final source = Uri.parse('https://example.test/path/feed');
+      expect(
+        () => parser.parse('{"status":"ok"}', source),
+        throwsA(isA<FeedParseException>()),
+      );
+      final episode = parser
+          .parse(
+            '''<feed xmlns="http://www.w3.org/2005/Atom" xml:base="../shows/">
+      <entry xml:base="series/"><title>Episode</title>
+      <link href="entry.html" xml:base="pages/"/><link rel="enclosure" type="audio/mpeg" href="entry.mp3"/>
+      </entry></feed>''',
+            source,
+          )
+          .episodes
+          .single;
+      expect(
+        episode.webpageUrl.toString(),
+        'https://example.test/shows/series/pages/entry.html',
+      );
+      expect(
+        episode.enclosureUrl.toString(),
+        'https://example.test/shows/series/entry.mp3',
+      );
+    },
+  );
+
   test('respects declared media types before audio URL extensions', () {
     for (final attributes in [
       'type="video/mp2t"',

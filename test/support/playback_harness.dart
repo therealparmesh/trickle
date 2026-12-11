@@ -22,12 +22,13 @@ typedef PlaybackHarness = ({
 });
 
 PlaybackHarness createPlaybackHarness({
+  AppDatabase? database,
   HttpClientAdapter? adapter,
   BaseCacheManager? artworkCache,
   Stream<AudioInterruptionEvent>? interruptionEvents,
   Future<void> Function(Uri)? addressValidator,
 }) {
-  final database = AppDatabase.forTesting(NativeDatabase.memory());
+  database ??= AppDatabase.forTesting(NativeDatabase.memory());
   final dio = Dio();
   if (adapter != null) dio.httpClientAdapter = adapter;
   final network = SafeNetworkClient.forTesting(

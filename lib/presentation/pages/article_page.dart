@@ -2,7 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:markdown/markdown.dart' as markdown;
 import 'package:share_plus/share_plus.dart';
@@ -632,9 +632,8 @@ String _linkPlainText(String input) {
     caseSensitive: false,
   ).allMatches(input)) {
     output.write(
-      const HtmlEscape(
-        HtmlEscapeMode.element,
-      ).convert(input.substring(offset, match.start)),
+      const HtmlEscape(HtmlEscapeMode.element)
+          .convert(input.substring(offset, match.start)),
     );
     var url = match.group(0)!;
     var trailing = '';

@@ -1,6 +1,6 @@
 import 'dart:async';
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
@@ -187,7 +187,7 @@ class _AddFeedDialogState extends ConsumerState<AddFeedDialog> {
       actions: [
         TextButton(
           onPressed: () => Navigator.pop(context),
-          child: const Text('Cancel'),
+          child: Text(_busy ? 'Close' : 'Cancel'),
         ),
         FilledButton(
           onPressed: _busy ? null : _submit,
@@ -271,8 +271,7 @@ class _AddFeedDialogState extends ConsumerState<AddFeedDialog> {
     }
     if (candidate.userInfo.isNotEmpty) {
       setState(
-        () => _error =
-            'Remove the username and password from the URL. Use the Private feed fields instead.',
+        () => _error = 'Remove the username and password from the URL. Use the Private feed fields instead.',
       );
       return;
     }

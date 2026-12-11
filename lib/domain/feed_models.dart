@@ -32,6 +32,7 @@ final class ParsedEpisode {
     required this.title,
     required this.description,
     required this.enclosureUrl,
+    this.webpageUrl,
     required this.mimeType,
     required this.imageUrl,
     required this.publishedAt,
@@ -46,6 +47,7 @@ final class ParsedEpisode {
   final String title;
   final String? description;
   final Uri enclosureUrl;
+  final Uri? webpageUrl;
   final String? mimeType;
   final Uri? imageUrl;
   final DateTime? publishedAt;

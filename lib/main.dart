@@ -2,7 +2,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:path_provider/path_provider.dart';
@@ -66,9 +66,8 @@ final class _TrickleBootstrapState extends State<_TrickleBootstrap> {
     _runtime = firstFrame.future;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       unawaited(
-        Future<_TrickleRuntime>(
-          _createRuntime,
-        ).then(firstFrame.complete, onError: firstFrame.completeError),
+        Future<_TrickleRuntime>(_createRuntime)
+            .then(firstFrame.complete, onError: firstFrame.completeError),
       );
     });
   }

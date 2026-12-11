@@ -75,6 +75,9 @@ final class VideoSession {
   final VideoPresentation presentation;
   final String? attachmentId;
 
+  (String, Uri, int) get playbackIdentity =>
+      (articleId, playbackUri, intentRevision);
+
   VideoPlaybackSource get initialPlaybackSource =>
       youtubeVideoId(sourceUri) == null
       ? VideoPlaybackSource.directMedia

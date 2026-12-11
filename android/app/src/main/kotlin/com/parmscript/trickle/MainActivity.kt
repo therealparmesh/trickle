@@ -6,6 +6,7 @@ import android.content.Intent
 import android.content.res.Configuration
 import android.graphics.Rect
 import android.os.Build
+import android.os.Bundle
 import android.os.PowerManager
 import android.util.Rational
 import androidx.annotation.RequiresApi
@@ -16,14 +17,22 @@ import io.flutter.plugin.common.MethodChannel
 class MainActivity : AudioServiceActivity() {
     private var videoChannel: MethodChannel? = null
     private var incomingShareChannel: MethodChannel? = null
-    private var pendingSharedText: String? = null
+    private val incomingShares by lazy {
+        IncomingShareInbox(getSharedPreferences("incoming-shares", MODE_PRIVATE))
+    }
     private var pictureInPictureRequest: Int? = null
     private var pictureInPictureWasActive = false
     private var pictureInPictureExitDeferredForScreenOff = false
 
+    override fun onCreate(savedInstanceState: Bundle?) {
+        if (savedInstanceState == null && intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY == 0) {
+            captureSharedText(intent)
+        }
+        super.onCreate(savedInstanceState)
+    }
+
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
-        captureSharedText(intent)
         incomingShareChannel = MethodChannel(
             flutterEngine.dartExecutor.binaryMessenger,
             "com.parmscript.trickle/incoming-share",
@@ -33,8 +42,7 @@ class MainActivity : AudioServiceActivity() {
                     result.notImplemented()
                     return@setMethodCallHandler
                 }
-                result.success(pendingSharedText)
-                pendingSharedText = null
+                result.success(incomingShares.takeNext())
             }
         }
         videoChannel = MethodChannel(
@@ -185,7 +193,7 @@ class MainActivity : AudioServiceActivity() {
         val shared = intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString()?.trim()
             ?.takeIf { it.isNotEmpty() }
         if (shared != null) {
-            pendingSharedText = shared
+            incomingShares.enqueue(shared)
             intent.removeExtra(Intent.EXTRA_TEXT)
         }
         return shared != null

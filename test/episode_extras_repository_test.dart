@@ -68,6 +68,7 @@ Second <b>segment</b> &amp; signal
     final second = await repository.transcript('episode');
 
     expect(first?.segments.map((segment) => segment.startMs), [1250, 62500]);
+    expect(first?.segments.map((segment) => segment.endMs), [3000, 65000]);
     expect(first?.segments.last.text, 'Second segment & signal');
     expect(first?.hasTiming, isTrue);
     expect(second?.plainText, first?.plainText);

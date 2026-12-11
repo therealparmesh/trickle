@@ -4,7 +4,7 @@ import 'dart:typed_data';
 import 'package:dio/dio.dart';
 import 'package:drift/drift.dart' show Value;
 import 'package:drift/native.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -403,9 +403,8 @@ void main() {
           theme: TrickleTheme.dark,
           routerConfig: router,
           builder: (context, child) => MediaQuery(
-            data: MediaQuery.of(
-              context,
-            ).copyWith(textScaler: const TextScaler.linear(3.2)),
+            data: MediaQuery.of(context)
+                .copyWith(textScaler: const TextScaler.linear(3.2)),
             child: child!,
           ),
         ),
@@ -930,10 +929,10 @@ void main() {
 
     expect(find.text('Subscribing…'), findsOneWidget);
     final cancel = tester.widget<TextButton>(
-      find.widgetWithText(TextButton, 'Cancel'),
+      find.widgetWithText(TextButton, 'Close'),
     );
     expect(cancel.onPressed, isNotNull);
-    await tester.tap(find.widgetWithText(TextButton, 'Cancel'));
+    await tester.tap(find.widgetWithText(TextButton, 'Close'));
     await tester.pumpAndSettle();
     expect(find.byType(AddFeedDialog), findsNothing);
 

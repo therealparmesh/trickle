@@ -10,6 +10,8 @@ import '../features/downloads/download_coordinator.dart';
 import '../features/player/trickle_audio_handler.dart';
 import 'notification_service.dart';
 
+const backgroundDatabaseUpdatePort = 'trickle.background-database-updates';
+
 final class SyncResult {
   const SyncResult({this.failedFeeds = 0});
 
@@ -49,10 +51,7 @@ final class SyncCoordinator {
       active.addProgressListener(onProgress);
       return active.future;
     }
-    final run = _FullRefreshRun(
-      startedAt: DateTime.now().toUtc(),
-      notifyRequested: notify,
-    );
+    final run = _FullRefreshRun(notifyRequested: notify);
     run.addProgressListener(onProgress);
     final future = _serialize(() => _runRefresh(run));
     run.future = future;
@@ -100,6 +99,7 @@ final class SyncCoordinator {
   }
 
   Future<SyncResult> _runRefresh(_FullRefreshRun run) async {
+    final notifications = await RefreshNotificationWindow.open(_database);
     final refreshResult = await _feeds.refreshAll(
       onProgress: run.reportProgress,
     );
@@ -110,33 +110,11 @@ final class SyncCoordinator {
     );
     await _downloads.cleanupPlayed();
     if (run.notifyRequested) {
-      final newEpisodes =
-          await (_database.select(_database.episodes)..where(
-                (row) => row.discoveredAt.isBiggerOrEqualValue(run.startedAt),
-              ))
-              .get();
-      final newArticles =
-          await (_database.select(_database.articles)..where(
-                (row) => row.discoveredAt.isBiggerOrEqualValue(run.startedAt),
-              ))
-              .get();
-      final notifiedFeedIds =
-          (await (_database.select(_database.feeds)..where(
-                    (row) =>
-                        row.subscribed.equals(true) &
-                        row.notifications.equals(true),
-                  ))
-                  .get())
-              .map((feed) => feed.id)
-              .toSet();
       try {
+        final counts = await notifications.counts();
         await _notifications.showNewItems(
-          episodes: newEpisodes
-              .where((episode) => notifiedFeedIds.contains(episode.feedId))
-              .length,
-          articles: newArticles
-              .where((article) => notifiedFeedIds.contains(article.feedId))
-              .length,
+          episodes: counts.episodes,
+          articles: counts.articles,
         );
       } on Object {
         // Notification permission or OS delivery must not fail synchronization.
@@ -146,6 +124,7 @@ final class SyncCoordinator {
   }
 
   Future<void> resumeMaintenance() async {
+    _database.notifyExternalChanges();
     await _serialize(() async {
       await _audio.reloadQueueFromDatabase();
       await _downloads.cleanupPlayed();
@@ -294,9 +273,8 @@ Future<void> applyPodcastAutomation({
 }
 
 final class _FullRefreshRun {
-  _FullRefreshRun({required this.startedAt, required this.notifyRequested});
+  _FullRefreshRun({required this.notifyRequested});
 
-  final DateTime startedAt;
   bool notifyRequested;
   late final Future<SyncResult> future;
   final List<void Function(int completed, int total)> _progressListeners = [];

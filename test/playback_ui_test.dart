@@ -6,7 +6,7 @@ import 'package:dio/dio.dart';
 import 'package:drift/drift.dart' hide isNull;
 import 'package:drift/native.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_cache_manager/flutter_cache_manager.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -380,90 +380,87 @@ void main() {
     });
   });
 
-  test(
-    'last unfinished audio restores paused and survives queue clearing but not removal',
-    () async {
-      final harness = createPlaybackHarness();
-      final database = harness.database;
-      final handler = harness.handler;
-      addTearDown(() => disposePlaybackHarness(harness));
-      final now = DateTime.utc(2026, 9, 21);
+  test('last unfinished audio restores paused and survives queue clearing but not removal', () async {
+    final harness = createPlaybackHarness();
+    final database = harness.database;
+    final handler = harness.handler;
+    addTearDown(() => disposePlaybackHarness(harness));
+    final now = DateTime.utc(2026, 9, 21);
+    await database
+        .into(database.feeds)
+        .insert(
+          FeedsCompanion.insert(
+            id: 'feed',
+            title: 'Feed',
+            feedUrl: 'https://example.test/feed',
+            kind: Value(FeedKind.podcast.index),
+            createdAt: now,
+            updatedAt: now,
+          ),
+        );
+    for (final (id, played, completed, position, age) in [
+      ('old', false, false, 30000, 3),
+      ('latest', false, false, 5000, 2),
+      ('played', true, false, 40000, 1),
+      ('completed', false, true, 60000, 0),
+    ]) {
       await database
-          .into(database.feeds)
+          .into(database.episodes)
           .insert(
-            FeedsCompanion.insert(
-              id: 'feed',
-              title: 'Feed',
-              feedUrl: 'https://example.test/feed',
-              kind: Value(FeedKind.podcast.index),
-              createdAt: now,
-              updatedAt: now,
+            EpisodesCompanion.insert(
+              id: id,
+              feedId: 'feed',
+              title: id,
+              enclosureUrl: 'https://example.test/$id.mp3',
+              durationMs: const Value(60000),
+              played: Value(played),
+              discoveredAt: now,
             ),
           );
-      for (final (id, played, completed, position, age) in [
-        ('old', false, false, 30000, 3),
-        ('latest', false, false, 5000, 2),
-        ('played', true, false, 40000, 1),
-        ('completed', false, true, 60000, 0),
-      ]) {
-        await database
-            .into(database.episodes)
-            .insert(
-              EpisodesCompanion.insert(
-                id: id,
-                feedId: 'feed',
-                title: id,
-                enclosureUrl: 'https://example.test/$id.mp3',
-                durationMs: const Value(60000),
-                played: Value(played),
-                discoveredAt: now,
-              ),
-            );
-        await database
-            .into(database.playbackProgresses)
-            .insert(
-              PlaybackProgressesCompanion.insert(
-                episodeId: id,
-                positionMs: Value(position),
-                durationMs: const Value(60000),
-                completed: Value(completed),
-                updatedAt: now.subtract(Duration(minutes: age)),
-              ),
-            );
-      }
-      await handler.restoreLastPlayback();
-      expect(handler.mediaItem.value?.id, 'latest');
-      expect(handler.playbackState.value.playing, isFalse);
-      expect(
-        handler.playbackState.value.processingState,
-        AudioProcessingState.idle,
-      );
-      expect(await handler.positionStream.first, const Duration(seconds: 5));
-      await handler.seek(const Duration(seconds: 8));
-      await handler.clearQueue();
-      expect(handler.mediaItem.value?.id, 'latest');
-      expect(
-        handler.playbackState.value.updatePosition,
-        const Duration(seconds: 8),
-      );
-      await handler.setEpisodePlayed('latest', false);
-      expect(handler.mediaItem.value, isNull);
-      expect(
-        (await database.watchPlaybackProgressForEpisode('latest').first)
-            ?.positionMs,
-        0,
-      );
-      await handler.restoreLastPlayback();
-      expect(handler.mediaItem.value?.id, 'old');
-      await handler.removeEpisodesFromLibrary(['old']);
-      await (database.delete(
-        database.episodes,
-      )..where((row) => row.id.equals('old'))).go();
-      expect(handler.mediaItem.value, isNull);
-      await handler.restoreLastPlayback();
-      expect(handler.mediaItem.value, isNull);
-    },
-  );
+      await database
+          .into(database.playbackProgresses)
+          .insert(
+            PlaybackProgressesCompanion.insert(
+              episodeId: id,
+              positionMs: Value(position),
+              durationMs: const Value(60000),
+              completed: Value(completed),
+              updatedAt: now.subtract(Duration(minutes: age)),
+            ),
+          );
+    }
+    await handler.restoreLastPlayback();
+    expect(handler.mediaItem.value?.id, 'latest');
+    expect(handler.playbackState.value.playing, isFalse);
+    expect(
+      handler.playbackState.value.processingState,
+      AudioProcessingState.idle,
+    );
+    expect(await handler.positionStream.first, const Duration(seconds: 5));
+    await handler.seek(const Duration(seconds: 8));
+    await handler.clearQueue();
+    expect(handler.mediaItem.value?.id, 'latest');
+    expect(
+      handler.playbackState.value.updatePosition,
+      const Duration(seconds: 8),
+    );
+    await handler.setEpisodePlayed('latest', false);
+    expect(handler.mediaItem.value, isNull);
+    expect(
+      (await database.watchPlaybackProgressForEpisode('latest').first)
+          ?.positionMs,
+      0,
+    );
+    await handler.restoreLastPlayback();
+    expect(handler.mediaItem.value?.id, 'old');
+    await handler.removeEpisodesFromLibrary(['old']);
+    await (database.delete(
+      database.episodes,
+    )..where((row) => row.id.equals('old'))).go();
+    expect(handler.mediaItem.value, isNull);
+    await handler.restoreLastPlayback();
+    expect(handler.mediaItem.value, isNull);
+  });
 
   test('playback UI ignores buffer-only and unrelated state changes', () async {
     final states = StreamController<PlaybackState>.broadcast();
@@ -663,6 +660,26 @@ void main() {
       Uri.parse('https://public.test/art.jpg'),
     );
 
+    handler.mediaItem.add(handler.queue.value.last);
+    final settings = SettingsRepository(database);
+    final hidden = handler.queue.firstWhere(
+      (items) => items.every((item) => item.artUri == null),
+    );
+    await settings.setRemoteImages(false);
+    await hidden;
+    expect(handler.mediaItem.value!.artUri, isNull);
+    await handler.reloadQueueFromDatabase();
+    expect(handler.queue.value.every((item) => item.artUri == null), isTrue);
+    final visible = handler.queue.firstWhere(
+      (items) => items.last.artUri != null,
+    );
+    await settings.setRemoteImages(true);
+    await visible;
+    expect(
+      handler.mediaItem.value!.artUri.toString(),
+      'https://public.test/art.jpg',
+    );
+
     handler.mediaItem.add(handler.queue.value.first);
     await handler.updateQueue([handler.queue.value.first]);
     expect(
@@ -817,84 +834,79 @@ void main() {
     expect(progress?.positionMs, 55000);
   });
 
-  test(
-    'a video opened during a podcast load leaves the right episode ready to resume',
-    () async {
-      final directory = await Directory.systemTemp.createTemp(
-        'trickle-player-',
-      );
-      addTearDown(() => directory.delete(recursive: true));
-      final native = MockNativeAudio(directory.path);
-      final cache = CacheManager(
-        Config('test-player', repo: NonStoringObjectProvider()),
-      );
-      addTearDown(cache.dispose);
-      final resolvingSelected = Completer<void>();
-      final finishResolving = Completer<void>();
-      final harness = createPlaybackHarness(
-        adapter: MockMediaAdapter(),
-        artworkCache: cache,
-        addressValidator: (url) async {
-          if (url.path == '/selected.mp3' && !resolvingSelected.isCompleted) {
-            resolvingSelected.complete();
-            await finishResolving.future;
-          }
-        },
-      );
-      addTearDown(() => disposePlaybackHarness(harness));
-      final handler = harness.handler;
-      final (_, selected, _) = await seedPlaybackQueue(harness);
-      await harness.database
-          .into(harness.database.playbackProgresses)
-          .insert(
-            PlaybackProgressesCompanion.insert(
-              episodeId: selected.id,
-              positionMs: const Value(55000),
-              updatedAt: DateTime.utc(2026, 9, 21),
-            ),
-          );
+  test('a video opened during a podcast load leaves the right episode ready to resume', () async {
+    final directory = await Directory.systemTemp.createTemp('trickle-player-');
+    addTearDown(() => directory.delete(recursive: true));
+    final native = MockNativeAudio(directory.path);
+    final cache = CacheManager(
+      Config('test-player', repo: NonStoringObjectProvider()),
+    );
+    addTearDown(cache.dispose);
+    final resolvingSelected = Completer<void>();
+    final finishResolving = Completer<void>();
+    final harness = createPlaybackHarness(
+      adapter: MockMediaAdapter(),
+      artworkCache: cache,
+      addressValidator: (url) async {
+        if (url.path == '/selected.mp3' && !resolvingSelected.isCompleted) {
+          resolvingSelected.complete();
+          await finishResolving.future;
+        }
+      },
+    );
+    addTearDown(() => disposePlaybackHarness(harness));
+    final handler = harness.handler;
+    final (_, selected, _) = await seedPlaybackQueue(harness);
+    await harness.database
+        .into(harness.database.playbackProgresses)
+        .insert(
+          PlaybackProgressesCompanion.insert(
+            episodeId: selected.id,
+            positionMs: const Value(55000),
+            updatedAt: DateTime.utc(2026, 9, 21),
+          ),
+        );
 
-      await handler.play();
-      expect(native.loaded, ['/current.mp3']);
+    await handler.play();
+    expect(native.loaded, ['/current.mp3']);
 
-      final switching = handler.playQueuedEpisode(selected.id);
-      await resolvingSelected.future;
-      await native.emit(position: const Duration(seconds: 20));
-      expect(await handler.positionStream.first, Duration.zero);
-      expect(handler.mediaItem.value?.duration, isNull);
+    final switching = handler.playQueuedEpisode(selected.id);
+    await resolvingSelected.future;
+    await native.emit(position: const Duration(seconds: 20));
+    expect(await handler.positionStream.first, Duration.zero);
+    expect(handler.mediaItem.value?.duration, isNull);
 
-      final intent = handler.beginWebVideoPlayback();
-      finishResolving.complete();
-      expect(await handler.prepareWebVideoPlayback(intent), isTrue);
-      await switching;
-      await handler.endWebVideoPlayback(intent);
-      expect(
-        handler.playbackState.value.processingState,
-        AudioProcessingState.idle,
-      );
-      expect(handler.playbackState.value.playing, isFalse);
+    final intent = handler.beginWebVideoPlayback();
+    finishResolving.complete();
+    expect(await handler.prepareWebVideoPlayback(intent), isTrue);
+    await switching;
+    await handler.endWebVideoPlayback(intent);
+    expect(
+      handler.playbackState.value.processingState,
+      AudioProcessingState.idle,
+    );
+    expect(handler.playbackState.value.playing, isFalse);
 
-      await handler.play();
-      expect(native.loaded, ['/current.mp3', '/selected.mp3']);
-      expect(native.seeks, [const Duration(seconds: 55)]);
+    await handler.play();
+    expect(native.loaded, ['/current.mp3', '/selected.mp3']);
+    expect(native.seeks, [const Duration(seconds: 55)]);
 
-      // A fully loaded podcast stays paused in the native player while video
-      // owns the session, so returning to it doesn't reopen the media.
-      final secondIntent = handler.beginWebVideoPlayback();
-      expect(await handler.prepareWebVideoPlayback(secondIntent), isTrue);
-      await handler.endWebVideoPlayback(secondIntent);
-      await handler.play();
-      expect(native.loaded, ['/current.mp3', '/selected.mp3']);
+    // A fully loaded podcast stays paused in the native player while video
+    // owns the session, so returning to it doesn't reopen the media.
+    final secondIntent = handler.beginWebVideoPlayback();
+    expect(await handler.prepareWebVideoPlayback(secondIntent), isTrue);
+    await handler.endWebVideoPlayback(secondIntent);
+    await handler.play();
+    expect(native.loaded, ['/current.mp3', '/selected.mp3']);
 
-      await handler.clearQueue();
-      await handler.seekEpisode(selected.id, const Duration(seconds: 40));
-      await handler.setSpeed(1.25);
-      await Future<void>.delayed(Duration.zero);
-      expect(await handler.positionStream.first, const Duration(seconds: 40));
-      await handler.play();
-      expect(native.seeks.last, const Duration(seconds: 40));
-    },
-  );
+    await handler.clearQueue();
+    await handler.seekEpisode(selected.id, const Duration(seconds: 40));
+    await handler.setSpeed(1.25);
+    await Future<void>.delayed(Duration.zero);
+    expect(await handler.positionStream.first, const Duration(seconds: 40));
+    await handler.play();
+    expect(native.seeks.last, const Duration(seconds: 40));
+  });
 
   test(
     'clearing Up next drops staged entries but keeps later additions',

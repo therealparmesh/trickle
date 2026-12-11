@@ -1,6 +1,6 @@
 import 'dart:math' as math;
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
@@ -257,9 +257,8 @@ final class _HomeToolbar extends StatelessWidget {
                     'trickle',
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: Theme.of(
-                      context,
-                    ).textTheme.titleLarge?.copyWith(letterSpacing: 0.5),
+                    style: Theme.of(context).textTheme.titleLarge
+                        ?.copyWith(letterSpacing: 0.5),
                   ),
                 ),
               ),
@@ -463,9 +462,8 @@ final class _RecentEpisodeCard extends ConsumerWidget {
       feed?.title ?? '',
       maxLines: largeText ? 2 : 1,
       overflow: TextOverflow.ellipsis,
-      style: Theme.of(
-        context,
-      ).textTheme.bodySmall?.copyWith(color: AppConstants.secondaryText),
+      style: Theme.of(context).textTheme.bodySmall
+          ?.copyWith(color: AppConstants.secondaryText),
     );
     final title = EpisodeTitle(
       title: episode.title,

@@ -17,6 +17,8 @@ import 'package:trickle/data/security/private_feed_store.dart';
 import 'package:trickle/features/downloads/download_coordinator.dart';
 import 'package:trickle/services/sync_coordinator.dart';
 
+import 'support/secondary_device_database.dart';
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
@@ -131,10 +133,8 @@ void main() {
       await starting.future;
       final cleanup = coordinator.cleanupPlayed();
       finishStartup.complete();
-      await Future.wait([
-        initialize,
-        cleanup,
-      ]).timeout(const Duration(seconds: 5));
+      await Future.wait([initialize, cleanup])
+          .timeout(const Duration(seconds: 5));
       expect(downloader.implicitRecovery, isFalse);
       try {
         await recovering.future.timeout(const Duration(seconds: 3));
@@ -174,7 +174,7 @@ void main() {
     const connectivityEvents = MethodChannel(
       'dev.fluttercommunity.plus/connectivity_status',
     );
-    const diskSpace = MethodChannel('disk_space_plus');
+    const diskSpace = MethodChannel('storage_space');
     const pathProvider = MethodChannel('plugins.flutter.io/path_provider');
     final directory = await Directory.systemTemp.createTemp('trickle-pause-');
     messenger.setMockMethodCallHandler(
@@ -368,12 +368,12 @@ void main() {
     final checkingDisk = Completer<void>();
     final resumeDiskCheck = Completer<void>();
     messenger.setMockMethodCallHandler(diskSpace, (call) async {
-      if (call.method == 'getFreeDiskSpace') {
+      if (call.method == 'getFreeSpace') {
         checkingDisk.complete();
         await resumeDiskCheck.future;
-        return 0.0;
+        return 0;
       }
-      return 100000.0;
+      return 100000 * 1024 * 1024;
     });
     downloader.events.add(
       TaskProgressUpdate(
@@ -438,15 +438,19 @@ void main() {
   test('automatic downloads retry temporary storage failures', () async {
     final messenger =
         TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
-    var freeMiB = 0.0;
+    const totalBytes = 100000 * 1024 * 1024;
+    int? freeBytes;
     final channels = <MethodChannel, Future<Object?> Function(MethodCall)>{
-      const MethodChannel('dev.fluttercommunity.plus/connectivity'):
-          (_) async => ['wifi'],
-      const MethodChannel(
-        'dev.fluttercommunity.plus/connectivity_status',
-      ): (_) async =>
-          null,
-      const MethodChannel('disk_space_plus'): (_) async => freeMiB,
+      const MethodChannel('dev.fluttercommunity.plus/connectivity'): (
+        _,
+      ) async => ['wifi'],
+      const MethodChannel('dev.fluttercommunity.plus/connectivity_status'): (
+        _,
+      ) async => null,
+      const MethodChannel('storage_space'): (call) async {
+        if (call.method == 'getTotalSpace') return totalBytes;
+        return freeBytes ?? (throw PlatformException(code: 'NO_SPACE_INFO'));
+      },
     };
     for (final entry in channels.entries) {
       messenger.setMockMethodCallHandler(entry.key, entry.value);
@@ -503,12 +507,23 @@ void main() {
       downloadEpisode: (id) => coordinator.startDownload(id, automatic: true),
     );
 
+    await expectLater(
+      coordinator.startDownload('audio'),
+      throwsA(
+        isA<DownloadException>().having(
+          (error) => error.message,
+          'message',
+          'Couldn’t check available storage.',
+        ),
+      ),
+    );
+    freeBytes = totalBytes ~/ 20 - 1;
     await refresh();
     expect(downloader.enqueued, isEmpty);
     expect((await database.episodeById('audio'))?.automationApplied, isFalse);
     expect((await database.episodeById('stream'))?.automationApplied, isTrue);
 
-    freeMiB = 100000;
+    freeBytes = totalBytes ~/ 20;
     await refresh();
     expect(downloader.enqueued.single.metaData, 'audio');
     expect((await database.episodeById('audio'))?.automationApplied, isTrue);
@@ -520,7 +535,7 @@ void main() {
     const channels = <MethodChannel, Object?>{
       MethodChannel('dev.fluttercommunity.plus/connectivity'): ['wifi'],
       MethodChannel('dev.fluttercommunity.plus/connectivity_status'): null,
-      MethodChannel('disk_space_plus'): 100000.0,
+      MethodChannel('storage_space'): 100000 * 1024 * 1024,
     };
     for (final entry in channels.entries) {
       messenger.setMockMethodCallHandler(entry.key, (_) async => entry.value);
@@ -534,9 +549,8 @@ void main() {
       (_) async => directory.path,
     );
     final file = File('${directory.path}/library.sqlite');
-    AppDatabase openDatabase() => AppDatabase.forTesting(NativeDatabase(file));
-    final database = openDatabase();
-    final backgroundDatabase = openDatabase();
+    final database = AppDatabase.forTesting(NativeDatabase(file));
+    final backgroundDatabase = SecondaryDeviceDatabase.worker(file);
     final bothResolving = Completer<void>();
     final finishResolving = Completer<void>();
     var requests = 0;
@@ -642,9 +656,8 @@ void main() {
       network,
     );
     expect(
-      (await resolver.resolve(
-        (await database.episodeById('episode'))!,
-      )).isLocal,
+      (await resolver.resolve((await database.episodeById('episode'))!))
+          .isLocal,
       isFalse,
     );
     final settings = SettingsRepository(database);

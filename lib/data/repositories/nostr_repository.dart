@@ -426,12 +426,8 @@ final class NostrRepository {
             article.id,
       };
       if (deletedArticleIds.isNotEmpty) {
-        await _database.customStatement(
-          "DELETE FROM search_documents WHERE kind = 'article' "
-          'AND entity_id IN (SELECT CAST(value AS TEXT) FROM json_each(?))',
-          [jsonEncode(deletedArticleIds.toList())],
-        );
         final ids = deletedArticleIds.toList();
+        await _database.deleteSearchDocuments('article', ids);
         for (
           var start = 0;
           start < ids.length;
@@ -542,19 +538,7 @@ final class NostrRepository {
           ),
         );
       }
-      final attachments = _database.articleAttachments;
-      await (_database.delete(_database.episodes)..where(
-            (episode) =>
-                episode.feedId.equals(feed.id) &
-                episode.guid.like('nostr-media:%') &
-                existsQuery(
-                  _database.selectOnly(attachments)
-                    ..addColumns([attachments.id])
-                    ..where(attachments.id.equalsExp(episode.id)),
-                ).not() &
-                _database.episodeHasLibraryState(episode).not(),
-          ))
-          .go();
+      await _database.removeOrphanNostrAudio(feed.id);
       await _database.indexSearchItems(searchItems);
     });
   }

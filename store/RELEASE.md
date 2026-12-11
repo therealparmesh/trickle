@@ -37,7 +37,7 @@ The Android bundle and iOS build commands prove both release targets compile wit
 
 Use JDK 17 or 21 for Android builds and lint. JDK 26 is not supported by the current Android toolchain; GitHub Actions pins JDK 17, and local release verification uses JDK 21.
 
-Flutter reports forward-compatibility warnings because `disk_space_plus` and `workmanager_android` still apply the legacy Kotlin Gradle plugin, and part of the iOS plugin set still requires CocoaPods. The current compatible dependency versions build successfully with Flutter 3.44.4 through 3.47.9. Recheck those upstream migrations before a later Flutter upgrade; CocoaPods remains enabled until every required iOS plugin supports Swift Package Manager.
+Use Flutter 3.50.3 stable. The iOS project resolves Flutter plugins through Swift Package Manager. Android uses AGP 9 built-in Kotlin.
 
 ## Android signing and upload
 
@@ -56,7 +56,7 @@ gh workflow run android-apk.yml \
 
 The repository secrets are `ANDROID_KEYSTORE_BASE64` and `ANDROID_KEYSTORE_PASSWORD`. The original keystore remains outside Git and must be retained for every direct APK and Zapstore update.
 
-Current Android store status: the shared app-signing identity and signed GitHub APK workflow are ready, but Google Play and Zapstore still require their publisher setup. The project has a minimum API of 24 and targets API 36, including Google's [API 36 requirement beginning August 31, 2026](https://developer.android.com/google/play/requirements/target-sdk).
+Current Android store status: the shared app-signing identity and signed GitHub APK workflow are ready, but Google Play and Zapstore still require their publisher setup. The project has a minimum API of 24 and targets API 37, meeting Google's [API 36 requirement beginning August 31, 2026](https://developer.android.com/google/play/requirements/target-sdk).
 
 Complete Play Console Data safety from `store/metadata.md`, select News & Magazines, provide the hosted privacy URL, complete the required declarations and content rating, and test the exact signed bundle in internal testing before production.
 
@@ -82,7 +82,7 @@ The upload uses App Store Connect key `DC6F5JMNM3` and issuer `19bebb70-4123-40d
 
 Apple has required [Xcode 26 or later with the iOS 26 SDK or later since April 28, 2026](https://developer.apple.com/news/upcoming-requirements/?id=02032026a). The local release environment uses Xcode 27.2 and the iOS 27.2 SDK.
 
-The main app and share extension include privacy manifests. Their App Group `UserDefaults` access declares Apple reason `1C8F.1`; the shared text stays on-device. The application also includes background-audio configuration, its background-refresh identifier, the encryption declaration, and a 1024-pixel icon. A final build phase removes the downloader SDK's generic Photo Library declaration because trickle stores audio only in app-private storage and does not use that optional SDK feature.
+The main app and share extension include privacy manifests. Their App Group `UserDefaults` access declares Apple reason `1C8F.1`; the shared text stays on-device. The application also includes background-audio configuration, its background-refresh identifier, the encryption declaration, and a 1024-pixel icon. The local downloader package’s privacy manifest reflects Trickle’s use of app-private audio storage.
 
 The application targets iOS 17 or later, exceeding Apple's announced iOS 15 minimum for App Store Connect uploads and distribution submissions beginning in Spring 2027. Test fresh installs and upgrades on iOS 17 before every release.
 

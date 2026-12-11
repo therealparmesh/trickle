@@ -3,7 +3,7 @@ import 'dart:convert';
 
 import 'package:audio_service_platform_interface/audio_service_platform_interface.dart';
 import 'package:audio_service_platform_interface/no_op_audio_service.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:trickle/app/app_providers.dart';
@@ -273,13 +273,11 @@ final class _WebController extends PlatformWebViewController {
 
   @override
   Future<void> runJavaScript(String javaScript) async {
-    final observer = RegExp(
-      r'const observerToken = (\d+);',
-    ).firstMatch(javaScript);
+    final observer = RegExp(r'const observerToken = (\d+);')
+        .firstMatch(javaScript);
     if (observer != null) _observerToken = int.parse(observer[1]!);
-    final command = RegExp(
-      r'^window\.postMessage\((\{.*\}), "\*"\);$',
-    ).firstMatch(javaScript);
+    final command = RegExp(r'^window\.postMessage\((\{.*\}), "\*"\);$')
+        .firstMatch(javaScript);
     if (command == null) return;
     final data = jsonDecode(command[1]!) as Map<String, dynamic>;
     final action = data['__trickleVideoCommand'] as String;

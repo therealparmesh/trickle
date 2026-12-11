@@ -2,15 +2,9 @@
 
 ## What's new
 
-Requires iOS 17 or later. Refresh a library with both slow and healthy feeds, restore an older backup over newer playback progress, and clear Up next after background refresh. Try downloading the same episode while automatic downloads are enabled and removing a private subscription with missing credentials.
+Try sharing several feed links into trickle before opening it. Confirm each link can be reviewed. Refresh a library with muted and unmuted subscriptions and check that notifications count only new items from the subscriptions you enabled.
 
-Switch episodes while audio is loading, try Pause and Resume after a system interruption, and check that retrying a download does not add an episode back to Up next. After restoring newer playback progress, confirm the player stays paused at the restored position.
-
-Play a catalog preview before subscribing, refresh a private feed whose media links change, and reorder Up next while new episodes arrive. Check that playback progress, saved items, and newly queued episodes are preserved.
-
-Try Play on a slow video and pause immediately after closing Picture in Picture. The mini-player should recover from a missing reply and respect your last action.
-
-Unsubscribe during a slow refresh, then subscribe again; the old response must not overwrite the new subscription. Restore a backup made before unsubscribing or finishing an episode; untouched items and completed queue entries should not return.
+Export a local backup containing a private podcast, bookmarks, playback progress, queue entries, and cached transcripts. Restore it on a fresh install and reconnect the private feed in its settings. After refreshing, check that the restored history still belongs to the same episodes.
 
 ## What to test
 

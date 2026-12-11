@@ -4,7 +4,6 @@ import workmanager_apple
 
 @main
 @objc class AppDelegate: FlutterAppDelegate, FlutterImplicitEngineDelegate {
-  private let appGroup = "group.com.parmscript.trickle"
   private let incomingShareKey = "incomingShareText"
   private var incomingShareChannel: FlutterMethodChannel?
 
@@ -13,9 +12,12 @@ import workmanager_apple
     didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?
   ) -> Bool {
     excludeApplicationSupportFromBackup()
+    WorkmanagerPlugin.setPluginRegistrantCallback { registry in
+      GeneratedPluginRegistrant.register(with: registry)
+    }
     WorkmanagerPlugin.registerPeriodicTask(
       withIdentifier: "com.parmscript.trickle.feed-refresh",
-      frequency: NSNumber(value: 60 * 60)
+      earliestBeginInSeconds: NSNumber(value: 60 * 60)
     )
     return super.application(application, didFinishLaunchingWithOptions: launchOptions)
   }
@@ -41,15 +43,23 @@ import workmanager_apple
       name: "com.parmscript.trickle/incoming-share",
       binaryMessenger: engineBridge.applicationRegistrar.messenger()
     )
-    incomingShareChannel?.setMethodCallHandler { [appGroup, incomingShareKey] call, result in
+    incomingShareChannel?.setMethodCallHandler { [incomingShareKey] call, result in
       guard call.method == "takePendingText" else {
         result(FlutterMethodNotImplemented)
         return
       }
-      let defaults = UserDefaults(suiteName: appGroup)
+      let defaults = UserDefaults(suiteName: IncomingShareInbox.appGroup)
       let text = defaults?.string(forKey: incomingShareKey)
-      defaults?.removeObject(forKey: incomingShareKey)
-      result(text)
+      if let text {
+        defaults?.removeObject(forKey: incomingShareKey)
+        result(text)
+        return
+      }
+      do {
+        result(try IncomingShareInbox.shared().takeNext())
+      } catch {
+        result(FlutterError(code: "share-inbox", message: error.localizedDescription, details: nil))
+      }
     }
   }
 }

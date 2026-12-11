@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_widget_from_html_core/flutter_widget_from_html_core.dart';
 import 'package:html/dom.dart' as dom;
 import 'package:url_launcher/url_launcher.dart';
@@ -40,9 +40,8 @@ final class ArticleContent extends StatelessWidget {
     renderMode: sliver ? RenderMode.sliverList : RenderMode.column,
     enableCaching: true,
     rebuildTriggers: [leadingTitleToOmit],
-    textStyle: Theme.of(
-      context,
-    ).textTheme.bodyLarge?.copyWith(fontSize: 18 * scale, height: 1.6),
+    textStyle: Theme.of(context).textTheme.bodyLarge
+        ?.copyWith(fontSize: 18 * scale, height: 1.6),
     customWidgetBuilder: (element) {
       if (element.localName != 'img') return null;
       final source = element.attributes['src'] ?? '';

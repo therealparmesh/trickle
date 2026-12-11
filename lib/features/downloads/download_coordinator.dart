@@ -4,9 +4,9 @@ import 'dart:math' as math;
 
 import 'package:background_downloader/background_downloader.dart';
 import 'package:connectivity_plus/connectivity_plus.dart';
-import 'package:disk_space_plus/disk_space_plus.dart';
 import 'package:drift/drift.dart';
 import 'package:path/path.dart' as p;
+import 'package:storage_space/storage_space.dart';
 import 'package:uuid/uuid.dart';
 
 import '../../core/audio_file.dart';
@@ -54,7 +54,6 @@ final class DownloadCoordinator {
   final bool _recoverInterruptedDownloads;
   final FileDownloader _downloader;
   final Uuid _uuid = const Uuid();
-  final DiskSpacePlus _diskSpace = DiskSpacePlus();
   StreamSubscription<void>? _updates;
   StreamSubscription<TaskRecord>? _taskRecords;
   StreamSubscription<List<ConnectivityResult>>? _connectivity;
@@ -246,9 +245,8 @@ final class DownloadCoordinator {
     }
     if (existing != null && _isActiveDownload(existing)) return;
     if (await _isUsableCompletedDownload(existing)) return;
-    final enclosurePath = Uri.tryParse(
-      episode.enclosureUrl,
-    )?.path.toLowerCase();
+    final enclosurePath = Uri.tryParse(episode.enclosureUrl)?.path
+        .toLowerCase();
     final mimeType = episode.mimeType?.toLowerCase() ?? '';
     if (enclosurePath?.endsWith('.m3u8') == true ||
         mimeType.contains('mpegurl')) {
@@ -792,12 +790,19 @@ final class DownloadCoordinator {
     int? declaredSize, {
     int alreadyDownloaded = 0,
   }) async {
-    final freeMiB = await _diskSpace.getFreeDiskSpace ?? double.infinity;
-    final totalMiB = await _diskSpace.getTotalDiskSpace ?? double.infinity;
-    final reserveMiB = math.max(1024.0, totalMiB * 0.05);
+    const minimumReserveBytes = 1024 * 1024 * 1024;
+    final StorageSpace capacity;
+    try {
+      capacity = await getStorageSpace(
+        lowOnSpaceThreshold: minimumReserveBytes,
+        fractionDigits: 0,
+      );
+    } on Object {
+      throw const DownloadException('Couldn’t check available storage.');
+    }
+    final reserveBytes = math.max(minimumReserveBytes, capacity.total * 0.05);
     final remainingBytes = math.max(0, (declaredSize ?? 0) - alreadyDownloaded);
-    final remainingMiB = remainingBytes / (1024 * 1024);
-    if (freeMiB - remainingMiB < reserveMiB) {
+    if (capacity.free - remainingBytes < reserveBytes) {
       throw const DownloadException(
         'There isn’t enough free storage to download this episode.',
       );

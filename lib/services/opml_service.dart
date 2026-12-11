@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:convert';
 import 'dart:io';
 import 'dart:ui' show Rect;
 
@@ -12,6 +11,7 @@ import 'package:share_plus/share_plus.dart';
 import 'package:xml/xml.dart';
 
 import '../core/constants.dart';
+import '../core/document_text.dart';
 import '../core/errors.dart';
 import '../core/feed_category.dart';
 import '../core/url_identity.dart';
@@ -258,49 +258,7 @@ final class _ActiveOpmlImport {
   }
 }
 
-String decodeOpmlBytes(List<int> bytes) {
-  if (bytes.length >= 2) {
-    if (bytes[0] == 0xFF && bytes[1] == 0xFE) {
-      return _decodeUtf16(bytes, offset: 2, littleEndian: true);
-    }
-    if (bytes[0] == 0xFE && bytes[1] == 0xFF) {
-      return _decodeUtf16(bytes, offset: 2, littleEndian: false);
-    }
-  }
-  if (bytes.length >= 4) {
-    if (bytes[0] == 0x3C && bytes[1] == 0 && bytes[2] == 0x3F) {
-      return _decodeUtf16(bytes, offset: 0, littleEndian: true);
-    }
-    if (bytes[0] == 0 && bytes[1] == 0x3C && bytes[2] == 0) {
-      return _decodeUtf16(bytes, offset: 0, littleEndian: false);
-    }
-  }
-  final offset =
-      bytes.length >= 3 &&
-          bytes[0] == 0xEF &&
-          bytes[1] == 0xBB &&
-          bytes[2] == 0xBF
-      ? 3
-      : 0;
-  return utf8.decode(bytes.sublist(offset));
-}
-
-String _decodeUtf16(
-  List<int> bytes, {
-  required int offset,
-  required bool littleEndian,
-}) {
-  if ((bytes.length - offset).isOdd) {
-    throw const FormatException('That file has invalid UTF-16 text.');
-  }
-  final codeUnits = <int>[];
-  for (var index = offset; index < bytes.length; index += 2) {
-    final first = bytes[index];
-    final second = bytes[index + 1];
-    codeUnits.add(littleEndian ? first | (second << 8) : (first << 8) | second);
-  }
-  return String.fromCharCodes(codeUnits);
-}
+String decodeOpmlBytes(List<int> bytes) => decodeDocumentText(bytes);
 
 Future<OpmlExportDocument> buildOpmlExportDocument(
   AppDatabase database, {
@@ -526,7 +484,6 @@ List<OpmlSubscription> extractOpmlSubscriptions(String source) {
         },
       ),
     );
-    if (subscriptions.length == 1000) break;
   }
   return List.unmodifiable(subscriptions);
 }

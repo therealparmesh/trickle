@@ -5,6 +5,7 @@ import 'package:sqlite3/sqlite3.dart';
 import 'package:trickle/core/content_filters.dart';
 import 'package:trickle/core/constants.dart';
 import 'package:trickle/data/database/app_database.dart';
+import 'package:trickle/services/notification_service.dart';
 
 void main() {
   late AppDatabase database;
@@ -18,6 +19,27 @@ void main() {
   });
 
   tearDown(() => database.close());
+
+  test('refresh notifications count only new items in eligible subscriptions', () async {
+    await database.customStatement(
+      "INSERT INTO feeds(id,title,feed_url,created_at,updated_at,notifications) VALUES ('feed','Feed','https://example.test',1,1,1), ('muted','Muted','https://muted.test',1,1,0)",
+    );
+    Future<void> addArticle(String id, String feed) => database.customStatement(
+      'INSERT INTO articles(id,feed_id,title,discovered_at) VALUES (?,?,?,100)',
+      [id, feed, id],
+    );
+    await addArticle('already-seen', 'feed');
+    final now = DateTime.fromMillisecondsSinceEpoch(100999, isUtc: true);
+    final window = await RefreshNotificationWindow.open(database, now: now);
+    await addArticle('new', 'feed');
+    await addArticle('silent', 'muted');
+    await database.customStatement(
+      "INSERT INTO episodes(id,feed_id,title,enclosure_url,discovered_at) VALUES ('new','feed','New','https://example.test/new.mp3',100)",
+    );
+    expect(await window.counts(), (episodes: 1, articles: 1));
+    final next = await RefreshNotificationWindow.open(database, now: now);
+    expect(await next.counts(), (episodes: 0, articles: 0));
+  });
 
   test(
     'source artwork is bounded, ordered, and excludes content warnings',
@@ -66,59 +88,114 @@ void main() {
     },
   );
 
-  test(
-    'large timelines and unread counts use indexes without loading reader bodies',
-    () async {
-      await database.customStatement(
-        "INSERT INTO feeds(id,title,feed_url,created_at,updated_at) VALUES ('reader','Reader','https://example.test/feed',1,1)",
-      );
-      await database.customStatement('''
+  test('large timelines and unread counts use indexes without loading reader bodies', () async {
+    await database.customStatement(
+      "INSERT INTO feeds(id,title,feed_url,created_at,updated_at) VALUES ('reader','Reader','https://example.test/feed',1,1)",
+    );
+    await database.customStatement('''
       WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<10000)
       INSERT INTO articles(id,feed_id,title,content_html,published_at,discovered_at)
       SELECT 'a'||x,'reader','Article '||x,'<p>Retained body</p>',x,x FROM n
     ''');
-      queries.selects.clear();
-      final items = await database
-          .watchFilteredArticles(
-            limit: 100,
-            sort: ContentSort.newest,
-            filter: ArticleFeedFilter.all,
-          )
-          .first;
-      final statement = queries.selects.single;
-      final plan = await database.executor.runSelect(
-        'EXPLAIN QUERY PLAN ${statement.$1}',
-        statement.$2,
-      );
-      expect(items, hasLength(100));
-      expect(items.first.id, 'a10000');
-      expect(items.last.id, 'a9901');
-      expect(items.every((item) => item.contentHtml == null), isTrue);
-      expect(
-        (await database.articleById('a10000'))?.contentHtml,
-        '<p>Retained body</p>',
-      );
-      final details = plan.map((row) => row['detail']).join('\n');
-      expect(details, contains('idx_articles_global_date'));
-      expect(details, isNot(contains('TEMP B-TREE')));
+    queries.selects.clear();
+    final items = await database
+        .watchFilteredArticles(
+          limit: 100,
+          sort: ContentSort.newest,
+          filter: ArticleFeedFilter.all,
+        )
+        .first;
+    final statement = queries.selects.single;
+    final plan = await database.executor.runSelect(
+      'EXPLAIN QUERY PLAN ${statement.$1}',
+      statement.$2,
+    );
+    expect(items, hasLength(100));
+    expect(items.first.id, 'a10000');
+    expect(items.last.id, 'a9901');
+    expect(items.every((item) => item.contentHtml == null), isTrue);
+    expect(
+      (await database.articleById('a10000'))?.contentHtml,
+      '<p>Retained body</p>',
+    );
+    final details = plan.map((row) => row['detail']).join('\n');
+    expect(details, contains('idx_articles_global_date'));
+    expect(details, isNot(contains('TEMP B-TREE')));
 
-      queries.selects.clear();
-      expect(await database.watchUnreadArticleCountsByFeed().first, {
-        'reader': 10000,
-      });
-      final countStatement = queries.selects.single;
-      final countPlan = await database.executor.runSelect(
-        'EXPLAIN QUERY PLAN ${countStatement.$1}',
-        countStatement.$2,
+    queries.selects.clear();
+    expect(await database.watchUnreadArticleCountsByFeed().first, {
+      'reader': 10000,
+    });
+    final countStatement = queries.selects.single;
+    final countPlan = await database.executor.runSelect(
+      'EXPLAIN QUERY PLAN ${countStatement.$1}',
+      countStatement.$2,
+    );
+    final countDetails = countPlan.map((row) => row['detail']).join('\n');
+    expect(countDetails, contains('COVERING INDEX idx_articles_unread_feed'));
+    expect(countDetails, isNot(contains('TEMP B-TREE')));
+  });
+
+  test('version 8 migration adds indexed refresh IDs without re-keying items', () async {
+    await database.close();
+    final underlying = sqlite3.openInMemory();
+    addTearDown(underlying.close);
+    database = AppDatabase.forTesting(
+      NativeDatabase.opened(underlying, closeUnderlyingOnClose: false),
+    );
+    await database.customStatement(
+      "INSERT INTO feeds(id,title,feed_url,kind,created_at,updated_at) VALUES ('podcast','Podcast','https://example.test/feed',0,1,1)",
+    );
+    await database.customStatement(
+      "INSERT INTO episodes(id,feed_id,title,enclosure_url,discovered_at,queue_automation_applied) VALUES ('episode','podcast','Episode','https://example.test/audio.mp3',1,1)",
+    );
+    await database.customStatement(
+      "INSERT INTO playback_progresses(episode_id,position_ms,updated_at) VALUES ('episode',18000,1)",
+    );
+    await database.customStatement(
+      "INSERT INTO transcripts(id,episode_id,url,content) VALUES ('t','episode','https://example.test/transcript',?)",
+      ['trickle-transcript-v1:{"segments":[{"text":"archivedspeech"}]}'],
+    );
+    await database.close();
+    _removeRefreshIdentitySchema(underlying);
+    underlying.userVersion = 8;
+    database = AppDatabase.forTesting(
+      NativeDatabase.opened(underlying, closeUnderlyingOnClose: false),
+    );
+
+    final episode = (await database.episodeById('episode'))!;
+    expect(episode.refreshId, isNull);
+    expect(episode.queueAutomationApplied, isTrue);
+    expect(
+      (await database.search('archivedspeech')).single.entityId,
+      episode.id,
+    );
+    expect(
+      (await database.watchPlaybackProgressForEpisode('episode').first)
+          ?.positionMs,
+      18000,
+    );
+    for (final table in ['episodes', 'articles']) {
+      final plan = await database
+          .customSelect(
+            'EXPLAIN QUERY PLAN SELECT * FROM $table WHERE id IN (?, ?) OR refresh_id IN (?, ?)',
+            variables: const [
+              Variable('a'),
+              Variable('b'),
+              Variable('a'),
+              Variable('b'),
+            ],
+          )
+          .get();
+      expect(
+        plan.map((row) => row.read<String>('detail')).join('\n'),
+        contains('idx_${table}_refresh_id'),
       );
-      final countDetails = countPlan.map((row) => row['detail']).join('\n');
-      expect(countDetails, contains('COVERING INDEX idx_articles_unread_feed'));
-      expect(countDetails, isNot(contains('TEMP B-TREE')));
-    },
-  );
+    }
+  });
 
   test(
-    'version 8 migration adds indexed refresh IDs without re-keying items',
+    'version 9 upgrade retains items and adds Nostr deletion storage',
     () async {
       await database.close();
       final underlying = sqlite3.openInMemory();
@@ -127,162 +204,116 @@ void main() {
         NativeDatabase.opened(underlying, closeUnderlyingOnClose: false),
       );
       await database.customStatement(
-        "INSERT INTO feeds(id,title,feed_url,kind,created_at,updated_at) VALUES ('podcast','Podcast','https://example.test/feed',0,1,1)",
+        "INSERT INTO feeds(id,title,feed_url,created_at,updated_at) VALUES ('reader','Reader','https://example.test/feed',1,1)",
       );
       await database.customStatement(
-        "INSERT INTO episodes(id,feed_id,title,enclosure_url,discovered_at,queue_automation_applied) VALUES ('episode','podcast','Episode','https://example.test/audio.mp3',1,1)",
+        "INSERT INTO articles(id,feed_id,title,discovered_at,starred) VALUES ('saved','reader','Saved',1,1)",
+      );
+      await database.customStatement(
+        "INSERT INTO episodes(id,feed_id,title,enclosure_url,discovered_at) VALUES ('episode','reader','Episode','https://example.test/audio.mp3',1)",
       );
       await database.customStatement(
         "INSERT INTO playback_progresses(episode_id,position_ms,updated_at) VALUES ('episode',18000,1)",
       );
+      await database.customStatement(
+        "INSERT INTO queue_entries(id,episode_id,sort_key,added_at) VALUES ('queued','episode',1024,1)",
+      );
       await database.close();
-      _removeRefreshIdentitySchema(underlying);
-      underlying.userVersion = 8;
+      underlying.execute('ALTER TABLE episodes DROP COLUMN webpage_url');
+      underlying.execute('DROP TABLE nostr_deletions');
+      underlying.userVersion = 9;
       database = AppDatabase.forTesting(
         NativeDatabase.opened(underlying, closeUnderlyingOnClose: false),
       );
 
-      final episode = (await database.episodeById('episode'))!;
-      expect(episode.refreshId, isNull);
-      expect(episode.queueAutomationApplied, isTrue);
+      expect((await database.articleById('saved'))?.starred, isTrue);
+      expect((await database.watchQueuedEpisodes().first).single.id, 'episode');
       expect(
         (await database.watchPlaybackProgressForEpisode('episode').first)
             ?.positionMs,
         18000,
       );
-      for (final table in ['episodes', 'articles']) {
-        final plan = await database
-            .customSelect(
-              'EXPLAIN QUERY PLAN SELECT * FROM $table WHERE id IN (?, ?) OR refresh_id IN (?, ?)',
-              variables: const [
-                Variable('a'),
-                Variable('b'),
-                Variable('a'),
-                Variable('b'),
-              ],
-            )
-            .get();
-        expect(
-          plan.map((row) => row.read<String>('detail')).join('\n'),
-          contains('idx_${table}_refresh_id'),
-        );
-      }
+      expect(await database.select(database.nostrDeletions).get(), isEmpty);
+      await database
+          .into(database.nostrDeletions)
+          .insert(
+            NostrDeletionsCompanion.insert(
+              feedId: 'reader',
+              target: 'deleted-event',
+              deletedAt: DateTime.utc(2026),
+            ),
+          );
+      await database.delete(database.feeds).go();
+      expect(await database.select(database.nostrDeletions).get(), isEmpty);
+      expect(
+        await database.customSelect('PRAGMA foreign_key_check').get(),
+        isEmpty,
+      );
     },
   );
 
-  test('version 9 upgrade retains items and adds Nostr deletion storage', () async {
-    await database.close();
-    final underlying = sqlite3.openInMemory();
-    addTearDown(underlying.close);
-    database = AppDatabase.forTesting(
-      NativeDatabase.opened(underlying, closeUnderlyingOnClose: false),
-    );
-    await database.customStatement(
-      "INSERT INTO feeds(id,title,feed_url,created_at,updated_at) VALUES ('reader','Reader','https://example.test/feed',1,1)",
-    );
-    await database.customStatement(
-      "INSERT INTO articles(id,feed_id,title,discovered_at,starred) VALUES ('saved','reader','Saved',1,1)",
-    );
-    await database.customStatement(
-      "INSERT INTO episodes(id,feed_id,title,enclosure_url,discovered_at) VALUES ('episode','reader','Episode','https://example.test/audio.mp3',1)",
-    );
-    await database.customStatement(
-      "INSERT INTO playback_progresses(episode_id,position_ms,updated_at) VALUES ('episode',18000,1)",
-    );
-    await database.customStatement(
-      "INSERT INTO queue_entries(id,episode_id,sort_key,added_at) VALUES ('queued','episode',1024,1)",
-    );
-    await database.close();
-    underlying.execute('DROP TABLE nostr_deletions');
-    underlying.userVersion = 9;
-    database = AppDatabase.forTesting(
-      NativeDatabase.opened(underlying, closeUnderlyingOnClose: false),
-    );
-
-    expect((await database.articleById('saved'))?.starred, isTrue);
-    expect((await database.watchQueuedEpisodes().first).single.id, 'episode');
-    expect(
-      (await database.watchPlaybackProgressForEpisode('episode').first)
-          ?.positionMs,
-      18000,
-    );
-    expect(await database.select(database.nostrDeletions).get(), isEmpty);
-    await database
-        .into(database.nostrDeletions)
-        .insert(
-          NostrDeletionsCompanion.insert(
-            feedId: 'reader',
-            target: 'deleted-event',
-            deletedAt: DateTime.utc(2026),
-          ),
-        );
-    await database.delete(database.feeds).go();
-    expect(await database.select(database.nostrDeletions).get(), isEmpty);
-    expect(
-      await database.customSelect('PRAGMA foreign_key_check').get(),
-      isEmpty,
-    );
-  });
-
-  test('version 5 migration preserves enriched search content and item state', () async {
-    await database.close();
-    final underlying = sqlite3.openInMemory();
-    addTearDown(underlying.close);
-    database = AppDatabase.forTesting(
-      NativeDatabase.opened(underlying, closeUnderlyingOnClose: false),
-    );
-    await database.customStatement(
-      "INSERT INTO feeds(id,title,feed_url,created_at,updated_at) VALUES ('reader','Reader','https://example.test/feed',1,1)",
-    );
-    await database.customStatement(
-      "INSERT INTO articles(id,feed_id,title,content_html,discovered_at,read_at,starred) VALUES ('article','reader','Title','<p>Offline content</p>',1,2,1)",
-    );
-    await database.indexSearchItem(
-      entityId: 'article',
-      kind: 'article',
-      title: 'Title',
-      body: 'Enriched search content',
-      feedTitle: 'Reader',
-    );
-    for (final action in ['insert', 'update', 'delete']) {
-      await database.customStatement('DROP TRIGGER search_documents_$action');
-    }
-    await database.customStatement('DROP TABLE search_index');
-    await database.customStatement(
-      "CREATE VIRTUAL TABLE search_index USING fts5(entity_id UNINDEXED, kind UNINDEXED, title, body, feed_title, tokenize='unicode61 remove_diacritics 2')",
-    );
-    await database.customStatement(
-      'INSERT INTO search_index SELECT entity_id,kind,title,body,feed_title FROM search_documents',
-    );
-    await database.customStatement('DROP TABLE search_documents');
-    await database.customStatement(
-      'ALTER TABLE articles DROP COLUMN reader_html',
-    );
-    await database.customStatement(
-      'ALTER TABLE articles DROP COLUMN reader_fetched_at',
-    );
-    await database.close();
-    _removeRefreshIdentitySchema(underlying);
-    underlying.userVersion = 5;
-    underlying.execute(
-      'ALTER TABLE episodes DROP COLUMN queue_automation_applied',
-    );
-    database = AppDatabase.forTesting(
-      NativeDatabase.opened(underlying, closeUnderlyingOnClose: false),
-    );
-    expect(await database.search('enriched'), hasLength(1));
-    final article = await database.articleById('article');
-    expect(article?.starred, isTrue);
-    expect(article?.readAt, isNotNull);
-    expect(article?.contentHtml, '<p>Offline content</p>');
-    expect(article?.readerHtml, isNull);
-    expect(article?.readerFetchedAt, isNull);
-    await database.customStatement(
-      "DELETE FROM search_documents WHERE kind='article' AND entity_id='article'",
-    );
-    expect(await database.search('enriched'), isEmpty);
-    expect((await database.articleById('article'))?.starred, isTrue);
-  });
+  test(
+    'version 5 migration preserves enriched search content and item state',
+    () async {
+      await database.close();
+      final underlying = sqlite3.openInMemory();
+      addTearDown(underlying.close);
+      database = AppDatabase.forTesting(
+        NativeDatabase.opened(underlying, closeUnderlyingOnClose: false),
+      );
+      await database.customStatement(
+        "INSERT INTO feeds(id,title,feed_url,created_at,updated_at) VALUES ('reader','Reader','https://example.test/feed',1,1)",
+      );
+      await database.customStatement(
+        "INSERT INTO articles(id,feed_id,title,content_html,discovered_at,read_at,starred) VALUES ('article','reader','Title','<p>Offline content</p>',1,2,1)",
+      );
+      await database.indexSearchItem(
+        entityId: 'article',
+        kind: 'article',
+        title: 'Title',
+        body: 'Enriched search content',
+        feedTitle: 'Reader',
+      );
+      for (final action in ['insert', 'update', 'delete']) {
+        await database.customStatement('DROP TRIGGER search_documents_$action');
+      }
+      await database.customStatement('DROP TABLE search_index');
+      await database.customStatement(
+        "CREATE VIRTUAL TABLE search_index USING fts5(entity_id UNINDEXED, kind UNINDEXED, title, body, feed_title, tokenize='unicode61 remove_diacritics 2')",
+      );
+      await database.customStatement(
+        'INSERT INTO search_index SELECT entity_id,kind,title,body,feed_title FROM search_documents',
+      );
+      await database.customStatement('DROP TABLE search_documents');
+      await database.customStatement(
+        'ALTER TABLE articles DROP COLUMN reader_html',
+      );
+      await database.customStatement(
+        'ALTER TABLE articles DROP COLUMN reader_fetched_at',
+      );
+      await database.close();
+      _removeRefreshIdentitySchema(underlying);
+      underlying.userVersion = 5;
+      underlying.execute(
+        'ALTER TABLE episodes DROP COLUMN queue_automation_applied',
+      );
+      database = AppDatabase.forTesting(
+        NativeDatabase.opened(underlying, closeUnderlyingOnClose: false),
+      );
+      expect(await database.search('enriched'), hasLength(1));
+      final article = await database.articleById('article');
+      expect(article?.starred, isTrue);
+      expect(article?.readAt, isNotNull);
+      expect(article?.contentHtml, '<p>Offline content</p>');
+      expect(article?.readerHtml, isNull);
+      expect(article?.readerFetchedAt, isNull);
+      await database.customStatement(
+        "DELETE FROM search_documents WHERE kind='article' AND entity_id='article'",
+      );
+      expect(await database.search('enriched'), isEmpty);
+      expect((await database.articleById('article'))?.starred, isTrue);
+    },
+  );
 
   test(
     'article queries combine category, state, search, and sorting',
@@ -647,64 +678,61 @@ void main() {
     },
   );
 
-  test(
-    'shared status progress excludes played history but preserves completion flags',
-    () async {
-      final now = DateTime.utc(2026, 7, 24);
+  test('shared status progress excludes played history but preserves completion flags', () async {
+    final now = DateTime.utc(2026, 7, 24);
+    await database
+        .into(database.feeds)
+        .insert(
+          FeedsCompanion.insert(
+            id: 'feed',
+            title: 'Feed',
+            feedUrl: 'https://example.com/feed.xml',
+            createdAt: now,
+            updatedAt: now,
+          ),
+        );
+    for (final id in const ['partial', 'complete', 'completed-progress']) {
       await database
-          .into(database.feeds)
+          .into(database.episodes)
           .insert(
-            FeedsCompanion.insert(
-              id: 'feed',
-              title: 'Feed',
-              feedUrl: 'https://example.com/feed.xml',
-              createdAt: now,
-              updatedAt: now,
+            EpisodesCompanion.insert(
+              id: id,
+              feedId: 'feed',
+              title: id,
+              enclosureUrl: 'https://example.com/$id.mp3',
+              discoveredAt: now,
+              played: Value(id == 'complete'),
             ),
           );
-      for (final id in const ['partial', 'complete', 'completed-progress']) {
-        await database
-            .into(database.episodes)
-            .insert(
-              EpisodesCompanion.insert(
-                id: id,
-                feedId: 'feed',
-                title: id,
-                enclosureUrl: 'https://example.com/$id.mp3',
-                discoveredAt: now,
-                played: Value(id == 'complete'),
-              ),
-            );
-      }
-      await database.batch((batch) {
-        batch.insertAll(database.playbackProgresses, [
-          PlaybackProgressesCompanion.insert(
-            episodeId: 'partial',
-            positionMs: const Value(1000),
-            updatedAt: now,
-          ),
-          PlaybackProgressesCompanion.insert(
-            episodeId: 'complete',
-            positionMs: const Value(2000),
-            completed: const Value(true),
-            updatedAt: now,
-          ),
-          PlaybackProgressesCompanion.insert(
-            episodeId: 'completed-progress',
-            completed: const Value(true),
-            updatedAt: now,
-          ),
-        ]);
-      });
+    }
+    await database.batch((batch) {
+      batch.insertAll(database.playbackProgresses, [
+        PlaybackProgressesCompanion.insert(
+          episodeId: 'partial',
+          positionMs: const Value(1000),
+          updatedAt: now,
+        ),
+        PlaybackProgressesCompanion.insert(
+          episodeId: 'complete',
+          positionMs: const Value(2000),
+          completed: const Value(true),
+          updatedAt: now,
+        ),
+        PlaybackProgressesCompanion.insert(
+          episodeId: 'completed-progress',
+          completed: const Value(true),
+          updatedAt: now,
+        ),
+      ]);
+    });
 
-      final progresses = await database.watchEpisodeStatusProgresses().first;
+    final progresses = await database.watchEpisodeStatusProgresses().first;
 
-      expect(progresses.map((progress) => progress.episodeId).toSet(), {
-        'partial',
-        'completed-progress',
-      });
-    },
-  );
+    expect(progresses.map((progress) => progress.episodeId).toSet(), {
+      'partial',
+      'completed-progress',
+    });
+  });
 
   test('podcast status views separate new and in-progress episodes', () async {
     final now = DateTime.utc(2026, 7, 29);
@@ -1170,6 +1198,7 @@ void main() {
 }
 
 void _removeRefreshIdentitySchema(Database database) {
+  database.execute('ALTER TABLE episodes DROP COLUMN webpage_url');
   database.execute('DROP TABLE nostr_deletions');
   for (final table in ['episodes', 'articles']) {
     database.execute('DROP INDEX idx_${table}_refresh_id');

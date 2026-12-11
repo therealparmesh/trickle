@@ -37,7 +37,7 @@ The future agent should operate those gates through an authenticated browser ses
 - Package: `com.parmscript.trickle`
 - Candidate version and build: see [pubspec.yaml](../pubspec.yaml)
 - Android support: API 24 or later
-- Target SDK: API 36
+- Target SDK: API 37
 - App signing: permanent RSA 4096-bit identity created and verified
 - GitHub: signed universal APK workflow configured for manual and release builds
 - Google Play: no locally verifiable app record, upload credential, or release
