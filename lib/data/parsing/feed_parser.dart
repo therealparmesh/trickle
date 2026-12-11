@@ -77,27 +77,29 @@ final class FeedParser {
     );
   }
 
+  Uri? _chapterLink(XmlElement item, Uri sourceUrl) {
+    final chapters = _qualifiedChild(item, 'podcast:chapters');
+    return _xmlUri(chapters, chapters?.getAttribute('url'), sourceUrl);
+  }
+
+  List<ParsedTranscript> _transcripts(XmlElement item, Uri sourceUrl) => [
+    for (final element in item.children.whereType<XmlElement>())
+      if (_isQualified(element, 'podcast:transcript'))
+        if (_xmlUri(element, element.getAttribute('url'), sourceUrl)
+            case final url?)
+          ParsedTranscript(
+            url: url,
+            mimeType: element.getAttribute('type'),
+            language: element.getAttribute('language')?.trim(),
+          ),
+  ];
+
   ParsedEpisode _rssEpisode(
     XmlElement item,
     Uri sourceUrl,
     Uri? feedImage,
     _Enclosure enclosure,
   ) {
-    final chapters = _qualifiedChild(item, 'podcast:chapters');
-    final transcripts = item.children
-        .whereType<XmlElement>()
-        .where((element) => _isQualified(element, 'podcast:transcript'))
-        .map((element) {
-          final url = _uri(element.getAttribute('url'), sourceUrl);
-          return url == null
-              ? null
-              : ParsedTranscript(
-                  url: url,
-                  mimeType: element.getAttribute('type'),
-                );
-        })
-        .whereType<ParsedTranscript>()
-        .toList(growable: false);
     return ParsedEpisode(
       guid: _childText(item, 'guid'),
       title: _childText(item, 'title') ?? 'Untitled episode',
@@ -114,8 +116,8 @@ final class FeedParser {
       duration: _duration(_qualifiedText(item, 'itunes:duration')),
       fileSize: enclosure.length,
       explicit: _explicit(_qualifiedText(item, 'itunes:explicit')),
-      chaptersUrl: _uri(chapters?.getAttribute('url'), sourceUrl),
-      transcripts: transcripts,
+      chaptersUrl: _chapterLink(item, sourceUrl),
+      transcripts: _transcripts(item, sourceUrl),
     );
   }
 
@@ -197,8 +199,8 @@ final class FeedParser {
             duration: null,
             fileSize: _positiveInt(enclosureElement.getAttribute('length')),
             explicit: false,
-            chaptersUrl: null,
-            transcripts: const [],
+            chaptersUrl: _chapterLink(entry, sourceUrl),
+            transcripts: _transcripts(entry, sourceUrl),
           ),
         );
       }

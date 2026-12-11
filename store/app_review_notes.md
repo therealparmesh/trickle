@@ -9,10 +9,10 @@ trickle is a podcast player and RSS reader. No account, login, purchase, subscri
 3. Open an episode and tap Play to stream it.
 4. Download or save it. Use the episode actions menu in the top-right toolbar to add it to Up next or mark it played.
 5. From Library’s Add menu, tap Add feed to enter a public RSS, Atom, JSON Feed, website URL, or Nostr `npub`/`nprofile`. Add podcast URL accepts a podcast RSS URL. If a feed is entered through the wrong action, trickle explains and adds it to the appropriate collection. Nostr profile feeds show verified root posts and omit replies and reposts.
-6. From Library’s Add menu, tap Add YouTube feed to enter a public YouTube channel or playlist URL. Both actions use the same feed subscription pipeline.
+6. From Library’s Add menu, tap Add YouTube feed to enter a public YouTube channel or playlist URL. The feed appears in Feeds.
 7. Open an article in reader view. Text size persists. The toolbar can share or open the article; saving stores its readable text for offline use.
 8. Open a YouTube feed entry to use its in-app web player. It can be minimized, restored without reloading, closed, or placed in system Picture in Picture. Video audio continues outside the app only during Picture in Picture; otherwise video pauses. A failed initial page falls back inside the same player to the official URL from the feed.
-9. Open a podcast or feed to search, filter, and sort its items. Non-podcast feeds can be categorized while subscribing or from feed details. The Feeds tab can move several feeds or rename a category. Feed items can be filtered by category and marked read by feed or category.
+9. Open a feed or podcast. Tap the sliders to edit its URL or unsubscribe. Feeds also supports organizing subscriptions by category and marking items read. Open a retained item to return to its source and subscribe again.
 10. In Now playing, open Transcript. Search timed segments or tap one to seek.
 11. Settings contains playback speed, download cleanup, OPML import and export, reader text size, and local backup controls.
 12. Share a feed or website URL to trickle from another app, then open trickle if it is not already visible. An editable Add feed confirmation appears before anything is subscribed.
@@ -25,7 +25,7 @@ Podcasts support background and Lock Screen playback. Web-video background audio
 
 ## Private feeds
 
-Private-feed support is optional and is not required for review. Credentials entered by the user are stored in the device Keychain or Keystore and are sent only to the selected feed or media host. After a restore, choose Update private access in feed settings to reconnect.
+Private feeds are optional. Credentials stay in Keychain and go only to the selected feed or media host. Backups may include a private URL but omit passwords and authorization headers. Reconnect using Update private access in feed settings.
 
 ## Content
 

@@ -291,7 +291,18 @@ void main() {
       expect(await database.select(database.articles).get(), isEmpty);
 
       events = [newEdit];
-      expect(await next.refresh(feed), isTrue);
+      await database.customStatement('UPDATE feeds SET notifications = 1');
+      final refresh = FeedRepository(
+        database: database,
+        network: network,
+        privateFeeds: PrivateFeedStore(),
+        nostr: next,
+      );
+      final result = await refresh.refreshAll();
+      expect(result.failedFeeds, 0);
+      expect(result.newArticles, 1);
+      expect(result.newEpisodes, 0);
+      expect((await refresh.refreshAll()).newArticles, 0);
       expect(
         (await database.select(database.articles).getSingle()).title,
         'New edit',

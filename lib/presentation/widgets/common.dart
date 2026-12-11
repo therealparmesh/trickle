@@ -8,10 +8,57 @@ import '../../app/app_providers.dart';
 import '../../core/constants.dart';
 import '../../core/errors.dart';
 import '../../core/formatters.dart';
+import '../../core/progress_operation.dart';
 import '../../core/url_identity.dart';
 import '../../core/youtube_support.dart';
 import '../../data/database/app_database.dart';
 import 'design_system.dart';
+
+Future<void> runUiAction(
+  BuildContext context,
+  Future<void> Function() action,
+) async {
+  try {
+    await action();
+  } on Object catch (error) {
+    if (context.mounted) showErrorSnackBar(context, error);
+  }
+}
+
+Future<bool> confirmAction(
+  BuildContext context, {
+  required String title,
+  required String message,
+  required String confirmLabel,
+  String cancelLabel = 'Cancel',
+  bool destructive = false,
+}) async {
+  final confirmed = await showDialog<bool>(
+    context: context,
+    builder: (context) => AlertDialog(
+      scrollable: true,
+      title: Text(title),
+      content: Text(message),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context, false),
+          child: Text(cancelLabel),
+        ),
+        FilledButton(
+          style: destructive
+              ? FilledButton.styleFrom(
+                  backgroundColor: AppConstants.danger,
+                  foregroundColor: AppConstants.background,
+                )
+              : null,
+          onPressed: () => Navigator.pop(context, true),
+          child: Text(confirmLabel),
+        ),
+      ],
+    ),
+  );
+  return confirmed ?? false;
+}
 
 void showErrorSnackBar(BuildContext context, Object error) {
   showMessageSnackBar(context, friendlyError(error));
@@ -26,6 +73,27 @@ void showMessageSnackBar(
   messenger
     ..hideCurrentSnackBar()
     ..showSnackBar(SnackBar(content: Text(message), action: action));
+}
+
+/// Saved items can outlive the subscription and its entry in the library.
+final class RetainedSourceLink extends StatelessWidget {
+  const RetainedSourceLink(this.feed, {super.key});
+  final Feed feed;
+
+  @override
+  Widget build(BuildContext context) {
+    final podcast = feed.kind == FeedKind.podcast.index;
+    return TextButton.icon(
+      style: TextButton.styleFrom(
+        foregroundColor: podcast ? AppConstants.cyan : AppConstants.magenta,
+      ),
+      onPressed: () => context.push('/feed/${feed.id}'),
+      icon: Icon(
+        podcast ? Icons.podcasts_rounded : Icons.dynamic_feed_outlined,
+      ),
+      label: Text(podcast ? 'View podcast' : 'View feed'),
+    );
+  }
 }
 
 final class PageTitle extends StatelessWidget {
@@ -51,7 +119,7 @@ Future<void> refreshAllFeeds(
   BuildContext context,
   WidgetRef ref, {
   bool announceSuccess = false,
-  void Function(int completed, int total)? onProgress,
+  ProgressCallback? onProgress,
 }) async {
   try {
     final result = await ref
@@ -92,7 +160,7 @@ final class _RefreshErrorsDialog extends ConsumerWidget {
       scrollable: true,
       title: const Text('Refresh errors'),
       content: SizedBox(
-        width: 440,
+        width: AppSizes.dialogWidth,
         height: MediaQuery.sizeOf(context).height / 2,
         child: feeds.when(
           data: (items) {
@@ -389,7 +457,7 @@ final class GlassIconButton extends StatelessWidget {
           child: InkWell(
             onTap: onPressed,
             child: SizedBox.square(
-              dimension: 48,
+              dimension: AppSizes.control,
               child: Icon(
                 icon,
                 size: AppSizes.icon,
@@ -563,7 +631,7 @@ final class AdaptiveSwitchTile extends StatelessWidget {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   if (secondary != null) ...[
-                    SizedBox.square(dimension: 24, child: secondary),
+                    SizedBox.square(dimension: AppSizes.icon, child: secondary),
                     const SizedBox(width: AppSpacing.md),
                   ],
                   Expanded(child: Text(title)),
@@ -602,11 +670,13 @@ final class AdaptiveFilterControl<T extends Object> extends StatelessWidget {
     required this.options,
     required this.onChanged,
     this.label = 'Show',
+    this.accent = AppConstants.cyan,
     super.key,
   }) : assert(options.length > 1, 'A filter needs at least two options');
 
   final T value;
   final List<AdaptiveFilterOption<T>> options;
+  final Color accent;
   final ValueChanged<T> onChanged;
   final String label;
 
@@ -632,10 +702,24 @@ final class AdaptiveFilterControl<T extends Object> extends StatelessWidget {
         child: ConstrainedBox(
           constraints: BoxConstraints(minWidth: constraints.maxWidth),
           child: SegmentedButton<T>(
+            style: SegmentedButton.styleFrom(
+              padding: const EdgeInsets.symmetric(horizontal: AppSpacing.sm),
+              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              selectedBackgroundColor: accent.withValues(alpha: 0.12),
+              selectedForegroundColor: accent,
+            ),
             showSelectedIcon: false,
             segments: [
               for (final option in options)
-                ButtonSegment(value: option.value, label: Text(option.label)),
+                ButtonSegment(
+                  value: option.value,
+                  label: ConstrainedBox(
+                    constraints: const BoxConstraints(
+                      minHeight: AppSizes.control,
+                    ),
+                    child: Center(widthFactor: 1, child: Text(option.label)),
+                  ),
+                ),
             ],
             selected: {value},
             onSelectionChanged: (selected) => onChanged(selected.first),
@@ -681,7 +765,7 @@ final class _SpeedCell extends StatelessWidget {
         child: InkWell(
           onTap: onTap,
           child: SizedBox(
-            height: 48,
+            height: AppSizes.control,
             child: Center(
               child: Text(
                 speedLabel(value),
@@ -821,9 +905,51 @@ final class _SectionSignal extends StatelessWidget {
   );
 }
 
+// Keep the measured rows as well as the offset. Recreating a lazy list
+// from its pixel offset alone can shift variable-height rows after a tab swap.
+final class LibraryTabView extends StatelessWidget {
+  const LibraryTabView({required this.children, this.controller, super.key});
+
+  final List<Widget> children;
+  final TabController? controller;
+
+  @override
+  Widget build(BuildContext context) => TabBarView(
+    controller: controller,
+    children: children.map(_LibraryTab.new).toList(),
+  );
+}
+
+final class _LibraryTab extends StatefulWidget {
+  const _LibraryTab(this.child);
+  final Widget child;
+
+  @override
+  State<_LibraryTab> createState() => _LibraryTabState();
+}
+
+final class _LibraryTabState extends State<_LibraryTab>
+    with AutomaticKeepAliveClientMixin {
+  @override
+  bool get wantKeepAlive => true;
+
+  @override
+  Widget build(BuildContext context) {
+    super.build(context);
+    return widget.child;
+  }
+}
+
 final class AdaptiveTabBar extends StatelessWidget
     implements PreferredSizeWidget {
-  const AdaptiveTabBar({required this.tabs, this.controller, super.key});
+  const AdaptiveTabBar({
+    required this.tabs,
+    this.controller,
+    this.accent = AppConstants.cyan,
+    super.key,
+  });
+
+  final Color accent;
 
   final List<Widget> tabs;
   final TabController? controller;
@@ -839,12 +965,12 @@ final class AdaptiveTabBar extends StatelessWidget
       isScrollable: scrollable,
       tabAlignment: scrollable ? TabAlignment.start : TabAlignment.fill,
       textScaler: MediaQuery.textScalerOf(context).clamp(maxScaleFactor: 2),
+      labelColor: accent,
+      indicatorColor: accent,
       indicatorSize: TabBarIndicatorSize.tab,
       indicatorWeight: 3,
-      indicatorPadding: const EdgeInsets.symmetric(horizontal: AppSpacing.md),
-      overlayColor: WidgetStatePropertyAll(
-        AppConstants.cyan.withValues(alpha: 0.06),
-      ),
+      indicatorPadding: const EdgeInsets.symmetric(horizontal: AppSpacing.lg),
+      overlayColor: WidgetStatePropertyAll(accent.withValues(alpha: 0.06)),
       tabs: tabs,
     );
   }
@@ -1276,7 +1402,7 @@ final class EmptyState extends StatelessWidget {
         final content = Padding(
           padding: EdgeInsets.symmetric(
             horizontal: AppSpacing.xxl,
-            vertical: compact ? AppSpacing.lg : 42,
+            vertical: compact ? AppSpacing.lg : AppSpacing.xxl,
           ),
           child: ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: 420),
@@ -1284,9 +1410,13 @@ final class EmptyState extends StatelessWidget {
               mainAxisSize: MainAxisSize.min,
               children: [
                 ExcludeSemantics(
-                  child: Icon(icon, size: compact ? 31 : 38, color: iconColor),
+                  child: Icon(
+                    icon,
+                    size: compact ? AppSpacing.xxl : AppSizes.control,
+                    color: iconColor,
+                  ),
                 ),
-                SizedBox(height: compact ? 10 : 15),
+                SizedBox(height: compact ? AppSpacing.sm : AppSpacing.lg),
                 Semantics(
                   header: true,
                   child: Text(

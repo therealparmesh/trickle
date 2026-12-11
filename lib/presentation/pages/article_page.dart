@@ -5,7 +5,6 @@ import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:markdown/markdown.dart' as markdown;
-import 'package:share_plus/share_plus.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../../app/app_providers.dart';
@@ -16,6 +15,7 @@ import '../../core/youtube_support.dart';
 import '../../data/database/app_database.dart';
 import '../../data/repositories/article_repository.dart';
 import '../../features/video/video_session.dart';
+import '../sharing.dart';
 import '../widgets/common.dart';
 import '../widgets/article_content.dart';
 import '../widgets/article_attachments.dart';
@@ -88,7 +88,13 @@ class _ArticlePageState extends ConsumerState<ArticlePage> {
             tooltip: playbackUri == null ? 'Share article' : 'Share video',
             onPressed: value == null
                 ? null
-                : () => _runAction(() => _share(value)),
+                : () => _runAction(
+                    () => shareArticle(
+                      context,
+                      ref.read(databaseProvider),
+                      value,
+                    ),
+                  ),
             icon: const Icon(Icons.share_rounded),
           ),
           IconButton(
@@ -152,18 +158,13 @@ class _ArticlePageState extends ConsumerState<ArticlePage> {
                     alignment: Alignment.topCenter,
                     child: ConstrainedBox(
                       constraints: const BoxConstraints(
-                        maxWidth: 720 + AppSpacing.xl * 2,
+                        maxWidth: 720 + AppSpacing.lg * 2,
                       ),
                       child: CustomScrollView(
                         key: PageStorageKey(value.id),
                         slivers: [
                           SliverPadding(
-                            padding: const EdgeInsets.fromLTRB(
-                              AppSpacing.xl,
-                              AppSpacing.lg,
-                              AppSpacing.xl,
-                              64,
-                            ),
+                            padding: AppInsets.page,
                             sliver: SliverMainAxisGroup(
                               slivers: [
                                 SliverToBoxAdapter(
@@ -183,6 +184,8 @@ class _ArticlePageState extends ConsumerState<ArticlePage> {
                                       ),
                                       const SizedBox(height: AppSpacing.md),
                                       _metadata(value, feed?.title),
+                                      if (feed != null && !feed.subscribed)
+                                        RetainedSourceLink(feed),
                                       const SizedBox(height: AppSpacing.xl),
                                       if (extracted.status !=
                                           ReaderStatus.content) ...[
@@ -287,12 +290,7 @@ class _ArticlePageState extends ConsumerState<ArticlePage> {
     final activeVideo = ref.watch(videoSessionProvider);
     return SelectionArea(
       child: ListView(
-        padding: const EdgeInsets.fromLTRB(
-          AppSpacing.xl,
-          AppSpacing.lg,
-          AppSpacing.xl,
-          64,
-        ),
+        padding: AppInsets.page,
         children: [
           Align(
             alignment: Alignment.topCenter,
@@ -310,6 +308,8 @@ class _ArticlePageState extends ConsumerState<ArticlePage> {
                   ),
                   const SizedBox(height: AppSpacing.md),
                   _metadata(article, feed?.title),
+                  if (feed != null && !feed.subscribed)
+                    RetainedSourceLink(feed),
                   if (summary?.isNotEmpty == true) ...[
                     const SizedBox(height: AppSpacing.xl),
                     Text(
@@ -344,7 +344,7 @@ class _ArticlePageState extends ConsumerState<ArticlePage> {
                     children: [
                       Icon(
                         Icons.picture_in_picture_alt_rounded,
-                        size: 18,
+                        size: AppSizes.smallIcon,
                         color: AppConstants.secondaryText,
                       ),
                       SizedBox(width: AppSpacing.sm),
@@ -505,20 +505,6 @@ class _ArticlePageState extends ConsumerState<ArticlePage> {
     await repository.markArticleRead(article.id, read: article.readAt == null);
   });
 
-  Future<void> _share(Article article) async {
-    final url = article.canonicalUrl;
-    final box = context.findRenderObject() as RenderBox?;
-    await SharePlus.instance.share(
-      ShareParams(
-        text: url == null ? article.title : '${article.title}\n$url',
-        subject: article.title,
-        sharePositionOrigin: box == null || !box.hasSize || box.size.isEmpty
-            ? const Rect.fromLTWH(0, 0, 1, 1)
-            : box.localToGlobal(Offset.zero) & box.size,
-      ),
-    );
-  }
-
   Future<void> _openInBrowser(Article article) async {
     final url = article.canonicalUrl;
     if (url == null) return;
@@ -583,7 +569,11 @@ class _ArticlePageState extends ConsumerState<ArticlePage> {
       children: [
         Padding(
           padding: const EdgeInsets.only(top: AppSpacing.sm),
-          child: Container(width: 18, height: 3, color: AppConstants.magenta),
+          child: Container(
+            width: AppSpacing.lg,
+            height: AppSpacing.xs,
+            color: AppConstants.magenta,
+          ),
         ),
         const SizedBox(width: AppSpacing.sm),
         Expanded(

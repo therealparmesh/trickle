@@ -1,10 +1,8 @@
 import 'package:material_ui/material_ui.dart';
-
-import '../../core/constants.dart';
-
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../app/app_providers.dart';
+import '../../core/constants.dart';
 import '../../core/errors.dart';
 import '../widgets/common.dart';
 import '../widgets/content_tiles.dart';
@@ -44,32 +42,18 @@ final class _SavedPageState extends ConsumerState<SavedPage> {
           ),
         ),
         body: AppBackdrop(
-          child: TabBarView(
+          child: LibraryTabView(
             children: [
               episodes.when(
-                data: (items) => items.isEmpty
-                    ? const EmptyState(
-                        icon: Icons.bookmark_border_rounded,
-                        title: 'No saved episodes',
-                        message: 'Save an episode to keep it here.',
-                      )
-                    : CustomScrollView(
-                        slivers: [
-                          StableSliverList(
-                            items: items,
-                            itemId: (item) => item.id,
-                            itemBuilder: (_, item) => EpisodeTile(item),
-                          ),
-                          if (items.length < episodeTotal)
-                            SliverToBoxAdapter(
-                              child: _loadMore(
-                                remaining: episodeTotal - items.length,
-                                onPressed: () =>
-                                    setState(() => _episodeLimit += _pageSize),
-                              ),
-                            ),
-                        ],
-                      ),
+                data: (items) => _savedList(
+                  items,
+                  total: episodeTotal,
+                  emptyTitle: 'No saved episodes',
+                  emptyMessage: 'Save an episode to keep it here.',
+                  itemId: (item) => item.id,
+                  itemBuilder: (_, item) => EpisodeTile(item),
+                  onLoadMore: () => setState(() => _episodeLimit += _pageSize),
+                ),
                 loading: () => const LoadingView(),
                 error: (error, _) => ErrorView(
                   friendlyError(error),
@@ -79,29 +63,15 @@ final class _SavedPageState extends ConsumerState<SavedPage> {
                 ),
               ),
               articles.when(
-                data: (items) => items.isEmpty
-                    ? const EmptyState(
-                        icon: Icons.bookmark_border_rounded,
-                        title: 'No saved feed items',
-                        message: 'Save a feed item to keep it here.',
-                      )
-                    : CustomScrollView(
-                        slivers: [
-                          StableSliverList(
-                            items: items,
-                            itemId: (item) => item.id,
-                            itemBuilder: (_, item) => ArticleTile(item),
-                          ),
-                          if (items.length < articleTotal)
-                            SliverToBoxAdapter(
-                              child: _loadMore(
-                                remaining: articleTotal - items.length,
-                                onPressed: () =>
-                                    setState(() => _articleLimit += _pageSize),
-                              ),
-                            ),
-                        ],
-                      ),
+                data: (items) => _savedList(
+                  items,
+                  total: articleTotal,
+                  emptyTitle: 'No saved articles',
+                  emptyMessage: 'Save an article to keep it here.',
+                  itemId: (item) => item.id,
+                  itemBuilder: (_, item) => ArticleTile(item),
+                  onLoadMore: () => setState(() => _articleLimit += _pageSize),
+                ),
                 loading: () => const LoadingView(),
                 error: (error, _) => ErrorView(
                   friendlyError(error),
@@ -117,19 +87,49 @@ final class _SavedPageState extends ConsumerState<SavedPage> {
     );
   }
 
-  Widget _loadMore({required int remaining, required VoidCallback onPressed}) {
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(
-        AppSpacing.lg,
-        AppSpacing.sm,
-        AppSpacing.lg,
-        AppSpacing.xl,
-      ),
-      child: OutlinedButton.icon(
-        onPressed: onPressed,
-        icon: const Icon(Icons.expand_more_rounded),
-        label: Text('Load more · $remaining remaining'),
-      ),
+  Widget _savedList<T>(
+    List<T> items, {
+    required int total,
+    required String emptyTitle,
+    required String emptyMessage,
+    required String Function(T) itemId,
+    required Widget Function(BuildContext, T) itemBuilder,
+    required VoidCallback onLoadMore,
+  }) {
+    if (items.isEmpty) {
+      return EmptyState(
+        icon: Icons.bookmark_border_rounded,
+        title: emptyTitle,
+        message: emptyMessage,
+      );
+    }
+    return CustomScrollView(
+      slivers: [
+        SliverPadding(
+          padding: AppInsets.list,
+          sliver: StableSliverList(
+            items: items,
+            itemId: itemId,
+            itemBuilder: itemBuilder,
+          ),
+        ),
+        if (items.length < total)
+          SliverToBoxAdapter(
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(
+                AppSpacing.lg,
+                0,
+                AppSpacing.lg,
+                AppSpacing.xl,
+              ),
+              child: OutlinedButton.icon(
+                onPressed: onLoadMore,
+                icon: const Icon(Icons.expand_more_rounded),
+                label: Text('Load more · ${total - items.length} remaining'),
+              ),
+            ),
+          ),
+      ],
     );
   }
 }

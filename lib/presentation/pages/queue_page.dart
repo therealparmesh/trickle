@@ -75,19 +75,16 @@ final class _QueuePageState extends ConsumerState<QueuePage> {
           data: (queue) => queue.isEmpty
               ? const EmptyState(
                   icon: Icons.queue_music_rounded,
-                  title: 'Nothing is Up next',
+                  title: 'Up next is empty',
                   message: 'Choose Play next or Add to Up next from an episode menu.',
                 )
               : ReorderableList(
                   key: _listKey,
-                  padding: const EdgeInsets.only(
-                    top: AppSpacing.sm,
-                    bottom: AppSpacing.xl,
-                  ),
+                  padding: AppInsets.list,
                   itemCount: queue.length,
                   onReorderItem: (oldIndex, newIndex) {
                     unawaited(
-                      _run(
+                      runUiAction(
                         context,
                         () => ref
                             .read(audioHandlerProvider)
@@ -115,7 +112,7 @@ final class _QueuePageState extends ConsumerState<QueuePage> {
                         final audio = ref.read(audioHandlerProvider);
                         if (await _confirmRemove(context, item.title) &&
                             context.mounted) {
-                          await _run(
+                          await runUiAction(
                             context,
                             () => audio.removeQueueItem(item),
                           );
@@ -134,10 +131,7 @@ final class _QueuePageState extends ConsumerState<QueuePage> {
                             playing: playback.playing,
                           );
                           return Padding(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: AppSpacing.sm,
-                              vertical: AppSpacing.xs,
-                            ),
+                            padding: AppInsets.framedRow,
                             child: SignalPanel(
                               accent: playback.isCurrent
                                   ? AppConstants.acid
@@ -146,13 +140,16 @@ final class _QueuePageState extends ConsumerState<QueuePage> {
                               padding: EdgeInsets.zero,
                               child: ListTile(
                                 key: ValueKey('tile-${item.id}'),
+                                contentPadding: const EdgeInsets.symmetric(
+                                  horizontal: AppSpacing.sm,
+                                ),
                                 selected: playback.isCurrent,
                                 selectedTileColor: AppConstants.acid.withValues(
                                   alpha: 0.04,
                                 ),
                                 onTap: playback.isCurrent
                                     ? () => context.push('/player')
-                                    : () => _run(
+                                    : () => runUiAction(
                                         context,
                                         () => ref
                                             .read(audioHandlerProvider)
@@ -162,12 +159,12 @@ final class _QueuePageState extends ConsumerState<QueuePage> {
                                     ? Artwork(
                                         url: item.artUri?.toString(),
                                         size: AppSizes.artwork,
-                                        radius: 4,
+                                        radius: AppSpacing.xs,
                                       )
                                     : EpisodeArtwork(
                                         episode: episode,
                                         size: AppSizes.artwork,
-                                        radius: 4,
+                                        radius: AppSpacing.xs,
                                       ),
                                 title: EpisodeTitle(
                                   title: item.title,
@@ -186,7 +183,7 @@ final class _QueuePageState extends ConsumerState<QueuePage> {
                                 trailing: ReorderableDragStartListener(
                                   index: index,
                                   child: const SizedBox.square(
-                                    dimension: 48,
+                                    dimension: AppSizes.control,
                                     child: Tooltip(
                                       message: 'Reorder episode',
                                       child: Icon(Icons.drag_indicator_rounded),
@@ -207,67 +204,26 @@ final class _QueuePageState extends ConsumerState<QueuePage> {
   }
 
   Future<void> _confirmClear(BuildContext context, WidgetRef ref) async {
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('Clear Up next?'),
-        content: const Text(
+    final confirmed = await confirmAction(
+      context,
+      title: 'Clear Up next?',
+      message:
           'Playback will stop and every episode will be removed from Up next.',
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context, false),
-            child: const Text('Cancel'),
-          ),
-          FilledButton(
-            style: FilledButton.styleFrom(
-              backgroundColor: AppConstants.danger,
-              foregroundColor: AppConstants.background,
-            ),
-            onPressed: () => Navigator.pop(context, true),
-            child: const Text('Clear Up next'),
-          ),
-        ],
-      ),
+      confirmLabel: 'Clear Up next',
+      destructive: true,
     );
-    if (confirmed == true && context.mounted) {
-      await _run(context, ref.read(audioHandlerProvider).clearQueue);
+    if (confirmed && context.mounted) {
+      await runUiAction(context, ref.read(audioHandlerProvider).clearQueue);
     }
   }
 
-  Future<void> _run(
-    BuildContext context,
-    Future<void> Function() action,
-  ) async {
-    try {
-      await action();
-    } on Object catch (error) {
-      if (context.mounted) showErrorSnackBar(context, error);
-    }
-  }
-
-  Future<bool> _confirmRemove(BuildContext context, String title) async {
-    return await showDialog<bool>(
-          context: context,
-          builder: (context) => AlertDialog(
-            title: const Text('Remove from Up next?'),
-            content: Text(title),
-            actions: [
-              TextButton(
-                onPressed: () => Navigator.pop(context, false),
-                child: const Text('Keep'),
-              ),
-              FilledButton(
-                style: FilledButton.styleFrom(
-                  backgroundColor: AppConstants.danger,
-                  foregroundColor: AppConstants.background,
-                ),
-                onPressed: () => Navigator.pop(context, true),
-                child: const Text('Remove'),
-              ),
-            ],
-          ),
-        ) ??
-        false;
-  }
+  Future<bool> _confirmRemove(BuildContext context, String title) =>
+      confirmAction(
+        context,
+        title: 'Remove from Up next?',
+        message: title,
+        cancelLabel: 'Keep',
+        confirmLabel: 'Remove',
+        destructive: true,
+      );
 }

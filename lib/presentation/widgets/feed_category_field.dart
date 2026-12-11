@@ -93,7 +93,9 @@ final class FeedCategoryField extends StatelessWidget {
                     return InkWell(
                       onTap: () => onSelected(category),
                       child: ConstrainedBox(
-                        constraints: const BoxConstraints(minHeight: 48),
+                        constraints: const BoxConstraints(
+                          minHeight: AppSizes.control,
+                        ),
                         child: ColoredBox(
                           color: index == highlighted
                               ? AppConstants.magenta.withValues(alpha: 0.1)

@@ -523,10 +523,34 @@ void main() {
     expect((await database.episodeById('audio'))?.automationApplied, isFalse);
     expect((await database.episodeById('stream'))?.automationApplied, isTrue);
 
+    await coordinator.initialize();
     freeBytes = totalBytes ~/ 20;
     await refresh();
     expect(downloader.enqueued.single.metaData, 'audio');
     expect((await database.episodeById('audio'))?.automationApplied, isTrue);
+
+    // The native transfer only discovers the size after enqueue.
+    final task = downloader.enqueued.single;
+    final failed = database
+        .select(database.mediaDownloads)
+        .watchSingle()
+        .firstWhere((row) => row.status == DownloadState.failed.index);
+    downloader.events.add(TaskProgressUpdate(task, 0.1, 10000000));
+    expect(
+      (await failed.timeout(const Duration(seconds: 4))).automatic,
+      isTrue,
+    );
+    downloader.events.add(TaskStatusUpdate(task, TaskStatus.canceled));
+    freeBytes = totalBytes ~/ 2;
+    await refresh();
+    expect(downloader.enqueued, hasLength(2));
+    expect(downloader.enqueued.last.taskId, isNot(task.taskId));
+    await refresh();
+    expect(downloader.enqueued, hasLength(2));
+    await coordinator.delete('audio');
+    await coordinator.startDownload('audio', automatic: true);
+    expect(downloader.enqueued, hasLength(2));
+    expect(await database.select(database.mediaDownloads).get(), isEmpty);
   });
 
   test('foreground and background workers only enqueue one download', () async {

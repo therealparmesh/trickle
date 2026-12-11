@@ -35,17 +35,13 @@ void backgroundCallbackDispatcher() {
       );
       final settings = SettingsRepository(database);
       final startedAt = DateTime.now().toUtc();
-      final notifications = await RefreshNotificationWindow.open(
-        database,
-        now: startedAt,
-      );
       final interval = await settings.refreshInterval();
       final stopwatch = Stopwatch()..start();
       Duration remaining() =>
           AppConstants.backgroundRefreshBudget - stopwatch.elapsed;
       // Feed revisions make a foreground refresh that overlaps this task a
       // safe no-op instead of making either isolate wait on a process lock.
-      await repository.refreshAll(
+      final refreshResult = await repository.refreshAll(
         budget: remaining(),
         dueAt: startedAt,
         minimumAge: interval.duration,
@@ -70,9 +66,11 @@ void backgroundCallbackDispatcher() {
       );
       await downloads.cleanupPlayed();
       try {
-        final counts = await notifications.counts();
         await NotificationService()
-            .showNewItems(episodes: counts.episodes, articles: counts.articles)
+            .showNewItems(
+              episodes: refreshResult.newEpisodes,
+              articles: refreshResult.newArticles,
+            )
             .timeout(AppConstants.shortOperationTimeout);
       } on Object {
         // A denied notification permission must not fail feed refresh.

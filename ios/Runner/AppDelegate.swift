@@ -4,7 +4,6 @@ import workmanager_apple
 
 @main
 @objc class AppDelegate: FlutterAppDelegate, FlutterImplicitEngineDelegate {
-  private let incomingShareKey = "incomingShareText"
   private var incomingShareChannel: FlutterMethodChannel?
 
   override func application(
@@ -43,20 +42,13 @@ import workmanager_apple
       name: "com.parmscript.trickle/incoming-share",
       binaryMessenger: engineBridge.applicationRegistrar.messenger()
     )
-    incomingShareChannel?.setMethodCallHandler { [incomingShareKey] call, result in
+    incomingShareChannel?.setMethodCallHandler { call, result in
       guard call.method == "takePendingText" else {
         result(FlutterMethodNotImplemented)
         return
       }
-      let defaults = UserDefaults(suiteName: IncomingShareInbox.appGroup)
-      let text = defaults?.string(forKey: incomingShareKey)
-      if let text {
-        defaults?.removeObject(forKey: incomingShareKey)
-        result(text)
-        return
-      }
       do {
-        result(try IncomingShareInbox.shared().takeNext())
+        result(try IncomingShareInbox.takePendingText())
       } catch {
         result(FlutterError(code: "share-inbox", message: error.localizedDescription, details: nil))
       }

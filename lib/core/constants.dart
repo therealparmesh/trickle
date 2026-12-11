@@ -14,7 +14,37 @@ abstract final class AppSizes {
   static const icon = 24.0;
   static const progressIndicator = 20.0;
   static const control = 48.0;
+  static const field = 56.0;
   static const artwork = 56.0;
+  static const feedArtwork = 88.0;
+  static const wideFeedArtwork = 120.0;
+  static const dialogWidth = 440.0;
+  static const loadingHeight = 192.0;
+}
+
+abstract final class AppInsets {
+  static const page = EdgeInsets.fromLTRB(
+    AppSpacing.lg,
+    AppSpacing.md,
+    AppSpacing.lg,
+    AppSpacing.xl,
+  );
+  static const list = EdgeInsets.only(
+    top: AppSpacing.sm,
+    bottom: AppSpacing.xl,
+  );
+  static const row = EdgeInsets.symmetric(
+    horizontal: AppSpacing.lg,
+    vertical: AppSpacing.md,
+  );
+  static const framedRow = EdgeInsets.symmetric(
+    horizontal: AppSpacing.sm,
+    vertical: AppSpacing.xs,
+  );
+  static const button = EdgeInsets.symmetric(
+    horizontal: AppSpacing.lg,
+    vertical: AppSpacing.sm,
+  );
 }
 
 abstract final class AppCuts {

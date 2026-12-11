@@ -15,6 +15,17 @@ struct IncomingShareInbox {
     return Self(container: container)
   }
 
+  // Consume a share left by the earlier single-item inbox before newer files.
+  static func takePendingText() throws -> String? {
+    let legacyKey = "incomingShareText"
+    if let defaults = UserDefaults(suiteName: appGroup),
+      let text = defaults.string(forKey: legacyKey) {
+      defaults.removeObject(forKey: legacyKey)
+      return text
+    }
+    return try shared().takeNext()
+  }
+
   func enqueue(_ text: String) throws {
     var inbox = directory
     try FileManager.default.createDirectory(at: inbox, withIntermediateDirectories: true)
@@ -35,7 +46,7 @@ struct IncomingShareInbox {
     } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
       return nil
     }
-    guard let first = files.filter({ $0.pathExtension == "txt" }).min(by: {
+    guard let first = files.lazy.filter({ $0.pathExtension == "txt" }).min(by: {
       $0.lastPathComponent < $1.lastPathComponent
     }) else { return nil }
     let text = try String(contentsOf: first, encoding: .utf8)

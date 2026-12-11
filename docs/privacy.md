@@ -16,6 +16,8 @@ Subscriptions, reading state, playback progress, queue entries, settings, bookma
 
 Private-feed URLs and authorization headers are stored using the operating system's Keychain or Keystore. Apple Keychain entries are restricted to the current device. An active authenticated media download may require the operating system's app-private download scheduler to retain its URL and request headers until that task ends.
 
+To recognize previously merged subscriptions, trickle includes hashed subscription identifiers in backups of public feeds. When you fully remove a subscription, its hashed identifier and removal time stay on this device so an older backup won’t resubscribe you. These records contain no feed URLs or credentials.
+
 Unsubscribing removes items without saved library state. Items you keep, such as saved articles and downloaded episodes, stay available. Private-feed credentials are removed when their feed is removed from the library entirely. Uninstalling removes the application database and media. If an operating system retains Keychain entries across uninstall, trickle clears stale private-feed entries before a later fresh installation is used.
 
 ## Network requests
@@ -36,7 +38,7 @@ Private-feed credentials are never sent to the trickle developer. They are sent 
 
 The user-initiated trickle ZIP export includes portable subscriptions, Nostr profiles, relay choices and deletion records, episode transcript links and cached text, articles and attachments, reading and playback state, queue entries, bookmarks, and settings. A private-feed URL is included when all access information is contained in that URL. The export includes the history of feeds that require a separate sign-in and lists the feeds that need to be reconnected after restore. The ZIP can contain private content and access-bearing media or subscription URLs. Separate authorization headers, passwords, and downloaded media files stay on the device.
 
-OPML export includes podcast, RSS, Atom, JSON, and YouTube feed subscriptions whose URLs are portable. Nostr profiles are included in the trickle ZIP backup instead because they are not standard OPML subscriptions.
+trickle preserves the Private feed setting in its OPML exports. Other apps may ignore that setting. OPML export includes podcast, RSS, Atom, JSON, and YouTube feed subscriptions whose URLs are portable. Nostr profiles are included in the trickle ZIP backup instead because they are not standard OPML subscriptions.
 
 ## Background processing and notifications
 

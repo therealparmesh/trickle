@@ -1,8 +1,44 @@
+import 'dart:async';
+
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/constants.dart';
 import '../../core/content_filters.dart';
 import 'common.dart';
+
+final class ContentListController {
+  ContentListController(this._onChanged);
+
+  static const _pageSize = 100;
+  final VoidCallback _onChanged;
+  final search = TextEditingController();
+  Timer? _debounce;
+  String _query = '';
+  int _limit = _pageSize;
+
+  String get query => _query;
+  int get limit => _limit;
+
+  void resetPage() => _limit = _pageSize;
+  void loadMore() => _limit += _pageSize;
+
+  void scheduleSearch(String value) {
+    _debounce?.cancel();
+    _onChanged();
+    _debounce = Timer(AppConstants.localSearchDebounce, () {
+      final normalized = value.trim().replaceAll(RegExp(r'\s+'), ' ');
+      if (normalized == _query) return;
+      _query = normalized;
+      resetPage();
+      _onChanged();
+    });
+  }
+
+  void dispose() {
+    _debounce?.cancel();
+    search.dispose();
+  }
+}
 
 final class ContentListControls<T extends Object> extends StatelessWidget {
   const ContentListControls({
@@ -32,6 +68,7 @@ final class ContentListControls<T extends Object> extends StatelessWidget {
   Widget build(BuildContext context) {
     final filters = AdaptiveFilterControl<T>(
       value: filter,
+      accent: accent,
       options: filterOptions,
       onChanged: onFilterChanged,
     );
@@ -48,6 +85,10 @@ final class ContentListControls<T extends Object> extends StatelessWidget {
           child: OutlinedButton.icon(
             onPressed: () {},
             style: OutlinedButton.styleFrom(
+              minimumSize: Size(
+                AppSizes.control,
+                filterOptions.length > 3 ? AppSizes.field : AppSizes.control,
+              ),
               foregroundColor: accent,
               side: BorderSide(color: accent.withValues(alpha: 0.45)),
             ),
@@ -60,7 +101,9 @@ final class ContentListControls<T extends Object> extends StatelessWidget {
         ),
       ),
     );
-    final largeText = MediaQuery.textScalerOf(context).scale(1) > 1.5;
+    final largeText =
+        MediaQuery.textScalerOf(context).scale(1) > 1.5 ||
+        MediaQuery.sizeOf(context).width < 360;
     return Padding(
       padding: const EdgeInsets.fromLTRB(
         AppSpacing.lg,

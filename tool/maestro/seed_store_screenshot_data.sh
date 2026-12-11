@@ -2,15 +2,12 @@
 set -euo pipefail
 
 readonly bundle_id="com.parmscript.trickle"
-readonly simulator_id="${1:-$(xcrun simctl list devices booted -j | plutil -extract devices raw -o - - | sed -n 's/.*"udid" : "\([^"]*\)".*/\1/p' | head -1)}"
-
-if [[ -z "$simulator_id" ]]; then
-  echo "No booted iOS Simulator found." >&2
-  exit 1
-fi
+readonly script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+source "$script_dir/simulator.sh"
+simulator_id="$(screenshot_simulator "${1:-}")"
 
 xcrun simctl terminate "$simulator_id" "$bundle_id" 2>/dev/null || true
-readonly container="$(xcrun simctl get_app_container "$simulator_id" "$bundle_id" data)"
+container="$(xcrun simctl get_app_container "$simulator_id" "$bundle_id" data)"
 readonly database="$container/Library/Application Support/trickle.sqlite"
 
 if [[ ! -f "$database" ]]; then
@@ -18,7 +15,7 @@ if [[ ! -f "$database" ]]; then
   exit 1
 fi
 
-sqlite3 "$database" >/dev/null <<'SQL'
+sqlite3 -bail "$database" >/dev/null <<'SQL'
 PRAGMA foreign_keys = ON;
 BEGIN IMMEDIATE;
 

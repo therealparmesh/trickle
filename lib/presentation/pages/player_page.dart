@@ -5,7 +5,6 @@ import 'package:audio_service/audio_service.dart';
 import 'package:drift/drift.dart' hide Column;
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:share_plus/share_plus.dart';
 import 'package:uuid/uuid.dart';
 
 import '../../app/app_providers.dart';
@@ -17,8 +16,8 @@ import '../../data/repositories/article_repository.dart';
 import '../../data/repositories/episode_extras_repository.dart';
 import '../../data/security/private_feed_store.dart';
 import '../../features/player/trickle_audio_handler.dart';
-import '../episode_actions.dart';
 import '../playback_presentation.dart';
+import '../sharing.dart';
 import '../widgets/common.dart';
 import '../widgets/design_system.dart';
 import '../widgets/episode_show_notes.dart';
@@ -102,7 +101,7 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
             ),
             IconButton(
               tooltip: audioPost ? 'Share audio post' : 'Share episode',
-              onPressed: () => _runPlayback(() => _shareEpisode(item)),
+              onPressed: () => runUiAction(context, () => _shareEpisode(item)),
               icon: const Icon(Icons.share_rounded),
             ),
           ] else
@@ -119,7 +118,7 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
                     ),
                   );
                 } else if (action == 'share') {
-                  unawaited(_runPlayback(() => _shareEpisode(item)));
+                  unawaited(runUiAction(context, () => _shareEpisode(item)));
                 }
               },
               itemBuilder: (_) => [
@@ -143,12 +142,7 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
               child: ConstrainedBox(
                 constraints: const BoxConstraints(maxWidth: 620),
                 child: Padding(
-                  padding: const EdgeInsets.fromLTRB(
-                    AppSpacing.xl,
-                    AppSpacing.sm,
-                    AppSpacing.xl,
-                    40,
-                  ),
+                  padding: AppInsets.page,
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
@@ -214,7 +208,8 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
                                     if (showQueueNavigation)
                                       IconButton(
                                         tooltip: 'Previous',
-                                        onPressed: () => _runPlayback(
+                                        onPressed: () => runUiAction(
+                                          context,
                                           ref
                                               .read(audioHandlerProvider)
                                               .skipToPrevious,
@@ -229,7 +224,8 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
                                       tooltip: 'Back 15 seconds',
                                       onPressed: phase.isBusy || phase.isError
                                           ? null
-                                          : () => _runPlayback(
+                                          : () => runUiAction(
+                                              context,
                                               ref
                                                   .read(audioHandlerProvider)
                                                   .rewind,
@@ -245,7 +241,8 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
                                       tooltip: 'Forward 30 seconds',
                                       onPressed: phase.isBusy || phase.isError
                                           ? null
-                                          : () => _runPlayback(
+                                          : () => runUiAction(
+                                              context,
                                               ref
                                                   .read(audioHandlerProvider)
                                                   .fastForward,
@@ -255,7 +252,8 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
                                       IconButton(
                                         tooltip: 'Next',
                                         onPressed: hasNext
-                                            ? () => _runPlayback(
+                                            ? () => runUiAction(
+                                                context,
                                                 ref
                                                     .read(audioHandlerProvider)
                                                     .skipToNext,
@@ -305,7 +303,8 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
                       const SizedBox(height: AppSpacing.md),
                       PlaybackSpeedSelector(
                         selected: speed,
-                        onSelected: (value) => _runPlayback(
+                        onSelected: (value) => runUiAction(
+                          context,
                           () => ref
                               .read(audioHandlerProvider)
                               .setSpeed(value / 100),
@@ -326,30 +325,12 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
     );
   }
 
-  Future<void> _runPlayback(Future<void> Function() action) async {
-    try {
-      await action();
-    } on Object catch (error) {
-      if (mounted) showErrorSnackBar(context, error);
-    }
-  }
-
   Future<void> _shareEpisode(MediaItem item) async {
     final articleId = item.extras?['articleId'];
     if (articleId is String) {
       final article = await ref.read(databaseProvider).articleById(articleId);
       if (article == null || !mounted) return;
-      final url = article.canonicalUrl;
-      final box = context.findRenderObject() as RenderBox?;
-      await SharePlus.instance.share(
-        ShareParams(
-          text: url == null ? article.title : '${article.title}\n$url',
-          subject: article.title,
-          sharePositionOrigin: box == null || !box.hasSize || box.size.isEmpty
-              ? const Rect.fromLTWH(0, 0, 1, 1)
-              : box.localToGlobal(Offset.zero) & box.size,
-        ),
-      );
+      await shareArticle(context, ref.read(databaseProvider), article);
       return;
     }
     final episode = await ref.read(databaseProvider).episodeById(item.id);
@@ -365,6 +346,7 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
         const SleepTimerStatus.off();
     final choice = await showModalBottomSheet<String>(
       context: context,
+      useRootNavigator: true,
       builder: (context) => SafeArea(
         child: ConstrainedBox(
           constraints: BoxConstraints(
@@ -449,6 +431,7 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
       final save = await showDialog<bool>(
         context: context,
         builder: (context) => AlertDialog(
+          scrollable: true,
           title: Text('Bookmark at ${formatDuration(position)}'),
           content: TextField(
             autofocus: true,
@@ -604,7 +587,7 @@ final class _PrimaryPlaybackButton extends ConsumerWidget {
     final enabled = phase.canToggle(playing: playing);
     final actionLabel = phase.actionLabel(playing: playing);
     final VoidCallback? onPressed = enabled
-        ? () => _run(
+        ? () => runUiAction(
             context,
             playing
                 ? ref.read(audioHandlerProvider).pause
@@ -650,17 +633,6 @@ final class _PrimaryPlaybackButton extends ConsumerWidget {
         ),
       ),
     );
-  }
-
-  Future<void> _run(
-    BuildContext context,
-    Future<void> Function() action,
-  ) async {
-    try {
-      await action();
-    } on Object catch (error) {
-      if (context.mounted) showErrorSnackBar(context, error);
-    }
   }
 }
 
@@ -736,7 +708,7 @@ final class _PlaybackOptions extends ConsumerWidget {
     return FilterChip(
       selected: repeatMode == AudioServiceRepeatMode.one,
       label: const Text('Repeat episode'),
-      onSelected: (enabled) => _run(
+      onSelected: (enabled) => runUiAction(
         context,
         () => ref
             .read(audioHandlerProvider)
@@ -747,17 +719,6 @@ final class _PlaybackOptions extends ConsumerWidget {
             ),
       ),
     );
-  }
-
-  Future<void> _run(
-    BuildContext context,
-    Future<void> Function() action,
-  ) async {
-    try {
-      await action();
-    } on Object catch (error) {
-      if (context.mounted) showErrorSnackBar(context, error);
-    }
   }
 }
 
@@ -778,6 +739,14 @@ class _ExtrasState extends ConsumerState<_Extras> {
   int _transcriptLimit = _transcriptPageSize;
   final _transcriptSearch = TextEditingController();
   String _transcriptQuery = '';
+  String? _trackId;
+
+  void _selectTranscript(String? id) {
+    _trackId = id;
+    _transcriptLimit = _transcriptPageSize;
+    _transcriptSearch.clear();
+    _transcriptQuery = '';
+  }
 
   @override
   void dispose() {
@@ -792,9 +761,7 @@ class _ExtrasState extends ConsumerState<_Extras> {
       _loadChapters = false;
       _loadShowNotes = false;
       _loadTranscript = false;
-      _transcriptLimit = _transcriptPageSize;
-      _transcriptSearch.clear();
-      _transcriptQuery = '';
+      _selectTranscript(null);
     }
   }
 
@@ -807,9 +774,16 @@ class _ExtrasState extends ConsumerState<_Extras> {
     final showNotes = _loadShowNotes
         ? ref.watch(episodeShowNotesProvider(widget.episodeId))
         : null;
-    final transcript = _loadTranscript
-        ? ref.watch(transcriptProvider(widget.episodeId))
-        : null;
+    final options = _loadTranscript
+        ? ref.watch(transcriptOptionsProvider(widget.episodeId)).value ??
+              const <TranscriptOption>[]
+        : const <TranscriptOption>[];
+    final selected = options
+        .where((option) => option.id == _trackId)
+        .firstOrNull
+        ?.id;
+    final request = transcriptProvider((widget.episodeId, selected));
+    final transcript = _loadTranscript ? ref.watch(request) : null;
     final episode = ref.watch(episodeProvider(widget.episodeId)).value;
     final feed = episode == null
         ? null
@@ -836,7 +810,8 @@ class _ExtrasState extends ConsumerState<_Extras> {
                           ),
                         ),
                         title: Text(bookmark.note ?? 'Saved position'),
-                        onTap: () => _run(
+                        onTap: () => runUiAction(
+                          context,
                           () => ref
                               .read(audioHandlerProvider)
                               .seek(
@@ -846,7 +821,8 @@ class _ExtrasState extends ConsumerState<_Extras> {
                         trailing: IconButton(
                           tooltip: 'Delete bookmark',
                           icon: const Icon(Icons.delete_outline_rounded),
-                          onPressed: () => _run(
+                          onPressed: () => runUiAction(
+                            context,
                             () =>
                                 (ref
                                         .read(databaseProvider)
@@ -905,7 +881,31 @@ class _ExtrasState extends ConsumerState<_Extras> {
               setState(() => _loadTranscript = true);
             }
           },
-          children: [_transcriptBody(transcript)],
+          children: [
+            if (options.length > 1)
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: AppSpacing.lg),
+                child: DropdownButton<String>(
+                  isExpanded: true,
+                  value: selected ?? '',
+                  items: [
+                    const DropdownMenuItem(value: '', child: Text('Automatic')),
+                    for (final (index, option) in options.indexed)
+                      DropdownMenuItem(
+                        value: option.id,
+                        child: Text(
+                          '${index + 1}. ${option.label}',
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                  ],
+                  onChanged: (value) => setState(
+                    () => _selectTranscript(value == '' ? null : value),
+                  ),
+                ),
+              ),
+            _transcriptBody(transcript, () => ref.invalidate(request)),
+          ],
         ),
       ],
     );
@@ -954,7 +954,8 @@ class _ExtrasState extends ConsumerState<_Extras> {
             leading: Text(
               formatDuration(Duration(milliseconds: chapter.startMs)),
             ),
-            onTap: () => _run(
+            onTap: () => runUiAction(
+              context,
               () => ref
                   .read(audioHandlerProvider)
                   .seek(Duration(milliseconds: chapter.startMs)),
@@ -964,7 +965,10 @@ class _ExtrasState extends ConsumerState<_Extras> {
     );
   }
 
-  Widget _transcriptBody(AsyncValue<TranscriptDocument?>? transcript) {
+  Widget _transcriptBody(
+    AsyncValue<TranscriptDocument?>? transcript,
+    VoidCallback retry,
+  ) {
     if (transcript == null || transcript.isLoading) {
       return const InlineLoadingView(label: 'Loading transcript');
     }
@@ -972,7 +976,7 @@ class _ExtrasState extends ConsumerState<_Extras> {
       return InlineErrorView(
         friendlyError(transcript.error!),
         title: 'Couldn’t load transcript',
-        onRetry: () => ref.invalidate(transcriptProvider(widget.episodeId)),
+        onRetry: retry,
       );
     }
     final document = transcript.value;
@@ -1051,7 +1055,8 @@ class _ExtrasState extends ConsumerState<_Extras> {
                     : Text(segment.speaker!),
                 onTap: segment.startMs == null
                     ? null
-                    : () => _run(
+                    : () => runUiAction(
+                        context,
                         () => ref
                             .read(audioHandlerProvider)
                             .seek(Duration(milliseconds: segment.startMs!)),
@@ -1073,13 +1078,5 @@ class _ExtrasState extends ConsumerState<_Extras> {
         ],
       ),
     );
-  }
-
-  Future<void> _run(Future<void> Function() action) async {
-    try {
-      await action();
-    } on Object catch (error) {
-      if (mounted) showErrorSnackBar(context, error);
-    }
   }
 }

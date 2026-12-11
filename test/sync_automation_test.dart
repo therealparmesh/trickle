@@ -174,6 +174,7 @@ void main() {
               MediaDownloadsCompanion.insert(
                 episodeId: episodeId,
                 taskId: 'task-$index',
+                automatic: const Value(true),
                 status: Value(
                   index == 0
                       ? DownloadState.failed.index
@@ -199,6 +200,39 @@ void main() {
       isTrue,
     );
   });
+
+  test(
+    'only failed automatic transfers retry and never restage queue entries',
+    () async {
+      await database.customStatement(
+        "INSERT INTO feeds(id,title,feed_url,created_at,updated_at,auto_download,auto_queue) VALUES ('feed','Feed','https://example.test',1,1,1,1)",
+      );
+      for (final id in ['manual', 'auto', 'canceled']) {
+        await database.customStatement(
+          "INSERT INTO episodes(id,feed_id,title,enclosure_url,discovered_at,automation_applied) VALUES (?,'feed','Episode','https://example.test/audio',1,1)",
+          [id],
+        );
+        await database.customStatement(
+          "INSERT INTO media_downloads(episode_id,task_id,automatic,status,updated_at) VALUES (?,?,?,?,1)",
+          [
+            id,
+            id,
+            id == 'manual' ? 0 : 1,
+            id == 'canceled'
+                ? DownloadState.canceled.index
+                : DownloadState.failed.index,
+          ],
+        );
+      }
+      final retried = <String>[];
+      await applyPodcastAutomation(
+        database: database,
+        downloadEpisode: (id) async => retried.add(id),
+      );
+      expect(retried, ['auto']);
+      expect(await database.select(database.pendingQueueAdds).get(), isEmpty);
+    },
+  );
 
   test('retryable automatic download failure stays pending', () async {
     final now = DateTime.utc(2026, 7, 17);
@@ -232,6 +266,7 @@ void main() {
           MediaDownloadsCompanion.insert(
             episodeId: 'episode',
             taskId: 'failed-task',
+            automatic: const Value(true),
             status: Value(DownloadState.failed.index),
             updatedAt: now,
           ),

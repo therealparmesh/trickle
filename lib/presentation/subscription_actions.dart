@@ -5,8 +5,9 @@ import '../app/app_providers.dart';
 import '../core/constants.dart';
 import '../core/youtube_support.dart';
 import '../data/database/app_database.dart';
+import 'widgets/common.dart';
 
-Future<bool> confirmUnsubscribe(BuildContext context, Feed feed) async {
+Future<bool> confirmUnsubscribe(BuildContext context, Feed feed) {
   final kind = FeedKind.values[feed.kind.clamp(0, FeedKind.values.length - 1)];
   final youtubeKind = youtubeFeedKind(Uri.tryParse(feed.feedUrl));
   final noun = feed.protocol == FeedProtocol.nostr.index
@@ -17,30 +18,15 @@ Future<bool> confirmUnsubscribe(BuildContext context, Feed feed) async {
           (FeedKind.reader, YouTubeFeedKind.playlist) => 'YouTube playlist',
           (FeedKind.reader, null) => 'feed',
         };
-  return await showDialog<bool>(
-        context: context,
-        builder: (context) => AlertDialog(
-          title: Text('Unsubscribe from this $noun?'),
-          content: const Text(
-            'Saved articles and saved, downloaded, queued, bookmarked, or in-progress episodes stay in your library. Other items are removed.',
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(context, false),
-              child: const Text('Cancel'),
-            ),
-            FilledButton(
-              style: FilledButton.styleFrom(
-                backgroundColor: AppConstants.danger,
-                foregroundColor: AppConstants.background,
-              ),
-              onPressed: () => Navigator.pop(context, true),
-              child: const Text('Unsubscribe'),
-            ),
-          ],
-        ),
-      ) ??
-      false;
+  return confirmAction(
+    context,
+    title: 'Unsubscribe from this $noun?',
+    message: kind == FeedKind.podcast
+        ? 'This podcast leaves your library. Saved, downloaded, queued, bookmarked and in-progress episodes stay. Other episodes are removed.'
+        : 'This subscription leaves Feeds. You keep saved articles. Other items are removed.',
+    confirmLabel: 'Unsubscribe',
+    destructive: true,
+  );
 }
 
 Future<void> removeSubscription(WidgetRef ref, Feed feed) async {

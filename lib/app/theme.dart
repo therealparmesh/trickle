@@ -56,7 +56,8 @@ abstract final class TrickleTheme {
         centerTitle: false,
         elevation: 0,
         scrolledUnderElevation: 0,
-        toolbarHeight: 60,
+        toolbarHeight: kToolbarHeight,
+        titleSpacing: AppSpacing.lg,
         titleTextStyle: TextStyle(
           color: AppConstants.primaryText,
           fontFamily: TrickleFonts.display,
@@ -151,6 +152,9 @@ abstract final class TrickleTheme {
             ),
           ),
       inputDecorationTheme: InputDecorationTheme(
+        contentPadding: const EdgeInsets.all(AppSpacing.lg),
+        helperMaxLines: 4,
+        errorMaxLines: 4,
         filled: true,
         fillColor: AppConstants.elevated,
         border: OutlineInputBorder(
@@ -173,25 +177,15 @@ abstract final class TrickleTheme {
         side: const BorderSide(color: AppConstants.hairline),
         shape: const CutCornerBorder(cut: AppCuts.small),
       ),
-      segmentedButtonTheme: SegmentedButtonThemeData(
+      segmentedButtonTheme: const SegmentedButtonThemeData(
         style: ButtonStyle(
-          backgroundColor: WidgetStateProperty.resolveWith(
-            (states) => states.contains(WidgetState.selected)
-                ? AppConstants.cyan.withValues(alpha: 0.12)
-                : AppConstants.surface,
-          ),
-          foregroundColor: WidgetStateProperty.resolveWith(
-            (states) => states.contains(WidgetState.selected)
-                ? AppConstants.cyan
-                : AppConstants.secondaryText,
-          ),
-          side: const WidgetStatePropertyAll(
+          backgroundColor: WidgetStatePropertyAll(AppConstants.surface),
+          foregroundColor: WidgetStatePropertyAll(AppConstants.secondaryText),
+          side: WidgetStatePropertyAll(
             BorderSide(color: AppConstants.hairline),
           ),
-          shape: const WidgetStatePropertyAll(
-            CutCornerBorder(cut: AppCuts.small),
-          ),
-          textStyle: const WidgetStatePropertyAll(
+          shape: WidgetStatePropertyAll(CutCornerBorder(cut: AppCuts.small)),
+          textStyle: WidgetStatePropertyAll(
             TextStyle(
               fontFamily: TrickleFonts.ui,
               fontSize: 14,
@@ -200,9 +194,7 @@ abstract final class TrickleTheme {
               letterSpacing: 0,
             ),
           ),
-          minimumSize: const WidgetStatePropertyAll(
-            Size.square(AppSizes.control),
-          ),
+          minimumSize: WidgetStatePropertyAll(Size.square(AppSizes.control)),
           visualDensity: VisualDensity.standard,
         ),
       ),
@@ -211,10 +203,8 @@ abstract final class TrickleTheme {
           foregroundColor: AppConstants.background,
           backgroundColor: AppConstants.cyan,
           minimumSize: const Size.square(AppSizes.control),
-          padding: const EdgeInsets.symmetric(
-            horizontal: AppSpacing.lg,
-            vertical: AppSpacing.sm,
-          ),
+          padding: AppInsets.button,
+          iconSize: AppSizes.smallIcon,
           shape: const CutCornerBorder(cut: AppCuts.small),
           textStyle: const TextStyle(
             fontFamily: TrickleFonts.ui,
@@ -226,10 +216,16 @@ abstract final class TrickleTheme {
       outlinedButtonTheme: OutlinedButtonThemeData(
         style: OutlinedButton.styleFrom(
           minimumSize: const Size.square(AppSizes.control),
-          padding: const EdgeInsets.symmetric(
-            horizontal: AppSpacing.lg,
-            vertical: AppSpacing.sm,
-          ),
+          padding: AppInsets.button,
+          iconSize: AppSizes.smallIcon,
+          shape: const CutCornerBorder(cut: AppCuts.small),
+        ),
+      ),
+      textButtonTheme: TextButtonThemeData(
+        style: TextButton.styleFrom(
+          minimumSize: const Size.square(AppSizes.control),
+          iconSize: AppSizes.smallIcon,
+          padding: const EdgeInsets.all(AppSpacing.sm),
           shape: const CutCornerBorder(cut: AppCuts.small),
         ),
       ),
@@ -276,6 +272,13 @@ abstract final class TrickleTheme {
         space: 1,
       ),
       dialogTheme: DialogThemeData(
+        titleTextStyle: const TextStyle(
+          fontFamily: TrickleFonts.display,
+          fontSize: 20,
+          height: 1.25,
+          fontWeight: FontWeight.w600,
+          color: AppConstants.primaryText,
+        ),
         backgroundColor: AppConstants.surface,
         surfaceTintColor: Colors.transparent,
         shape: const CutCornerBorder(
@@ -304,6 +307,9 @@ abstract final class TrickleTheme {
         linearTrackColor: AppConstants.hairline,
       ),
       searchBarTheme: SearchBarThemeData(
+        padding: const WidgetStatePropertyAll(
+          EdgeInsets.symmetric(horizontal: AppSpacing.md),
+        ),
         elevation: const WidgetStatePropertyAll(0),
         backgroundColor: const WidgetStatePropertyAll(AppConstants.surface),
         side: const WidgetStatePropertyAll(
@@ -325,6 +331,13 @@ abstract final class TrickleTheme {
         unselectedLabelStyle: _tabLabelStyle,
       ),
       listTileTheme: const ListTileThemeData(
+        contentPadding: EdgeInsets.symmetric(horizontal: AppSpacing.lg),
+        titleTextStyle: TextStyle(
+          fontFamily: TrickleFonts.ui,
+          fontSize: 16,
+          height: 1.25,
+          fontWeight: FontWeight.w600,
+        ),
         iconColor: AppConstants.secondaryText,
         textColor: AppConstants.primaryText,
         minVerticalPadding: AppSpacing.sm,
@@ -353,7 +366,10 @@ final class AdaptiveAppChrome extends StatelessWidget {
     final scaledTitleHeight =
         MediaQuery.textScalerOf(context).scale(titleStyle?.fontSize ?? 22) *
         (titleStyle?.height ?? 1.2);
-    final toolbarHeight = math.max(kToolbarHeight, scaledTitleHeight + 16);
+    final toolbarHeight = math.max(
+      kToolbarHeight,
+      scaledTitleHeight + AppSpacing.lg,
+    );
     return Theme(
       data: theme.copyWith(
         appBarTheme: theme.appBarTheme.copyWith(toolbarHeight: toolbarHeight),

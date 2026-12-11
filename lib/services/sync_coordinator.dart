@@ -1,9 +1,9 @@
-import 'dart:async';
-
 import 'package:drift/drift.dart';
 
 import '../core/constants.dart';
 import '../core/errors.dart';
+import '../core/progress_operation.dart';
+import '../core/serial_operations.dart';
 import '../data/database/app_database.dart';
 import '../data/repositories/feed_repository.dart';
 import '../features/downloads/download_coordinator.dart';
@@ -38,83 +38,53 @@ final class SyncCoordinator {
   final TrickleAudioHandler _audio;
   final NotificationService _notifications;
 
-  Future<void> _refreshTail = Future<void>.value();
-  _FullRefreshRun? _activeFullRefresh;
+  final _refreshes = SerialOperations();
+  final _fullRefresh = ProgressOperation<SyncResult>();
+  bool _notifyRequested = false;
 
   Future<SyncResult> refresh({
     bool notify = false,
-    void Function(int completed, int total)? onProgress,
+    ProgressCallback? onProgress,
   }) {
-    final active = _activeFullRefresh;
-    if (active != null) {
-      if (notify) active.notifyRequested = true;
-      active.addProgressListener(onProgress);
-      return active.future;
-    }
-    final run = _FullRefreshRun(notifyRequested: notify);
-    run.addProgressListener(onProgress);
-    final future = _serialize(() => _runRefresh(run));
-    run.future = future;
-    _activeFullRefresh = run;
-    unawaited(
-      future.then<void>(
-        (_) => _clearActiveRefresh(run),
-        onError: (Object _, StackTrace _) => _clearActiveRefresh(run),
-      ),
+    _notifyRequested |= notify;
+    return _fullRefresh.run(
+      (report) => _refreshes
+          .run(() => _runRefresh(report))
+          .whenComplete(() => _notifyRequested = false),
+      onProgress: onProgress,
     );
-    return future;
-  }
-
-  void _clearActiveRefresh(_FullRefreshRun run) {
-    if (identical(_activeFullRefresh, run)) _activeFullRefresh = null;
   }
 
   Future<SyncResult> refreshFeed(Feed feed) =>
-      _serialize(() => _runFeedRefresh(feed));
-
-  Future<SyncResult> _serialize(Future<SyncResult> Function() operation) {
-    final result = _refreshTail.then((_) => operation());
-    _refreshTail = result.then<void>(
-      (_) {},
-      // Callers still receive the error through [result], while the internal
-      // tail recovers so the next requested refresh can run.
-      onError: (Object _, StackTrace _) {},
-    );
-    return result;
-  }
+      _refreshes.run(() => _runFeedRefresh(feed));
 
   Future<SyncResult> _runFeedRefresh(Feed feed) async {
     final refreshed = await _feeds.refreshFeed(feed);
     if (!refreshed) {
       return const SyncResult(failedFeeds: 1);
     }
-    await applyPodcastAutomation(
-      database: _database,
-      feedIds: {feed.id},
-      onQueueStaged: _audio.reloadQueueFromDatabase,
-      downloadEpisode: (id) => _downloads.startDownload(id, automatic: true),
-    );
-    await _downloads.cleanupPlayed();
+    await _applyAutomation(feedIds: {feed.id});
     return const SyncResult();
   }
 
-  Future<SyncResult> _runRefresh(_FullRefreshRun run) async {
-    final notifications = await RefreshNotificationWindow.open(_database);
-    final refreshResult = await _feeds.refreshAll(
-      onProgress: run.reportProgress,
-    );
+  Future<void> _applyAutomation({Set<String>? feedIds}) async {
     await applyPodcastAutomation(
       database: _database,
+      feedIds: feedIds,
       onQueueStaged: _audio.reloadQueueFromDatabase,
       downloadEpisode: (id) => _downloads.startDownload(id, automatic: true),
     );
     await _downloads.cleanupPlayed();
-    if (run.notifyRequested) {
+  }
+
+  Future<SyncResult> _runRefresh(ProgressCallback report) async {
+    final refreshResult = await _feeds.refreshAll(onProgress: report);
+    await _applyAutomation();
+    if (_notifyRequested) {
       try {
-        final counts = await notifications.counts();
         await _notifications.showNewItems(
-          episodes: counts.episodes,
-          articles: counts.articles,
+          episodes: refreshResult.newEpisodes,
+          articles: refreshResult.newArticles,
         );
       } on Object {
         // Notification permission or OS delivery must not fail synchronization.
@@ -125,10 +95,9 @@ final class SyncCoordinator {
 
   Future<void> resumeMaintenance() async {
     _database.notifyExternalChanges();
-    await _serialize(() async {
+    await _refreshes.run(() async {
       await _audio.reloadQueueFromDatabase();
       await _downloads.cleanupPlayed();
-      return const SyncResult();
     });
   }
 }
@@ -149,55 +118,52 @@ Future<void> applyPodcastAutomation({
   final feeds = await query.get();
   if (feeds.isEmpty) return;
   final feedsById = {for (final feed in feeds) feed.id: feed};
-  final pendingQuery = database.select(database.episodes)
+  // The downloader can fail long after enqueue. Keep those transfers
+  // eligible independently of first-discovery and queue automation.
+  final episodes = database.episodes;
+  final downloads = database.mediaDownloads;
+  final retries = database.selectOnly(downloads)
+    ..addColumns([downloads.episodeId])
     ..where(
-      (row) =>
-          row.automationApplied.equals(false) &
-          (feedIds == null
-              ? const Constant(true)
-              : row.feedId.isIn(feedsById.keys)),
-    )
-    ..orderBy([
-      (row) => OrderingTerm.asc(row.feedId),
-      (row) => OrderingTerm.desc(row.publishedAt),
-      (row) => OrderingTerm.desc(row.discoveredAt),
-    ]);
-  final pendingByFeed = <String, List<Episode>>{};
-  for (final episode in await pendingQuery.get()) {
-    pendingByFeed.putIfAbsent(episode.feedId, () => []).add(episode);
-  }
-  if (pendingByFeed.isEmpty) return;
-  final downloadCandidateIds = <String>{
-    for (final feed in feeds)
-      if (feed.autoDownload)
-        for (final episode in pendingByFeed[feed.id] ?? const <Episode>[])
-          episode.id,
-  };
-  final downloadsByEpisode = <String, MediaDownload>{};
-  final candidateIds = downloadCandidateIds.toList(growable: false);
-  for (
-    var start = 0;
-    start < candidateIds.length;
-    start += AppDatabase.safeVariableBatchSize
-  ) {
-    final end = (start + AppDatabase.safeVariableBatchSize).clamp(
-      0,
-      candidateIds.length,
+      downloads.automatic.equals(true) &
+          downloads.status.equals(DownloadState.failed.index),
     );
-    final downloads =
-        await (database.select(database.mediaDownloads)..where(
-              (row) => row.episodeId.isIn(candidateIds.sublist(start, end)),
-            ))
-            .get();
-    for (final download in downloads) {
-      downloadsByEpisode[download.episodeId] = download;
+  final pendingQuery =
+      database.select(episodes).join([
+          leftOuterJoin(downloads, downloads.episodeId.equalsExp(episodes.id)),
+        ])
+        ..where(
+          (episodes.automationApplied.equals(false) |
+                  episodes.id.isInQuery(retries)) &
+              (feedIds == null
+                  ? const Constant(true)
+                  : episodes.feedId.isIn(feedsById.keys)),
+        )
+        ..orderBy([
+          OrderingTerm.asc(episodes.feedId),
+          OrderingTerm.desc(episodes.publishedAt),
+          OrderingTerm.desc(episodes.discoveredAt),
+        ]);
+  final pendingByFeed = <String, List<Episode>>{};
+  final downloadsByEpisode = <String, MediaDownload>{};
+  for (final row in await pendingQuery.get()) {
+    final episode = row.readTable(episodes);
+    if (episode.automationApplied &&
+        feedsById[episode.feedId]?.autoDownload != true) {
+      continue;
+    }
+    pendingByFeed.putIfAbsent(episode.feedId, () => []).add(episode);
+    if (row.readTableOrNull(downloads) case final download?) {
+      downloadsByEpisode[episode.id] = download;
     }
   }
+  if (pendingByFeed.isEmpty) return;
   final queueIds = [
     for (final feed in feeds)
       if (feed.autoQueue)
         for (final episode in pendingByFeed[feed.id] ?? const <Episode>[])
-          if (!episode.queueAutomationApplied) episode.id,
+          if (!episode.automationApplied && !episode.queueAutomationApplied)
+            episode.id,
   ];
   var queueSucceeded = true;
   if (queueIds.isNotEmpty) {
@@ -219,79 +185,43 @@ Future<void> applyPodcastAutomation({
     final pending = pendingByFeed[feed.id] ?? const <Episode>[];
     if (pending.isEmpty) continue;
     final limit = feed.autoDownloadLimit.clamp(1, 10);
-    final downloadIds = <String>{};
-    if (feed.autoDownload) {
-      downloadIds.addAll(pending.take(limit).map((episode) => episode.id));
-      for (final episode in pending) {
-        final existing = downloadsByEpisode[episode.id];
-        if (existing?.status == DownloadState.failed.index ||
-            existing?.status == DownloadState.canceled.index) {
-          downloadIds.add(episode.id);
-        }
-      }
-    }
+    var newItems = 0;
     for (final episode in pending) {
-      if (feed.autoQueue &&
+      if (!episode.automationApplied) newItems++;
+      final withinLimit = !episode.automationApplied && newItems <= limit;
+      if (!episode.automationApplied &&
+          feed.autoQueue &&
           !episode.queueAutomationApplied &&
           !queueSucceeded) {
         continue;
       }
-      try {
-        if (downloadIds.contains(episode.id)) {
-          final existing = downloadsByEpisode[episode.id];
-          if (existing == null ||
-              existing.status == DownloadState.failed.index ||
-              existing.status == DownloadState.canceled.index) {
-            if (canStartDownload?.call() == false) continue;
-            await downloadEpisode(episode.id);
+      final existing = downloadsByEpisode[episode.id];
+      final needsDownload = existing == null
+          ? withinLimit
+          : existing.automatic &&
+                (existing.status == DownloadState.failed.index ||
+                    existing.status == DownloadState.canceled.index);
+      if (feed.autoDownload && needsDownload) {
+        if (canStartDownload?.call() == false) continue;
+        try {
+          await downloadEpisode(episode.id);
+        } on UnsupportedDownloadException {
+          // A changed enclosure may no longer support a pending retry.
+          if (existing != null) {
+            await (database.update(downloads)
+                  ..where((row) => row.taskId.equals(existing.taskId)))
+                .write(const MediaDownloadsCompanion(automatic: Value(false)));
           }
+        } on Object {
+          continue;
         }
-        appliedIds.add(episode.id);
-      } on UnsupportedDownloadException {
-        // Permanently unsupported media should not retry every refresh.
-        appliedIds.add(episode.id);
-      } on Object {
-        // A failed action stays pending for the next refresh.
       }
+      if (!episode.automationApplied) appliedIds.add(episode.id);
     }
   }
-  if (appliedIds.isNotEmpty) {
-    for (
-      var start = 0;
-      start < appliedIds.length;
-      start += AppDatabase.safeVariableBatchSize
-    ) {
-      final end = (start + AppDatabase.safeVariableBatchSize).clamp(
-        0,
-        appliedIds.length,
-      );
-      await (database.update(database.episodes)
-            ..where((row) => row.id.isIn(appliedIds.sublist(start, end))))
-          .write(const EpisodesCompanion(automationApplied: Value(true)));
-    }
-  }
-}
-
-final class _FullRefreshRun {
-  _FullRefreshRun({required this.notifyRequested});
-
-  bool notifyRequested;
-  late final Future<SyncResult> future;
-  final List<void Function(int completed, int total)> _progressListeners = [];
-  int _completed = 0;
-  int _total = 0;
-
-  void addProgressListener(void Function(int completed, int total)? listener) {
-    if (listener == null) return;
-    _progressListeners.add(listener);
-    if (_total > 0) listener(_completed, _total);
-  }
-
-  void reportProgress(int completed, int total) {
-    _completed = completed;
-    _total = total;
-    for (final listener in _progressListeners) {
-      listener(completed, total);
-    }
+  for (final chunk in AppDatabase.idBatches(appliedIds)) {
+    await (database.update(database.episodes)
+          ..where((row) => row.id.isIn(chunk)))
+        .write(const EpisodesCompanion(automationApplied: Value(true)));
   }
 }

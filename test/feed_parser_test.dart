@@ -15,15 +15,22 @@ void main() {
         throwsA(isA<FeedParseException>()),
       );
       final episode = parser
-          .parse(
-            '''<feed xmlns="http://www.w3.org/2005/Atom" xml:base="../shows/">
+          .parse('''<feed xmlns="http://www.w3.org/2005/Atom" xml:base="../shows/" xmlns:pi="https://podcastindex.org/namespace/1.0">
       <entry xml:base="series/"><title>Episode</title>
       <link href="entry.html" xml:base="pages/"/><link rel="enclosure" type="audio/mpeg" href="entry.mp3"/>
-      </entry></feed>''',
-            source,
-          )
+      <pi:transcript url="captions.srt" language="es" type="application/x-subrip"/>
+      <pi:chapters url="chapters.json"/>
+      </entry></feed>''', source)
           .episodes
           .single;
+      expect(
+        episode.transcripts.single.url.toString(),
+        'https://example.test/shows/series/captions.srt',
+      );
+      expect(
+        episode.chaptersUrl.toString(),
+        'https://example.test/shows/series/chapters.json',
+      );
       expect(
         episode.webpageUrl.toString(),
         'https://example.test/shows/series/pages/entry.html',
@@ -223,7 +230,7 @@ void main() {
             <body:encoded><![CDATA[<p>Full notes</p>]]></body:encoded>
             <apple:duration>1:02</apple:duration>
             <pi:chapters url="https://example.com/chapters.json" />
-            <pi:transcript url="https://example.com/transcript.vtt" type="text/vtt" />
+            <pi:transcript url="https://example.com/transcript.vtt" type="text/vtt" language="fr" />
             <enclosure url="https://example.com/episode.mp3" type="audio/mpeg" />
           </item>
         </channel>
@@ -235,6 +242,7 @@ void main() {
     expect(episode.duration, const Duration(minutes: 1, seconds: 2));
     expect(episode.chaptersUrl.toString(), 'https://example.com/chapters.json');
     expect(episode.transcripts.single.mimeType, 'text/vtt');
+    expect(episode.transcripts.single.language, 'fr');
   });
 
   test('skips malformed JSON Feed items but keeps valid siblings', () {

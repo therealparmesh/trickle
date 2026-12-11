@@ -70,22 +70,23 @@ final class DownloadCoordinator {
   Future<void>? _initialization;
   bool _initialized = false;
 
-  Future<void> initialize() async {
-    if (_initialized) return;
-    final active = _initialization;
-    if (active != null) return active;
-    final future = _initialize();
-    _initialization = future;
-    try {
-      await future;
-    } on Object catch (error, stackTrace) {
-      await _resetPartialInitialization();
+  Future<void> initialize() {
+    // Startup maintenance can itself call methods that need the downloader.
+    if (_initialized) return Future.value();
+    return _initialization ??= _initialize().onError<Object>((
+      error,
+      stackTrace,
+    ) async {
+      await _cancelSubscriptions();
+      _terminalStateCommitted.clear();
+      _terminalRecordPersisted.clear();
+      _initialized = false;
       _initialization = null;
       Error.throwWithStackTrace(error, stackTrace);
-    }
+    });
   }
 
-  Future<void> _resetPartialInitialization() async {
+  Future<void> _cancelSubscriptions() async {
     await _updates?.cancel();
     await _taskRecords?.cancel();
     await _connectivity?.cancel();
@@ -94,9 +95,6 @@ final class DownloadCoordinator {
     _taskRecords = null;
     _connectivity = null;
     _autoDeleteSubscription = null;
-    _terminalStateCommitted.clear();
-    _terminalRecordPersisted.clear();
-    _initialized = false;
   }
 
   bool _isTerminal(TaskStatus status) {
@@ -217,7 +215,7 @@ final class DownloadCoordinator {
     Duration Function()? remainingNetworkTime,
     String? replacingTaskId,
   }) async {
-    await _ensureInitialized();
+    await initialize();
     if (!_startingDownloads.add(episodeId)) return;
     try {
       await _startDownload(
@@ -244,6 +242,14 @@ final class DownloadCoordinator {
       return;
     }
     if (existing != null && _isActiveDownload(existing)) return;
+    // Recheck a retry after the automation query. The user may have removed
+    // the transfer or replaced it with a manual task in the meantime.
+    if (automatic &&
+        episode.automationApplied &&
+        (existing?.automatic != true ||
+            existing?.status != DownloadState.failed.index)) {
+      return;
+    }
     if (await _isUsableCompletedDownload(existing)) return;
     final enclosurePath = Uri.tryParse(episode.enclosureUrl)?.path
         .toLowerCase();
@@ -292,20 +298,21 @@ final class DownloadCoordinator {
     // Keep explicit downloads of finished episodes so their old playback
     // history cannot cause cleanup as soon as the new file finishes.
     final claimed = await _database.customUpdate(
-      'INSERT INTO media_downloads (episode_id, task_id, status, updated_at, keep) '
-      'SELECT episodes.id, ?, ?, ?, (? = 0 AND (episodes.played = 1 OR EXISTS '
+      'INSERT INTO media_downloads (episode_id, task_id, status, updated_at, automatic, keep) '
+      'SELECT episodes.id, ?, ?, ?, ?, (? = 0 AND (episodes.played = 1 OR EXISTS '
       '(SELECT 1 FROM playback_progresses WHERE episode_id = episodes.id AND completed = 1))) '
       'FROM episodes JOIN feeds ON feeds.id = episodes.feed_id '
       'WHERE episodes.id = ? AND (? = 0 OR (feeds.subscribed = 1 AND feeds.auto_download = 1)) '
       'AND (SELECT task_id FROM media_downloads WHERE episode_id = episodes.id) IS ? '
       'ON CONFLICT(episode_id) DO UPDATE SET task_id = excluded.task_id, '
-      'status = excluded.status, file_path = NULL, bytes_downloaded = 0, '
+      'status = excluded.status, automatic = excluded.automatic, file_path = NULL, bytes_downloaded = 0, '
       'total_bytes = NULL, updated_at = excluded.updated_at, '
       'keep = media_downloads.keep OR excluded.keep WHERE media_downloads.status = ?',
       variables: [
         Variable(taskId),
         Variable(DownloadState.queued.index),
         Variable(DateTime.now().toUtc()),
+        Variable(automatic ? 1 : 0),
         Variable(automatic ? 1 : 0),
         Variable(episodeId),
         Variable(automatic ? 1 : 0),
@@ -341,7 +348,7 @@ final class DownloadCoordinator {
       download.status == DownloadState.paused.index;
 
   Future<void> pause(String episodeId) async {
-    await _ensureInitialized();
+    await initialize();
     final row = await _download(episodeId);
     if (row == null || !_reportsProgress(row)) return;
     final task = await _downloader.taskForId(row.taskId);
@@ -352,7 +359,7 @@ final class DownloadCoordinator {
   }
 
   Future<void> resume(String episodeId) async {
-    await _ensureInitialized();
+    await initialize();
     final row = await _download(episodeId);
     if (row == null) return;
     if (row.status == DownloadState.paused.index) {
@@ -385,7 +392,7 @@ final class DownloadCoordinator {
   }
 
   Future<void> delete(String episodeId) async {
-    await _ensureInitialized();
+    await initialize();
     final row = await _download(episodeId);
     if (row == null) return;
     await _cancelDownload(row);
@@ -446,24 +453,25 @@ final class DownloadCoordinator {
     return true;
   }
 
+  Future<List<TypedResult>> _playedDownloads() {
+    final downloads = _database.mediaDownloads;
+    final progress = _database.playbackProgresses;
+    return (_database.select(downloads).join([
+          innerJoin(
+            progress,
+            progress.episodeId.equalsExp(downloads.episodeId),
+          ),
+        ])..where(
+          downloads.status.equals(DownloadState.complete.index) &
+              downloads.keep.equals(false) &
+              progress.completed.equals(true),
+        ))
+        .get();
+  }
+
   Future<int> removePlayedDownloads() async {
-    await _ensureInitialized();
-    final rows =
-        await (_database.select(_database.mediaDownloads).join([
-              innerJoin(
-                _database.playbackProgresses,
-                _database.playbackProgresses.episodeId.equalsExp(
-                  _database.mediaDownloads.episodeId,
-                ),
-              ),
-            ])..where(
-              _database.mediaDownloads.status.equals(
-                    DownloadState.complete.index,
-                  ) &
-                  _database.mediaDownloads.keep.equals(false) &
-                  _database.playbackProgresses.completed.equals(true),
-            ))
-            .get();
+    await initialize();
+    final rows = await _playedDownloads();
     var removed = 0;
     for (final row in rows) {
       final download = row.readTable(_database.mediaDownloads);
@@ -473,7 +481,7 @@ final class DownloadCoordinator {
   }
 
   Future<int> removeAllDownloads() async {
-    await _ensureInitialized();
+    await initialize();
     final downloads = await _database.select(_database.mediaDownloads).get();
     var removed = 0;
     for (final download in downloads) {
@@ -520,7 +528,7 @@ final class DownloadCoordinator {
   }
 
   Future<void> cleanupPlayed() async {
-    await _ensureInitialized();
+    await initialize();
     _cleanupRequested = true;
     return _activeCleanup ??= _drainCleanup();
   }
@@ -541,22 +549,7 @@ final class DownloadCoordinator {
     _cleanupTimer = null;
     final policy = await _settings.autoDelete();
     final now = DateTime.now().toUtc();
-    final completed =
-        await (_database.select(_database.mediaDownloads).join([
-              innerJoin(
-                _database.playbackProgresses,
-                _database.playbackProgresses.episodeId.equalsExp(
-                  _database.mediaDownloads.episodeId,
-                ),
-              ),
-            ])..where(
-              _database.mediaDownloads.status.equals(
-                    DownloadState.complete.index,
-                  ) &
-                  _database.mediaDownloads.keep.equals(false) &
-                  _database.playbackProgresses.completed.equals(true),
-            ))
-            .get();
+    final completed = await _playedDownloads();
     DateTime? nextDue;
     for (final row in completed) {
       final download = row.readTable(_database.mediaDownloads);
@@ -687,6 +680,13 @@ final class DownloadCoordinator {
           _lastProgressWrite.remove(current.taskId);
           await _markTerminalStateCommitted(update.task.taskId);
           if (_initialized) await cleanupPlayed();
+          return;
+        }
+        // Cancellation acknowledges a reserve failure. It must not replace
+        // the retryable failure with a user cancellation.
+        if (state == DownloadState.canceled &&
+            current.status == DownloadState.failed.index) {
+          await _markTerminalStateCommitted(current.taskId);
           return;
         }
         final clearStoredPath = shouldClearStoredDownloadPath(
@@ -875,10 +875,7 @@ final class DownloadCoordinator {
     }
     _recoveryTimer = null;
     _activeRecovery = null;
-    await _updates?.cancel();
-    await _taskRecords?.cancel();
-    await _connectivity?.cancel();
-    await _autoDeleteSubscription?.cancel();
+    await _cancelSubscriptions();
     final cleanup = _activeCleanup;
     if (cleanup != null) {
       try {
@@ -895,10 +892,6 @@ final class DownloadCoordinator {
     _activeCleanup = null;
     _initialized = false;
     _initialization = null;
-  }
-
-  Future<void> _ensureInitialized() async {
-    if (!_initialized) await initialize();
   }
 
   void _runDetached(Future<void> operation) {

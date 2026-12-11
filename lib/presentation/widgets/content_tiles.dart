@@ -11,6 +11,7 @@ import '../../domain/feed_models.dart';
 import '../playback_presentation.dart';
 import 'common.dart';
 import 'design_system.dart';
+import 'item_actions_menu.dart';
 import 'episode_playback_button.dart';
 import 'episode_actions_button.dart';
 
@@ -65,17 +66,17 @@ final class EpisodeTile extends ConsumerWidget {
                 onTap: () => context.push('/episode/${episode.id}'),
                 child: Padding(
                   padding: const EdgeInsets.fromLTRB(
-                    AppSpacing.lg,
-                    AppSpacing.md,
+                    AppSpacing.sm,
+                    AppSpacing.sm,
                     AppSpacing.xs,
-                    AppSpacing.md,
+                    AppSpacing.sm,
                   ),
                   child: Row(
                     children: [
                       EpisodeArtwork(
                         episode: episode,
                         size: AppSizes.artwork,
-                        radius: 4,
+                        radius: AppSpacing.xs,
                       ),
                       const SizedBox(width: AppSpacing.md),
                       Expanded(
@@ -86,15 +87,16 @@ final class EpisodeTile extends ConsumerWidget {
                               title: episode.title,
                               explicit: episode.explicit,
                               maxLines: 2,
-                              style: TextStyle(
-                                color:
-                                    listeningState ==
-                                        EpisodeListeningState.played
-                                    ? AppConstants.secondaryText
-                                    : AppConstants.primaryText,
-                                fontWeight: FontWeight.w700,
-                                height: 1.25,
-                              ),
+                              style: Theme.of(context).textTheme.titleMedium
+                                  ?.copyWith(
+                                    color:
+                                        listeningState ==
+                                            EpisodeListeningState.played
+                                        ? AppConstants.secondaryText
+                                        : AppConstants.primaryText,
+                                    fontWeight: FontWeight.w700,
+                                    height: 1.25,
+                                  ),
                             ),
                             const SizedBox(height: AppSpacing.sm),
                             Row(
@@ -192,12 +194,7 @@ final class _PodcastPreviewEpisodeTileState
         ].join('. '),
         excludeSemantics: true,
         child: Padding(
-          padding: const EdgeInsets.fromLTRB(
-            AppSpacing.lg,
-            AppSpacing.md,
-            AppSpacing.lg,
-            AppSpacing.md,
-          ),
+          padding: const EdgeInsets.all(AppSpacing.sm),
           child: Row(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
@@ -226,7 +223,7 @@ final class _PodcastPreviewEpisodeTileState
                       title: episode.title,
                       explicit: episode.explicit,
                       maxLines: 2,
-                      style: const TextStyle(
+                      style: Theme.of(context).textTheme.titleMedium?.copyWith(
                         color: AppConstants.primaryText,
                         fontWeight: FontWeight.w700,
                         height: 1.25,
@@ -251,8 +248,8 @@ final class _PodcastPreviewEpisodeTileState
                         overflow: TextOverflow.ellipsis,
                         style: const TextStyle(
                           color: AppConstants.secondaryText,
-                          fontSize: 13,
-                          height: 1.35,
+                          fontSize: 14,
+                          height: 1.5,
                         ),
                       ),
                     ],
@@ -293,33 +290,16 @@ final class _PodcastPreviewEpisodeTileState
   }
 }
 
-final class ArticleTile extends ConsumerStatefulWidget {
+enum _ArticleAction { save, read }
+
+final class ArticleTile extends ConsumerWidget {
   ArticleTile(this.article, {this.showSource = true, Key? key})
     : super(key: key ?? ValueKey(article.id));
   final Article article;
   final bool showSource;
 
   @override
-  ConsumerState<ArticleTile> createState() => _ArticleTileState();
-}
-
-final class _ArticleTileState extends ConsumerState<ArticleTile>
-    with AutomaticKeepAliveClientMixin {
-  bool _busy = false;
-  bool _menuOpen = false;
-
-  @override
-  bool get wantKeepAlive => _busy || _menuOpen;
-
-  void _setMenuOpen(bool value) {
-    _menuOpen = value;
-    updateKeepAlive();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    super.build(context);
-    final article = widget.article;
+  Widget build(BuildContext context, WidgetRef ref) {
     final canonicalUri = Uri.tryParse(article.canonicalUrl ?? '');
     final isPost = canonicalUri?.scheme == 'nostr';
     final mediaKind = ArticleMediaKind
@@ -341,7 +321,7 @@ final class _ArticleTileState extends ConsumerState<ArticleTile>
     final sourceTitle = ref.watch(feedSnapshotProvider(article.feedId))?.title;
     final metadata = metadataLine([
       itemTimestamp(article.publishedAt),
-      if (widget.showSource) sourceTitle,
+      if (showSource) sourceTitle,
       if (!isPost &&
           article.author?.isNotEmpty == true &&
           article.author!.trim().toLowerCase() !=
@@ -362,7 +342,7 @@ final class _ArticleTileState extends ConsumerState<ArticleTile>
                 overflow: largeText
                     ? TextOverflow.visible
                     : TextOverflow.ellipsis,
-                style: TextStyle(
+                style: Theme.of(context).textTheme.titleMedium?.copyWith(
                   fontWeight: article.readAt == null
                       ? FontWeight.w700
                       : FontWeight.w500,
@@ -427,10 +407,10 @@ final class _ArticleTileState extends ConsumerState<ArticleTile>
                 onTap: () => context.push('/article/${article.id}'),
                 child: Padding(
                   padding: const EdgeInsets.fromLTRB(
-                    AppSpacing.lg,
-                    AppSpacing.md,
+                    AppSpacing.sm,
+                    AppSpacing.sm,
                     AppSpacing.xs,
-                    AppSpacing.md,
+                    AppSpacing.sm,
                   ),
                   child: Flex(
                     direction: largeText ? Axis.vertical : Axis.horizontal,
@@ -459,25 +439,32 @@ final class _ArticleTileState extends ConsumerState<ArticleTile>
               right: AppSpacing.sm,
               top: AppSpacing.sm,
             ),
-            child: PopupMenuButton<String>(
+            child: ItemActionsMenu<_ArticleAction>(
               tooltip: '${noun[0].toUpperCase()}${noun.substring(1)} actions',
-              enabled: !_busy,
-              icon: _busy
-                  ? const SizedBox.square(
-                      dimension: AppSizes.progressIndicator,
-                      child: CircularProgressIndicator(strokeWidth: 2),
-                    )
-                  : const Icon(Icons.more_horiz_rounded),
-              onSelected: _action,
-              onOpened: () => _setMenuOpen(true),
-              onCanceled: () => _setMenuOpen(false),
+              onSelected: (action) => switch (action) {
+                _ArticleAction.save =>
+                  ref
+                      .read(articleRepositoryProvider)
+                      .setSaved(
+                        article.id,
+                        saved: !article.starred,
+                        cacheForOffline: true,
+                      ),
+                _ArticleAction.read =>
+                  ref
+                      .read(feedRepositoryProvider)
+                      .markArticleRead(
+                        article.id,
+                        read: article.readAt == null,
+                      ),
+              },
               itemBuilder: (_) => [
                 PopupMenuItem(
-                  value: 'star',
+                  value: _ArticleAction.save,
                   child: Text(article.starred ? 'Remove from Saved' : 'Save'),
                 ),
                 PopupMenuItem(
-                  value: 'read',
+                  value: _ArticleAction.read,
                   child: Text(
                     isVideo
                         ? (article.readAt == null
@@ -494,35 +481,6 @@ final class _ArticleTileState extends ConsumerState<ArticleTile>
         ],
       ),
     );
-  }
-
-  Future<void> _action(String action) async {
-    if (_busy) return;
-    setState(() => _busy = true);
-    _setMenuOpen(false);
-    final article = widget.article;
-    try {
-      if (action == 'star') {
-        await ref
-            .read(articleRepositoryProvider)
-            .setSaved(
-              article.id,
-              saved: !article.starred,
-              cacheForOffline: true,
-            );
-      } else {
-        await ref
-            .read(feedRepositoryProvider)
-            .markArticleRead(article.id, read: article.readAt == null);
-      }
-    } on Object catch (error) {
-      if (mounted) showErrorSnackBar(context, error);
-    } finally {
-      if (mounted) {
-        setState(() => _busy = false);
-        updateKeepAlive();
-      }
-    }
   }
 }
 
@@ -603,36 +561,49 @@ final class _MetadataDot extends StatelessWidget {
   }
 }
 
-final class PodcastTile extends StatelessWidget {
-  const PodcastTile(this.feed, {super.key});
+final class SubscriptionTile extends StatelessWidget {
+  const SubscriptionTile(this.feed, {this.unreadCount = 0, super.key});
   final Feed feed;
+  final int unreadCount;
 
   @override
   Widget build(BuildContext context) {
+    final podcast = feed.kind == FeedKind.podcast.index;
     final author = feed.author?.trim();
+    final source = feed.protocol == FeedProtocol.nostr.index
+        ? 'Nostr profile'
+        : switch (youtubeFeedKind(Uri.tryParse(feed.feedUrl))) {
+            YouTubeFeedKind.channel => 'YouTube channel',
+            YouTubeFeedKind.playlist => 'YouTube playlist',
+            null
+                when author != null &&
+                    author.isNotEmpty &&
+                    author.toLowerCase() != feed.title.trim().toLowerCase() =>
+              author,
+            null => podcast ? 'Podcast' : 'RSS feed',
+          };
     final detail =
         feed.refreshError ??
-        (author?.isNotEmpty == true &&
-                author!.toLowerCase() != feed.title.trim().toLowerCase()
-            ? author
-            : 'Podcast');
+        (unreadCount > 0 ? '$unreadCount unread · $source' : source);
+    final noun = podcast ? 'Podcast' : 'Feed';
     return _InsetListFrame(
       child: Semantics(
         container: true,
         button: true,
         excludeSemantics: true,
         onTap: () => context.push('/feed/${feed.id}'),
-        label: ['Podcast ${feed.title}', detail].join('. '),
+        label: ['$noun ${feed.title}', detail].join('. '),
         child: InkWell(
           onTap: () => context.push('/feed/${feed.id}'),
           child: Padding(
-            padding: const EdgeInsets.symmetric(
-              horizontal: AppSpacing.lg,
-              vertical: AppSpacing.sm,
-            ),
+            padding: const EdgeInsets.all(AppSpacing.sm),
             child: Row(
               children: [
-                FeedArtwork(feed: feed, size: AppSizes.artwork, radius: 4),
+                FeedArtwork(
+                  feed: feed,
+                  size: AppSizes.artwork,
+                  radius: AppSpacing.xs,
+                ),
                 const SizedBox(width: AppSpacing.md),
                 Expanded(
                   child: Column(
@@ -642,11 +613,8 @@ final class PodcastTile extends StatelessWidget {
                         feed.title,
                         maxLines: 2,
                         overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
-                          fontSize: 16,
-                          fontWeight: FontWeight.w700,
-                          height: 1.25,
-                        ),
+                        style: Theme.of(context).textTheme.titleMedium
+                            ?.copyWith(fontWeight: FontWeight.w700),
                       ),
                       const SizedBox(height: AppSpacing.xs),
                       Text(
@@ -685,10 +653,7 @@ final class _InsetListFrame extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Padding(
-      padding: const EdgeInsets.symmetric(
-        horizontal: AppSpacing.sm,
-        vertical: AppSpacing.xs,
-      ),
+      padding: AppInsets.framedRow,
       child: Material(
         color: Colors.transparent,
         shape: const CutCornerBorder(cut: AppCuts.small),
@@ -699,8 +664,8 @@ final class _InsetListFrame extends StatelessWidget {
             if (accent case final value?)
               Positioned(
                 left: 0,
-                top: 14,
-                bottom: 14,
+                top: AppSpacing.sm,
+                bottom: AppSpacing.sm,
                 child: IgnorePointer(
                   child: ColoredBox(
                     color: value,
