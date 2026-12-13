@@ -2,17 +2,7 @@
 
 ## What's new
 
-Scroll Home and try Search and Settings. Scroll down in Podcasts, Feeds, or Saved, switch tabs and return to the same row.
-
-Open a feed or podcast and tap the sliders. Change its URL, then check your saved items and playback progress. Try a duplicate URL and a broken address. Both should leave the original subscription intact. Unsubscribe in settings, open a retained item, and use View feed or View podcast to subscribe again.
-
-Upgrade with an existing library, then restore the same backup twice and refresh. Check that each episode and article appears once and that downloads, listening progress, bookmarks, saved articles, and the order of Up next survive.
-
-Subscribe to the same podcast independently on two devices. Restore a backup from the first on the second, change the public URL on the first, then repeat the transfer. Check for one podcast and one copy of each episode.
-
-Change a podcast URL to a private address, then restore a backup from before the move. Confirm the podcast appears once and keeps its private address.
-
-Try sharing a private article and confirm the share sheet shows only its title. Finish an unsaved episode and unsubscribe with nothing else retained. Check that the episode disappears from search and restoring an older backup leaves you unsubscribed. On iPhone, try opening trickle from a cold start and returning from the background after sharing a link into it.
+Import a large OPML file as Podcasts. While feeds are loading, leave Settings, reopen it, and tap Import OPML. Check that progress resumes without another type chooser or file picker. After it finishes, start a new import and choose Feeds. Repeat with Mixed subscriptions and try canceling the file picker.
 
 ## What to test
 
@@ -82,8 +72,8 @@ Please test the combined podcast and feed flow:
 - Import a podcast feed containing an announcement without audio; confirm the subscription appears only in Podcasts and does not create an article
 - Assign categories while adding RSS, YouTube, and Nostr sources; verify the field suggests previous categories case-insensitively and accepts a new category. Change a category from the source page, then use the Feeds tab > Organize feeds to move several sources at once. Rename a category and verify every matching source moves together; merging into an existing category must ask first. In Feed items, verify category unread counts, choose a category, search and sort it, then mark it read. Podcasts must not offer categories, and clearing the field returns a source to Uncategorized
 - During refresh, OPML import, or local backup restore, confirm the active row reports progress, Settings remains usable, and Back works immediately
-- During an active import, reopen Settings and tap Import OPML; it should rejoin the operation rather than open another picker
-- Import and export each OPML scope: Podcasts, Feeds, and All subscriptions. Reimport a mixed export and verify each source appears once in the correct collection with its category. Empty podcast feeds must remain podcasts on refresh
+- During an active import, reopen Settings and tap Import OPML; it should show the current progress without asking for a type or file again
+- Import as Podcasts, Feeds, and Mixed subscriptions. Export Podcasts, Feeds, and All subscriptions. Reimport a mixed export and verify each source appears once in the correct collection with its category. Empty podcast feeds must remain podcasts on refresh
 - In a podcast and a feed, search with different capitalization, switch filters, change newest/oldest sorting, load another page, and verify the list and count stay consistent without a full-screen loading flash
 - On an episode with multiple transcripts, choose a language and format. Switch back to Automatic and check that it tries another source if the first fails. Search a timed VTT, SRT, or JSON transcript and tap a result to seek. Plain text should remain searchable and selectable without a seek button
 - Export and restore a local backup; verify Nostr profiles, post attachments, saved articles, audio progress, queue entries, bookmarks, settings, and tokenized private feed URLs survive, while sign-in headers and downloaded files are absent. While a restore is active, leave and reopen Settings, tap Restore local backup again, and confirm it rejoins the same restore without another picker or duplicate data

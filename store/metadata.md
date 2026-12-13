@@ -6,8 +6,8 @@
 - On-device name: trickle
 - Apple ID: 6792352845
 - Bundle ID: com.parmscript.trickle
-- Version: 1.3.9
-- Build: 86
+- Version: 1.3.10
+- Build: 87
 
 ## Name
 
@@ -99,15 +99,9 @@ The checked-in 1320×2868 iPhone images use the original fictional fixtures. Fol
 - Distribution: Public App Store
 - Release option: Manually release after App Review approval
 
-## Version 1.3.9 release notes
+## Version 1.3.10 release notes
 
-You can now change a feed or podcast URL in settings without losing saved items or playback progress. Unsubscribe is in the same place, and saved items link back to subscriptions you’ve left.
-
-Search and Settings stay at the top as you scroll Home. Switch tabs in Podcasts, Feeds, or Saved without losing your place.
-
-trickle now merges duplicate episodes and articles created by some earlier backup restores. It keeps your bookmarks, saved items, listening progress, and place in Up next.
-
-Restoring a backup better protects private feeds and respects more recent subscription changes. Sharing an article from a private feed now sends just the title.
+If you leave Settings during an OPML import, tap Import OPML again to see its progress. Your original choice of Podcasts, Feeds, or Mixed subscriptions stays in effect.
 
 ## Privacy declarations
 
