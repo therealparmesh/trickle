@@ -8,6 +8,7 @@ import 'package:file_selector/file_selector.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:trickle/core/constants.dart';
+import 'package:trickle/core/errors.dart';
 import 'package:trickle/data/database/app_database.dart';
 import 'package:trickle/data/network/safe_network_client.dart';
 import 'package:trickle/data/repositories/feed_repository.dart';
@@ -474,7 +475,7 @@ void main() {
     expect(progress, [(0, 5), (4, 5), (5, 5)]);
   });
 
-  test('reuses an active import instead of reopening the picker', () async {
+  test('only matching scopes can join an active OPML import', () async {
     FlutterSecureStorage.setMockInitialValues({});
     final database = AppDatabase.forTesting(NativeDatabase.memory());
     final network = SafeNetworkClient.forTesting(
@@ -505,16 +506,19 @@ void main() {
       await database.close();
     });
 
-    final first = service.pickAndImport();
-    final second = service.pickAndImport();
-
-    expect(identical(first, second), isTrue);
+    final first = service.pickAndImport(scope: OpmlScope.podcasts);
+    await expectLater(
+      service.pickAndImport(scope: OpmlScope.reading),
+      throwsA(isA<FeedParseException>()),
+    );
+    final second = service.pickAndImport(scope: OpmlScope.podcasts);
+    expect(second, same(first));
     expect(pickerCalls, 1);
     picker.complete(null);
     expect(await first, null);
     expect(await second, null);
-    await Future<void>.delayed(Duration.zero);
-    expect(await service.pickAndImport(), null);
+    expect(service.activeImportScope, isNull);
+    expect(await service.pickAndImport(scope: OpmlScope.reading), null);
     expect(pickerCalls, 2);
   });
 

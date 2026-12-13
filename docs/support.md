@@ -111,7 +111,7 @@ Open Downloads to see the number of downloads and their stored size. Its menu ca
 
 ## Backup and migration
 
-Settings can import and export standard OPML files. Before importing, choose Podcasts, Feeds, or Mixed subscriptions. Use Podcasts for a podcast-player export; mixed files use saved types when available and detect the rest. Export offers podcasts, feeds, or all compatible subscriptions. trickle exports preserve subscription types and store feed categories as OPML folders. Portable URLs with embedded tokens are included; feeds that require separate authorization headers are skipped. Nostr profiles are stored only in trickle backups because OPML does not support them.
+Settings can import and export standard OPML files. Before importing, choose Podcasts, Feeds, or Mixed subscriptions. Use Podcasts for a podcast-player export; mixed files use saved types when available and detect the rest. If you leave Settings during an import, return and tap Import OPML to see its progress. Your original selection stays in effect until the import finishes. Export offers podcasts, feeds, or all compatible subscriptions. trickle exports preserve subscription types and store feed categories as OPML folders. Portable URLs with embedded tokens are included; feeds that require separate authorization headers are skipped. Nostr profiles are stored only in trickle backups because OPML does not support them.
 
 You can also share a feed, website, podcast RSS, YouTube, `npub`, or `nprofile` address to trickle from another app. On iOS, open trickle after sharing. Review or edit the address in Add feed before subscribing.
 

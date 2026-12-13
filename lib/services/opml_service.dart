@@ -12,8 +12,8 @@ import 'package:xml/xml.dart';
 import '../core/constants.dart';
 import '../core/document_text.dart';
 import '../core/errors.dart';
-import '../core/progress_operation.dart';
 import '../core/feed_category.dart';
+import '../core/progress_operation.dart';
 import '../core/url_identity.dart';
 import '../data/database/app_database.dart';
 import '../data/repositories/feed_repository.dart';
@@ -85,7 +85,10 @@ final class OpmlService {
   final FeedRepository _feeds;
   final PrivateFeedStore _privateFeeds;
   final Future<XFile?> Function() _pickFile;
-  final _imports = ProgressOperation<OpmlImportResult?>();
+  ({OpmlScope scope, ProgressOperation<OpmlImportResult?> operation})?
+  _activeImport;
+
+  OpmlScope? get activeImportScope => _activeImport?.scope;
 
   Future<OpmlExportResult> exportAndShare({
     OpmlScope scope = OpmlScope.allSubscriptions,
@@ -124,10 +127,25 @@ final class OpmlService {
   Future<OpmlImportResult?> pickAndImport({
     OpmlScope scope = OpmlScope.allSubscriptions,
     ProgressCallback? onProgress,
-  }) => _imports.run(
-    (report) => _pickAndImport(scope, report),
-    onProgress: onProgress,
-  );
+  }) {
+    final active = _activeImport ??= (
+      scope: scope,
+      operation: ProgressOperation<OpmlImportResult?>(),
+    );
+    if (active.scope != scope) {
+      return Future.error(
+        const FeedParseException(
+          'An OPML import is already in progress. Wait for it to finish before starting another.',
+        ),
+      );
+    }
+    return active.operation.run(
+      (report) => _pickAndImport(scope, report).whenComplete(() {
+        _activeImport = null;
+      }),
+      onProgress: onProgress,
+    );
+  }
 
   Future<OpmlImportResult?> _pickAndImport(
     OpmlScope scope,

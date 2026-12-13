@@ -3,6 +3,7 @@ import 'dart:math' as math;
 
 import 'package:audio_service/audio_service.dart';
 import 'package:dio/dio.dart';
+import 'package:file_selector/file_selector.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
@@ -44,6 +45,7 @@ import 'package:trickle/presentation/widgets/content_tiles.dart';
 import 'package:trickle/presentation/widgets/design_system.dart';
 import 'package:trickle/presentation/widgets/episode_playback_button.dart';
 import 'package:trickle/presentation/widgets/navigation_glitch.dart';
+import 'package:trickle/services/opml_service.dart';
 
 import 'support/playback_harness.dart';
 
@@ -54,6 +56,66 @@ void main() {
       ..addFont(rootBundle.load('assets/fonts/SpaceGrotesk-700.ttf'));
     await font.load();
   });
+
+  testWidgets(
+    'reopened Settings rejoins an import without another scope prompt',
+    (tester) async {
+      final db = AppDatabase.forTesting(NativeDatabase.memory());
+      final network = SafeNetworkClient.forTesting(
+        Dio(),
+        addressValidator: (_) async {},
+      );
+      final store = PrivateFeedStore();
+      final picker = Completer<XFile?>();
+      var picks = 0;
+      final service = OpmlService(
+        db,
+        FeedRepository(database: db, network: network, privateFeeds: store),
+        store,
+        pickFile: () {
+          picks++;
+          return picker.future;
+        },
+      );
+      addTearDown(network.close);
+      addTearDown(db.close);
+      final active = service.pickAndImport(scope: OpmlScope.podcasts);
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            settingsRepositoryProvider.overrideWithValue(
+              SettingsRepository(db),
+            ),
+            opmlServiceProvider.overrideWithValue(service),
+          ],
+          child: MaterialApp(
+            theme: TrickleTheme.dark,
+            home: const SettingsPage(),
+          ),
+        ),
+      );
+      final tile = find.text('Import OPML');
+      await tester.scrollUntilVisible(
+        tile,
+        180,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(tile);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(find.text('What are you importing?'), findsNothing);
+      expect(picks, 1);
+      final row = find.ancestor(of: tile, matching: find.byType(ListTile));
+      expect(tester.widget<ListTile>(row).onTap, isNull);
+      picker.complete(null);
+      await active;
+      await tester.pumpAndSettle();
+      expect(tester.widget<ListTile>(row).onTap, isNotNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump(const Duration(milliseconds: 1));
+    },
+  );
 
   testWidgets('OPML choices stay reachable in landscape at large text', (
     tester,

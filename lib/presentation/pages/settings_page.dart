@@ -243,35 +243,10 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                         title: 'Import OPML',
                         subtitle: _opmlProgress ?? 'Imports podcast, RSS, and YouTube subscriptions from standard OPML files.',
                         busy: _busyActions.contains(_SettingsAction.opmlImport),
-                        onTap: () => _runTracked(_SettingsAction.opmlImport, () async {
-                          final scope = await _chooseOpmlScope(importing: true);
-                          if (scope == null || !mounted) return;
-                          try {
-                            final result = await ref
-                                .read(opmlServiceProvider)
-                                .pickAndImport(
-                                  scope: scope,
-                                  onProgress: (completed, total) {
-                                    if (!mounted) return;
-                                    setState(
-                                      () => _opmlProgress = total == 0
-                                          ? 'No subscriptions found'
-                                          : 'Importing $completed of $total',
-                                    );
-                                  },
-                                );
-                            if (context.mounted && result != null) {
-                              showMessageSnackBar(
-                                context,
-                                '${result.imported} ${result.imported == 1 ? 'subscription' : 'subscriptions'} imported · ${result.failed} failed',
-                              );
-                            }
-                          } finally {
-                            if (mounted) {
-                              setState(() => _opmlProgress = null);
-                            }
-                          }
-                        }),
+                        onTap: () => _runTracked(
+                          _SettingsAction.opmlImport,
+                          _importOpml,
+                        ),
                       ),
                       _ActionTile(
                         icon: Icons.archive_outlined,
@@ -398,6 +373,34 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
       if (mounted) showErrorSnackBar(context, error);
     } finally {
       if (mounted) setState(() => _busyActions.remove(action));
+    }
+  }
+
+  Future<void> _importOpml() async {
+    final service = ref.read(opmlServiceProvider);
+    final scope =
+        service.activeImportScope ?? await _chooseOpmlScope(importing: true);
+    if (scope == null || !mounted) return;
+    try {
+      final result = await service.pickAndImport(
+        scope: scope,
+        onProgress: (completed, total) {
+          if (!mounted) return;
+          setState(
+            () => _opmlProgress = total == 0
+                ? 'No subscriptions found'
+                : 'Importing $completed of $total',
+          );
+        },
+      );
+      if (mounted && result != null) {
+        showMessageSnackBar(
+          context,
+          '${result.imported} ${result.imported == 1 ? 'subscription' : 'subscriptions'} imported · ${result.failed} failed',
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _opmlProgress = null);
     }
   }
 
