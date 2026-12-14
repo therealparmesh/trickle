@@ -6,8 +6,8 @@
 - On-device name: trickle
 - Apple ID: 6792352845
 - Bundle ID: com.parmscript.trickle
-- Version: 1.3.10
-- Build: 87
+- Version: 1.4.0
+- Build: 88
 
 ## Name
 
@@ -23,7 +23,7 @@ Play podcasts and read RSS, Atom, JSON, YouTube, and Nostr feeds
 
 ## Promotional text
 
-Pick up where you left off. Restore your subscriptions, listening progress, bookmarks, and saved articles from a local backup.
+Pick up where you left off. Restore your subscriptions, listening progress, bookmarks, and saved feed items from a local backup.
 
 ## Description
 
@@ -47,8 +47,8 @@ Feeds
 • Read RSS, Atom, and JSON Feed
 • Follow public YouTube channels and playlists
 • Follow verified posts from Nostr profiles
-• Read articles in a clean reader view
-• Save readable article text for offline use
+• Read articles in an embedded web view with a reader view toggle
+• Save episodes, articles, videos, and posts
 • Search, filter, and sort a source or category
 • Group non-podcast sources into categories
 • Share a feed or website to trickle from another app
@@ -89,19 +89,21 @@ The checked-in 1320×2868 iPhone images use the original fictional fixtures. Fol
 1. Home
 2. Podcast
 3. Episode and playback actions
-4. Unread feed items
-5. Reader mode
+4. Feed items
+5. Reader view
 
 ## Pricing and availability
 
 - Price: Free ($0.00)
 - Base country or region: United States (USD)
 - Distribution: Public App Store
-- Release option: Manually release after App Review approval
+- Release option: Automatically release after App Review approval
 
-## Version 1.3.10 release notes
+## Version 1.4.0 release notes
 
-If you leave Settings during an OPML import, tap Import OPML again to see its progress. Your original choice of Podcasts, Feeds, or Mixed subscriptions stays in effect.
+Web articles now open in an embedded web view with reader view turned on by default. Switch between reader view and the live web page in one tap without reloading, and view non-article pages directly when reader view does not apply.
+
+Feed items and podcast episodes now share consistent header controls for sharing links, saving, and marking items read or played. Sharing sends just the public URL, and tapping Back always returns straight to your list.
 
 ## Privacy declarations
 
