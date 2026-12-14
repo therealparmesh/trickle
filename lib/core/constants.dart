@@ -85,7 +85,6 @@ abstract final class AppConstants {
 
   static const feedLimitBytes = 32 * 1024 * 1024;
   static const discoveryLimitBytes = 2 * 1024 * 1024;
-  static const articleLimitBytes = 5 * 1024 * 1024;
   static const imageLimitBytes = 10 * 1024 * 1024;
   static const transcriptLimitBytes = 20 * 1024 * 1024;
   static const cyan = Color(0xFF36E4F1);

@@ -17,11 +17,12 @@ double? _imageDimension(String? attribute) {
 final class ArticleContent extends StatelessWidget {
   const ArticleContent({
     required this.html,
-    required this.scale,
+    this.scale = 1,
     this.privateSecret,
     this.allowRemoteImages = true,
     this.leadingTitleToOmit,
     this.sliver = false,
+    this.onTapUrl,
     super.key,
   });
 
@@ -31,6 +32,7 @@ final class ArticleContent extends StatelessWidget {
   final bool allowRemoteImages;
   final String? leadingTitleToOmit;
   final bool sliver;
+  final Future<bool> Function(String url)? onTapUrl;
 
   @override
   Widget build(BuildContext context) => HtmlWidget(
@@ -82,7 +84,7 @@ final class ArticleContent extends StatelessWidget {
         _ => null,
       };
     },
-    onTapUrl: (url) => _openLink(context, url),
+    onTapUrl: (url) => onTapUrl?.call(url) ?? _openLink(context, url),
     onLoadingBuilder: (_, _, _) =>
         const InlineLoadingView(label: 'Loading content'),
     onErrorBuilder: (_, _, _) => const Padding(

@@ -64,3 +64,25 @@ bool _looksLikeCredential(String key) {
       compact.startsWith('xamz') ||
       compact == 'googleaccessid';
 }
+
+/// Strip surrounding prose, keeping balanced delimiters in the URL itself.
+String trimUrlPunctuation(String url) {
+  const pairs = {')': '(', ']': '[', '}': '{'};
+  final excess = <String, int>{};
+  var end = url.length;
+  while (end > 0) {
+    final last = url[end - 1];
+    final opener = pairs[last];
+    if (opener != null) {
+      final extra =
+          excess[last] ??
+          last.allMatches(url).length - opener.allMatches(url).length;
+      if (extra <= 0) break;
+      excess[last] = extra - 1;
+    } else if (!''',.;:!?>"'”’'''.contains(last)) {
+      break;
+    }
+    end--;
+  }
+  return url.substring(0, end);
+}

@@ -10,14 +10,12 @@ final class ItemActionsMenu<T> extends StatefulWidget {
     required this.tooltip,
     required this.itemBuilder,
     required this.onSelected,
-    this.icon = Icons.more_horiz_rounded,
     super.key,
   });
 
   final String tooltip;
   final PopupMenuItemBuilder<T> itemBuilder;
   final Future<void> Function(T) onSelected;
-  final IconData icon;
 
   @override
   State<ItemActionsMenu<T>> createState() => _ItemActionsMenuState<T>();
@@ -57,7 +55,7 @@ class _ItemActionsMenuState<T> extends State<ItemActionsMenu<T>>
               dimension: AppSizes.progressIndicator,
               child: CircularProgressIndicator(strokeWidth: 2),
             )
-          : Icon(widget.icon),
+          : const Icon(Icons.more_horiz_rounded),
       onOpened: () => _setOpen(true),
       onCanceled: () => _setOpen(false),
       onSelected: _select,

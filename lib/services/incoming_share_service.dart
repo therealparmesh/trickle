@@ -1,5 +1,7 @@
 import 'package:flutter/services.dart';
 
+import '../core/url_identity.dart';
+
 final class IncomingShareService {
   IncomingShareService({required void Function() onAvailable}) {
     _channel.setMethodCallHandler((call) async {
@@ -32,9 +34,7 @@ String? feedInputFromSharedText(String? shared) {
     r'https?://[^\s<>]+',
     caseSensitive: false,
   ).firstMatch(value);
-  if (url != null) {
-    return url.group(0)?.replaceFirst(RegExp(r'''[,.;:!?\)\]\}>"'”’]+$'''), '');
-  }
+  if (url != null) return trimUrlPunctuation(url[0]!);
   final nostr = RegExp(
     r'\b(?:npub1|nprofile1)[023456789acdefghjklmnpqrstuvwxyz]+\b',
     caseSensitive: false,

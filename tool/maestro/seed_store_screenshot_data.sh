@@ -5,6 +5,7 @@ readonly bundle_id="com.parmscript.trickle"
 readonly script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$script_dir/simulator.sh"
 simulator_id="$(screenshot_simulator "${1:-}")"
+readonly calm_web_url="${2:-https://example.com/field-notes/calm-web}"
 
 xcrun simctl terminate "$simulator_id" "$bundle_id" 2>/dev/null || true
 container="$(xcrun simctl get_app_container "$simulator_id" "$bundle_id" data)"
@@ -15,7 +16,7 @@ if [[ ! -f "$database" ]]; then
   exit 1
 fi
 
-sqlite3 -bail "$database" >/dev/null <<'SQL'
+sqlite3 -bail "$database" >/dev/null <<SQL
 PRAGMA foreign_keys = ON;
 BEGIN IMMEDIATE;
 
@@ -131,8 +132,8 @@ INSERT INTO articles (
   'A calmer way to follow the web',
   'Mara Vale',
   'A focused feed can turn a noisy web into a library you actually want to revisit.',
-  '<img src="https://raw.githubusercontent.com/therealparmesh/trickle/main/store/apple/fixtures/calm-web.png" alt="Abstract reader window in cyan and magenta"><h2>Start with the signal</h2><p>A good reader should help you keep the sources you value without rebuilding the noise of the open web. The simplest tools do three things well: collect, clarify, and get out of the way.</p><p>Save what matters, mark the rest read, and return when you are ready. Your library should feel quieter after every visit.</p><h2>Make it yours</h2><p>Categories give broad shape to a collection. Reader mode gives each article room to breathe. Offline storage keeps the useful parts close.</p>',
-  'https://example.com/field-notes/calm-web',
+  '<img src="https://raw.githubusercontent.com/therealparmesh/trickle/main/store/apple/fixtures/calm-web.png" alt="Abstract reader window in cyan and magenta"><h2>Start with the signal</h2><p>A good reader should help you keep the sources you value without rebuilding the noise of the open web. The simplest tools do three things well: collect, clarify, and get out of the way.</p><p>Save what matters, mark the rest read, and return when you are ready. Your library should feel quieter after every visit.</p><h2>Make it yours</h2><p>Categories give broad shape to a collection. Reader view gives each article room to breathe, and toggling back to the live page is always one tap away.</p>',
+  '$calm_web_url',
   'https://raw.githubusercontent.com/therealparmesh/trickle/main/store/apple/fixtures/calm-web.png',
   0, 1,
   unixepoch('now') - 7200,
@@ -167,8 +168,6 @@ INSERT INTO articles (
   unixepoch('now') - 180000,
   1
 );
-
-UPDATE articles SET reader_html = content_html, reader_fetched_at = unixepoch('now');
 
 INSERT OR REPLACE INTO app_settings (key, value, updated_at) VALUES
   ('remote_images', 'true', unixepoch('now')),

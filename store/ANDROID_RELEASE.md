@@ -209,7 +209,7 @@ Flutter writes unsigned verification bundles to `build/app/outputs/bundle/releas
 ## Phase 3: Store media and copy
 
 1. Capture at least five copyright-safe Android screenshots from a 1080×1920 phone profile using the existing fictional podcast and feed fixtures.
-2. Show Home, podcast details, episode actions, unread feeds, and reader mode in the same order as Apple.
+2. Show Home, podcast details, episode actions, feed items, and reader view in the same order as Apple.
 3. Confirm each image is JPEG or 24-bit PNG without alpha, between 320 and 3840 pixels, and no side exceeds twice the other side.
 4. Create the required Play assets from the existing trickle brand sources: a 512×512 32-bit PNG icon with alpha under 1024KB, and a 1024×500 JPEG or 24-bit PNG feature graphic without alpha.
 5. Use human copy from `store/metadata.md`, adjusted only for Play field limits.
@@ -272,7 +272,7 @@ Specific rules for trickle:
 - Open feeds and linked pages can contain third-party content. Store policies apply to content displayed or linked by the app.
 - Verify the final APK manifest and dependency inventory before selecting “no data collected.” Document any third-party processing separately from data collected by the developer.
 - State that no account is required and therefore account deletion is not applicable.
-- Reviewer notes must explain podcast playback, reader mode, external feeds, video fallback, Picture in Picture, background audio, and how to reach each feature without private credentials.
+- Reviewer notes must explain podcast playback, reader view, external feeds, video fallback, Picture in Picture, background audio, and how to reach each feature without private credentials.
 
 Before uploading the first binary, create a dated decision record in `store/google/declarations.md` for the alternate YouTube frontend, official fallback, background playback, third-party page ads, and content rights. Google policies cover linked and WebView content. Do not infer permission from another app's behavior, and do not describe the release as legally or policy-approved without evidence. An unresolved content-rights or platform-terms question is a release blocker for Google Play, not something to hide in copy.
 

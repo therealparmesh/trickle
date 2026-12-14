@@ -99,15 +99,10 @@ Future<void> _mergeArticles(
   List<String> ids,
 ) async {
   final removed = ids.skip(1).toList();
-  final copies =
-      await (db.select(db.articles)
-            ..where((r) => r.id.isIn(ids))
-            ..orderBy([(r) => OrderingTerm.desc(r.readerFetchedAt)]))
-          .get();
+  final copies = await (db.select(
+    db.articles,
+  )..where((r) => r.id.isIn(ids))).get();
   final kept = copies.firstWhere((r) => r.id == ids.first);
-  final reader = copies
-      .where((r) => r.readerHtml != null && r.canonicalUrl == kept.canonicalUrl)
-      .firstOrNull;
   final read = copies.map((r) => r.readAt).nonNulls.toList()..sort();
   await db.deleteSearchDocuments('article', removed);
   await (db.delete(db.articles)..where((r) => r.id.isIn(removed))).go();
@@ -116,16 +111,13 @@ Future<void> _mergeArticles(
       refreshId: Value(kept.id == key ? null : key),
       starred: Value(copies.any((r) => r.starred)),
       readAt: Value(read.lastOrNull),
-      readerHtml: Value(reader?.readerHtml),
-      readerFetchedAt: Value(reader?.readerFetchedAt),
     ),
   );
   await db.indexSearchItem(
     entityId: kept.id,
     kind: 'article',
     title: kept.title,
-    body:
-        '${kept.author ?? ''} ${plainText(reader?.readerHtml ?? kept.contentHtml ?? kept.summary)}',
+    body: '${kept.author ?? ''} ${plainText(kept.contentHtml ?? kept.summary)}',
     feedTitle: (await db.feedById(kept.feedId))!.title,
   );
 }

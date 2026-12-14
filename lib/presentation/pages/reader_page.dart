@@ -5,6 +5,7 @@ import '../../app/app_providers.dart';
 import '../../core/constants.dart';
 import '../../core/content_filters.dart';
 import '../../core/errors.dart';
+import '../../core/formatters.dart';
 import '../../core/feed_category.dart';
 import '../../data/database/app_database.dart';
 import '../widgets/common.dart';
@@ -12,7 +13,6 @@ import '../widgets/content_tiles.dart';
 import '../widgets/content_list_controls.dart';
 import '../widgets/feed_category_field.dart';
 import '../widgets/add_feed_sheet.dart';
-import '../widgets/add_feed_dialog.dart';
 import '../widgets/stable_sliver_list.dart';
 
 enum _ReaderFilter { unread, all, starred }
@@ -78,7 +78,8 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
           ],
         ),
         actions: [
-          if (_tabIndex == 1)
+          if (_tabIndex == 1 &&
+              ref.watch(readerFeedsProvider).value?.isNotEmpty == true)
             IconButton(
               tooltip: 'Organize feeds',
               onPressed: _organizingFeeds ? null : _organizeFeeds,
@@ -128,15 +129,15 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
       _ReaderFilter.all => ArticleFeedFilter.all,
       _ReaderFilter.starred => ArticleFeedFilter.saved,
     };
-    final page = (
+    page(int limit) => filteredArticlesProvider((
       feedId: null,
       category: selectedCategory,
-      limit: _list.limit,
+      limit: limit,
       sort: _sort,
       filter: filter,
       query: _list.query,
-    );
-    final articles = ref.watch(filteredArticlesProvider(page));
+    ));
+    final (articles, loadingMore) = watchContentPage(ref, _list.limit, page);
     final total =
         ref
             .watch(
@@ -158,11 +159,12 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
+                const SizedBox(height: AppSpacing.md),
                 if (categories.isNotEmpty)
                   Padding(
                     padding: const EdgeInsets.fromLTRB(
                       AppSpacing.lg,
-                      AppSpacing.md,
+                      0,
                       AppSpacing.lg,
                       AppSpacing.sm,
                     ),
@@ -258,6 +260,7 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
                 ? SliverToBoxAdapter(
                     child: EmptyState(
                       icon: Icons.auto_stories_outlined,
+                      accent: AppConstants.magenta,
                       title: _list.query.isNotEmpty
                           ? 'No matching feed items'
                           : switch (_filter) {
@@ -299,7 +302,7 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
             error: (error, _) => SliverToBoxAdapter(
               child: ErrorView(
                 friendlyError(error),
-                onRetry: () => ref.invalidate(filteredArticlesProvider(page)),
+                onRetry: () => ref.invalidate(page(_list.limit)),
               ),
             ),
           ),
@@ -313,7 +316,9 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
                   AppSpacing.xs,
                 ),
                 child: OutlinedButton.icon(
-                  onPressed: () => setState(_list.loadMore),
+                  onPressed: loadingMore
+                      ? null
+                      : () => setState(_list.loadMore),
                   icon: const Icon(Icons.expand_more_rounded),
                   label: Text('Load more · ${total - items.length} remaining'),
                 ),
@@ -338,13 +343,11 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
                 children: [
                   EmptyState(
                     icon: Icons.rss_feed_rounded,
+                    accent: AppConstants.magenta,
                     title: 'No feeds yet',
                     message: 'Add a website, RSS feed, YouTube channel, playlist, or Nostr profile.',
                     action: 'Add feed',
-                    onAction: () => showDialog<void>(
-                      context: context,
-                      builder: (_) => const AddFeedDialog(),
-                    ),
+                    onAction: () => showAddFeedSheet(context),
                   ),
                 ],
               )
@@ -385,7 +388,7 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
         context,
         moved == 0
             ? 'Selected feeds are already in $destination'
-            : 'Moved $moved ${moved == 1 ? 'feed' : 'feeds'} to $destination',
+            : 'Moved ${formatCount(moved, 'feed')} to $destination',
       );
     } on Object catch (error) {
       if (mounted) showErrorSnackBar(context, error);
@@ -399,10 +402,12 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
     setState(() => _confirmingMarkRead = true);
     final confirmed = await confirmAction(
       context,
-      title: category == null ? 'Mark everything read?' : 'Mark category read?',
+      title: category == null
+          ? 'Mark all feed items read?'
+          : 'Mark category read?',
       message: category == null
-          ? 'Every unread feed item will leave the Unread view.'
-          : 'Every unread item in $category will leave the Unread view.',
+          ? 'You can still find these items in All.'
+          : 'All unread items in $category will be marked as read. You can still find them in All.',
       confirmLabel: category == null ? 'Mark all read' : 'Mark category read',
     );
     if (!mounted) return;
@@ -515,8 +520,8 @@ final class _FeedListState extends ConsumerState<_FeedList> {
         context,
         title: 'Merge categories?',
         message:
-            '$existingTarget already exists. Move $sourceCount '
-            '${sourceCount == 1 ? 'feed' : 'feeds'} from $currentName into it?',
+            '$existingTarget already exists. Move '
+            '${formatCount(sourceCount, 'feed')} from $currentName into it?',
         confirmLabel: 'Merge',
       );
       if (!mounted || !confirmed) return;
@@ -532,7 +537,7 @@ final class _FeedListState extends ConsumerState<_FeedList> {
           context,
           existingTarget == null
               ? 'Renamed $currentName to $destination'
-              : 'Merged $changed ${changed == 1 ? 'feed' : 'feeds'} into $destination',
+              : 'Merged ${formatCount(changed, 'feed')} into $destination',
         );
       }
     } on Object catch (error) {

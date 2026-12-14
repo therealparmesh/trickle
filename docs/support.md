@@ -4,7 +4,7 @@ title: trickle Support
 
 # trickle support
 
-_Last updated: October 7, 2026_
+_Last updated: December 13, 2026_
 
 ## Contact
 
@@ -31,7 +31,7 @@ Home’s Search button searches your library. Tap Add next to Library, then Add 
 
 Home shows your 20 most recent episodes and 20 most recent feed items, including items you have played or read. Opening an article marks it read but leaves it on Home. See all episodes and See all feed items open the full lists with All selected. Full lists have Load more controls for older items. Episode cards show their podcast, date, duration, and status; their actions menu offers queueing, downloads, saving, and Mark played.
 
-Library sits between the two lists, with six shortcuts in two columns. Cyan identifies podcast actions and magenta identifies feed actions. On narrow screens or at accessibility text sizes, the shortcuts become full-width rows. At accessibility text sizes, the episode shelf also changes to one wider row and article thumbnails move above the text. The Add menu scrolls when needed.
+Library sits between the two lists, with six shortcuts in two columns. Cyan identifies podcast actions and magenta identifies feed actions. On narrow screens or at accessibility text sizes, the shortcuts become full-width rows. At accessibility text sizes, the episode shelf also changes to one wider row and article thumbnails move above the text. The Add menu scrolls when needed. **Saved feed items** includes articles, videos, and posts.
 
 Podcasts has a badge for new episodes you have not started. Feeds has a badge for unread feed items. Both show the full count and disappear at zero. In-progress and completed episodes are not included in the Podcasts badge.
 
@@ -45,7 +45,7 @@ If a replacement URL contains a personal code in its path, turn on **Private fee
 
 ### Unsubscribe and subscribe again
 
-Open the sliders, tap **Unsubscribe**, and confirm. The subscription disappears from Podcasts or Feeds and stops refreshing. Saved articles and saved, downloaded, queued, bookmarked, or in-progress episodes stay on your device. Other items are removed.
+Open the sliders, tap **Unsubscribe**, and confirm. The subscription disappears from Podcasts or Feeds and stops refreshing. Saved feed items and saved, downloaded, queued, bookmarked, or in-progress episodes stay on your device. Other items are removed.
 
 Tap **Subscribe** on the open podcast preview or retained subscription to return it to your library. Later, open a retained item and tap **View podcast** or **View feed** to get back there. If nothing was kept, use Add to find the podcast or enter the address again. Re-enable notifications and automatic downloads or queueing if you want them.
 
@@ -69,6 +69,8 @@ Confirm the device is online and the publisher's media URL is still available. R
 
 Episodes are marked New until they have saved listening progress, In progress while unfinished, and Played after completion or Mark played. Replaying a finished episode puts it back In progress once you have a saved position to resume from. Position is saved every 15 seconds and when playback is paused, changed, or closed. The last unfinished audio returns paused in the footer when you reopen trickle. Clearing Up next keeps it available to resume; removing it from your library removes it from the player.
 
+To change the order in **Up next**, drag an episode by its handle. Swipe left and confirm to remove one episode. **Clear all** stops playback and empties the queue.
+
 After a system interruption, audio can resume if the system allows it and you haven't paused it or switched to something else. Unplugging headphones pauses playback until you press Play again.
 
 Open Podcasts, choose Episodes, then In progress to find unfinished episodes, including those kept after unsubscribing. Removing an unsaved video item also closes its player; saved items remain available after unsubscribing.
@@ -76,6 +78,14 @@ Open Podcasts, choose Episodes, then In progress to find unfinished episodes, in
 If a completed download is missing or unusable, trickle tries the publisher's stream. Use Retry download to get a new offline copy.
 
 If the operating system stops an episode that was still playing, trickle tries once to restore the audio session and continue. If it still cannot play, the player leaves the loading state and shows Retry.
+
+### Reading and sharing
+
+Web articles open in reader view when trickle can find the article text. Tap the reader icon to switch between the article and the live web page. If the icon is disabled, use the live page. The **Remote images** setting controls images in reader view. The publisher controls images and scripts on the live page.
+
+Use **Back** to return to your list. After following a link, use **Previous page** and **Next page** at the bottom to move between pages. **Share link** shares the current page’s URL. **Save** and **Mark read** always apply to the original feed item. On narrow screens or at larger text sizes, look for these actions in the menu at the top right. If a page fails to load, tap **Try again** or **Open in browser**.
+
+Sharing is disabled for private feeds and items without a public link. Saved web articles need a network connection to open. Nostr posts and feed items without a web link use the content stored on your device.
 
 ### Video feeds
 
@@ -91,7 +101,7 @@ Use the Picture in Picture button on a supported device to keep video and audio 
 
 Paste an `npub`, `nprofile`, or `nostr:` profile address into Add feed. trickle reads verified root posts from a small finite set of secure relays. Replies and reposts are omitted so the feed stays focused on the profile's own posts.
 
-Posts can contain text, Markdown articles, content warnings, images, audio, and direct video. Audio uses the native player and saves progress. Relay and media availability remain controlled by their respective operators; retry the feed or attachment if one is temporarily unavailable.
+Posts can contain text, Markdown articles, content warnings, images, audio, and direct video. For posts with a content warning, lists and search results show the warning instead of a preview. Open the post and tap **Show content** to read it. Audio uses the native player and saves progress. Relay and media availability remain controlled by their respective operators; retry the feed or attachment if one is temporarily unavailable.
 
 ### Background refresh or downloads
 
@@ -117,17 +127,13 @@ You can also share a feed, website, podcast RSS, YouTube, `npub`, or `nprofile` 
 
 If a public feed permanently moves, refreshing it can update the address without losing saved items or listening progress. A backup of the same subscription won’t roll back a newer address. trickle keeps private and temporary addresses unchanged and doesn’t combine two existing subscriptions automatically.
 
-Articles open in reader view when the page can be downloaded and extracted. Use the text-size menu to adjust the type or refresh the article. Share and Open in browser are in the toolbar. Sharing a private article sends its title and omits its link. PDF links offer Open PDF, and links without an extractable article can be opened on the original site. A failed request preserves any saved or feed text and offers a retry.
-
-Saving an article bookmarks it immediately. When you save from a list, trickle tries to cache the readable page in the background. If a saved article only has feed text, reopen it online to download the readable page. Refresh reader view fetches a new copy of the article. Publisher-hosted images and video still require a connection unless already cached.
-
 The local ZIP backup includes subscriptions, Nostr profiles and deletions, articles, episode transcript links and cached text, playback and reading state, queues, bookmarks, and settings. Private feeds that use Basic or Bearer sign-in restore with their items, progress, queue entries, and bookmarks. To refresh them on a new device, open the feed’s settings, choose **Update private access**, and enter the feed URL and sign-in details. Downloaded media stays on the original device.
 
 New backups support up to 2 GiB of expanded data and are split into smaller chunks to keep large libraries manageable. Version 3 chunked backups remain supported. Version 1 and 2 backups retain their original 50 MiB expanded-data limit. If an older backup exceeds that limit, export a new one from an updated copy of trickle. Keep the ZIP intact; removing a chunk makes it incomplete.
 
 On startup, trickle checks for duplicate episodes and articles created by earlier restores when a feed supplied fractional publication times without item IDs. It combines matching items within the same subscription, keeping saved items, bookmarks, the latest listening progress, and the earliest position in Up next. If private media links are unavailable, trickle retries the check on a later launch.
 
-Restore accepts only trickle ZIP backups and merges them into your library. While the backup is applied, podcast playback pauses and Up next edits wait until the queue reloads. Restored episodes are appended after existing Up next entries, including episodes added in the background. An old queue entry is skipped if the episode was marked played more recently on this device and is no longer queued. Restore keeps the more recent playback progress and settings, and keeps the read or unread status of articles already on this device. Saved items and bookmarks merge without duplicates. Offline article text from the backup is used only if the article’s link still matches. An invalid or unsupported archive is rejected without changing existing data. Canceling the picker makes no changes. If a restore is already running, tapping Restore local backup again rejoins that operation.
+Restore accepts only trickle ZIP backups and merges them into your library. While the backup is applied, podcast playback pauses and Up next edits wait until the queue reloads. Restored episodes are appended after existing Up next entries, including episodes added in the background. An old queue entry is skipped if the episode was marked played more recently on this device and is no longer queued. Restore keeps the more recent playback progress and settings, and keeps the read or unread status of articles already on this device. Saved items and bookmarks merge without duplicates. An invalid or unsupported archive is rejected without changing existing data. Canceling the picker makes no changes. If a restore is already running, tapping Restore local backup again rejoins that operation.
 
 For backups made with separate feed preference timestamps, an ordinary refresh does not override newer feed settings or subscription choices. After you unsubscribe, restoring an older backup on the same device won’t resubscribe you or bring back untouched items. You can still recover saved articles and episodes, unfinished listening, queued episodes, and bookmarks. If two libraries have already merged the same subscription, later restores from that source recognize a change to its public URL. Private feeds that can be opened with just their URL restore with private access on a new device. Keep any backup that includes those URLs somewhere safe. Backups don’t carry separate passwords or authorization headers.
 

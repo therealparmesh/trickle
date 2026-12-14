@@ -5,6 +5,7 @@ import '../../app/app_providers.dart';
 import '../../core/constants.dart';
 import '../../core/errors.dart';
 import '../widgets/common.dart';
+import '../widgets/content_list_controls.dart';
 import '../widgets/content_tiles.dart';
 import '../widgets/stable_sliver_list.dart';
 
@@ -18,14 +19,21 @@ final class SavedPage extends ConsumerStatefulWidget {
 }
 
 final class _SavedPageState extends ConsumerState<SavedPage> {
-  static const _pageSize = 100;
-  int _episodeLimit = _pageSize;
-  int _articleLimit = _pageSize;
+  int _episodeLimit = contentPageSize;
+  int _articleLimit = contentPageSize;
 
   @override
   Widget build(BuildContext context) {
-    final episodes = ref.watch(starredEpisodesPageProvider(_episodeLimit));
-    final articles = ref.watch(starredArticlesPageProvider(_articleLimit));
+    final (episodes, loadingEpisodes) = watchContentPage(
+      ref,
+      _episodeLimit,
+      starredEpisodesPageProvider.call,
+    );
+    final (articles, loadingArticles) = watchContentPage(
+      ref,
+      _articleLimit,
+      starredArticlesPageProvider.call,
+    );
     final episodeTotal = ref.watch(starredEpisodeCountProvider).value ?? 0;
     final articleTotal = ref.watch(starredArticleCountProvider).value ?? 0;
     return DefaultTabController(
@@ -35,9 +43,10 @@ final class _SavedPageState extends ConsumerState<SavedPage> {
         appBar: AppBar(
           title: const PageTitle('Saved'),
           bottom: const AdaptiveTabBar(
+            accent: AppConstants.acid,
             tabs: [
               Tab(text: 'Episodes'),
-              Tab(text: 'Articles'),
+              Tab(text: 'Feed items'),
             ],
           ),
         ),
@@ -52,7 +61,9 @@ final class _SavedPageState extends ConsumerState<SavedPage> {
                   emptyMessage: 'Save an episode to keep it here.',
                   itemId: (item) => item.id,
                   itemBuilder: (_, item) => EpisodeTile(item),
-                  onLoadMore: () => setState(() => _episodeLimit += _pageSize),
+                  onLoadMore: loadingEpisodes
+                      ? null
+                      : () => setState(() => _episodeLimit += contentPageSize),
                 ),
                 loading: () => const LoadingView(),
                 error: (error, _) => ErrorView(
@@ -66,11 +77,13 @@ final class _SavedPageState extends ConsumerState<SavedPage> {
                 data: (items) => _savedList(
                   items,
                   total: articleTotal,
-                  emptyTitle: 'No saved articles',
-                  emptyMessage: 'Save an article to keep it here.',
+                  emptyTitle: 'No saved feed items',
+                  emptyMessage: 'Save a feed item to keep it here.',
                   itemId: (item) => item.id,
                   itemBuilder: (_, item) => ArticleTile(item),
-                  onLoadMore: () => setState(() => _articleLimit += _pageSize),
+                  onLoadMore: loadingArticles
+                      ? null
+                      : () => setState(() => _articleLimit += contentPageSize),
                 ),
                 loading: () => const LoadingView(),
                 error: (error, _) => ErrorView(
@@ -94,11 +107,12 @@ final class _SavedPageState extends ConsumerState<SavedPage> {
     required String emptyMessage,
     required String Function(T) itemId,
     required Widget Function(BuildContext, T) itemBuilder,
-    required VoidCallback onLoadMore,
+    required VoidCallback? onLoadMore,
   }) {
     if (items.isEmpty) {
       return EmptyState(
         icon: Icons.bookmark_border_rounded,
+        accent: AppConstants.acid,
         title: emptyTitle,
         message: emptyMessage,
       );

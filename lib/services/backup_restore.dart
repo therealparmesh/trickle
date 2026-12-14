@@ -788,14 +788,6 @@ final class _BackupRestore {
           .insertReturning(
             sanitized,
             onConflict: DoUpdate.withExcluded((old, incoming) {
-              final useImportedReader =
-                  incoming.readerHtml.isNotNull() &
-                  old.canonicalUrl.isExp(incoming.canonicalUrl) &
-                  (old.readerHtml.isNull() |
-                      old.readerFetchedAt.isNull() |
-                      incoming.readerFetchedAt.isBiggerThan(
-                        old.readerFetchedAt,
-                      ));
               return ArticlesCompanion.custom(
                 // Across split archive rows, keep reading history. An explicit
                 // unread choice on this device always takes precedence.
@@ -803,18 +795,6 @@ final class _BackupRestore {
                     ? coalesce([old.readAt, incoming.readAt])
                     : old.readAt,
                 starred: old.starred | incoming.starred,
-                readerHtml: CaseWhenExpression(
-                  cases: [
-                    CaseWhen(useImportedReader, then: incoming.readerHtml),
-                  ],
-                  orElse: old.readerHtml,
-                ),
-                readerFetchedAt: CaseWhenExpression(
-                  cases: [
-                    CaseWhen(useImportedReader, then: incoming.readerFetchedAt),
-                  ],
-                  orElse: old.readerFetchedAt,
-                ),
               );
             }),
           );
@@ -829,7 +809,7 @@ final class _BackupRestore {
           kind: 'article',
           title: merged.title,
           body:
-              '${merged.author ?? ''} ${plainText(merged.readerHtml ?? merged.contentHtml ?? merged.summary)}',
+              '${merged.author ?? ''} ${plainText(merged.contentHtml ?? merged.summary)}',
           feedTitle: feeds[actualFeedId]?.title ?? '',
         ),
       );

@@ -1,56 +1,59 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../app/app_providers.dart';
 import '../../core/errors.dart';
-import '../../data/repositories/article_repository.dart';
-import '../../data/security/private_feed_store.dart';
 import 'article_content.dart';
 import 'common.dart';
 
-final class EpisodeShowNotes extends StatelessWidget {
+final class EpisodeShowNotes extends ConsumerWidget {
   const EpisodeShowNotes({
-    required this.value,
-    required this.onRetry,
-    required this.allowRemoteImages,
-    this.privateSecret,
-    this.leadingTitleToOmit,
-    this.scale = 0.9,
-    this.padding = EdgeInsets.zero,
+    required this.episodeId,
+    required this.scale,
     super.key,
   });
 
-  final AsyncValue<ExtractedArticle?> value;
-  final VoidCallback onRetry;
-  final PrivateFeedSecret? privateSecret;
-  final bool allowRemoteImages;
-  final String? leadingTitleToOmit;
+  final String episodeId;
   final double scale;
-  final EdgeInsetsGeometry padding;
 
   @override
-  Widget build(BuildContext context) {
-    return value.when(
-      loading: () => const InlineLoadingView(label: 'Loading show notes'),
-      error: (error, _) => InlineErrorView(
-        friendlyError(error),
-        title: 'Couldn’t load show notes',
-        onRetry: onRetry,
-      ),
-      data: (notes) {
-        if (notes == null || notes.text.trim().isEmpty) {
-          return const Text('No show notes available.');
-        }
-        return Padding(
-          padding: padding,
-          child: ArticleContent(
-            html: notes.html,
-            scale: scale,
-            privateSecret: privateSecret,
-            allowRemoteImages: allowRemoteImages,
-            leadingTitleToOmit: leadingTitleToOmit,
+  Widget build(BuildContext context, WidgetRef ref) {
+    final episode = ref.watch(episodeProvider(episodeId)).value;
+    final feed = episode == null
+        ? null
+        : ref.watch(feedProvider(episode.feedId)).value;
+    final secret = feed != null && feed.isPrivate
+        ? ref.watch(privateFeedSecretProvider(feed.id))
+        : null;
+    final provider = episodeShowNotesProvider(episodeId);
+    return ref
+        .watch(provider)
+        .when(
+          loading: () => const InlineLoadingView(label: 'Loading show notes'),
+          error: (error, _) => InlineErrorView(
+            friendlyError(error),
+            title: 'Couldn’t load show notes',
+            onRetry: () {
+              if (secret?.hasError == true && feed != null) {
+                ref.invalidate(privateFeedSecretProvider(feed.id));
+              } else {
+                ref.invalidate(provider);
+              }
+            },
           ),
+          data: (notes) {
+            if (notes == null || notes.text.isEmpty) {
+              return const Text('No show notes available.');
+            }
+            return ArticleContent(
+              html: notes.html,
+              scale: scale,
+              privateSecret: secret?.value,
+              allowRemoteImages:
+                  feed != null && (!feed.isPrivate || secret?.value != null),
+              leadingTitleToOmit: episode?.title,
+            );
+          },
         );
-      },
-    );
   }
 }

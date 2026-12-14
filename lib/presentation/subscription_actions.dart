@@ -23,7 +23,7 @@ Future<bool> confirmUnsubscribe(BuildContext context, Feed feed) {
     title: 'Unsubscribe from this $noun?',
     message: kind == FeedKind.podcast
         ? 'This podcast leaves your library. Saved, downloaded, queued, bookmarked and in-progress episodes stay. Other episodes are removed.'
-        : 'This subscription leaves Feeds. You keep saved articles. Other items are removed.',
+        : 'This subscription leaves Feeds. Saved feed items stay in your library. Other items are removed.',
     confirmLabel: 'Unsubscribe',
     destructive: true,
   );

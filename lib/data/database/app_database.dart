@@ -22,7 +22,6 @@ final class SearchIndexEntry {
     required this.title,
     required this.body,
     required this.feedTitle,
-    this.preserveBody = false,
   });
 
   final String entityId;
@@ -30,7 +29,6 @@ final class SearchIndexEntry {
   final String title;
   final String body;
   final String feedTitle;
-  final bool preserveBody;
 }
 
 extension FeedRevisions on Feed {
@@ -158,8 +156,6 @@ class Articles extends Table {
   TextColumn get author => text().nullable()();
   TextColumn get summary => text().nullable()();
   TextColumn get contentHtml => text().nullable()();
-  TextColumn get readerHtml => text().nullable()();
-  DateTimeColumn get readerFetchedAt => dateTime().nullable()();
   TextColumn get canonicalUrl => text().nullable()();
   TextColumn get imageUrl => text().nullable()();
   IntColumn get contentFormat => integer().withDefault(const Constant(0))();
@@ -400,7 +396,7 @@ class AppDatabase extends _$AppDatabase {
       );
 
   @override
-  int get schemaVersion => 14;
+  int get schemaVersion => 15;
 
   @override
   MigrationStrategy get migration => MigrationStrategy(
@@ -414,6 +410,24 @@ class AppDatabase extends _$AppDatabase {
       if (from < 1 || from >= schemaVersion || to != schemaVersion) {
         throw StateError('Unsupported database migration from $from to $to.');
       }
+      if (from >= 7) {
+        final articleColumns = (await customSelect(
+          'PRAGMA table_info(articles)',
+        ).get()).map((row) => row.read<String>('name')).toSet();
+        if (articleColumns.contains('reader_html')) {
+          await _restoreFeedSearchBodies();
+          await customStatement('ALTER TABLE articles DROP COLUMN reader_html');
+        }
+        if (articleColumns.contains('reader_fetched_at')) {
+          await customStatement(
+            'ALTER TABLE articles DROP COLUMN reader_fetched_at',
+          );
+        }
+      }
+      await customStatement(
+        "DELETE FROM app_settings WHERE key = 'reader_text_scale'",
+      );
+      if (from >= 14) return;
       await migrator.createTable(subscriptionLinks);
       if (from >= 13) return;
       await migrator.addColumn(feeds, feeds.addressUpdatedMs);
@@ -461,10 +475,6 @@ class AppDatabase extends _$AppDatabase {
         }
         await _createIndexes();
       }
-      if (from < 7) {
-        await migrator.addColumn(articles, articles.readerHtml);
-        await migrator.addColumn(articles, articles.readerFetchedAt);
-      }
       if (from < 8) {
         await transaction(() async {
           await migrator.addColumn(episodes, episodes.queueAutomationApplied);
@@ -510,6 +520,32 @@ class AppDatabase extends _$AppDatabase {
       );
     },
   );
+
+  // Older readers also copied the extracted page into the search index.
+  // Restore only those articles, keeping large libraries out of memory.
+  Future<void> _restoreFeedSearchBodies() async {
+    var after = 0;
+    while (true) {
+      final rows = await customSelect(
+        'SELECT rowid, id, author, coalesce(content_html, summary) AS content '
+        'FROM articles WHERE reader_html IS NOT NULL AND rowid > ? '
+        'ORDER BY rowid LIMIT 100',
+        variables: [Variable(after)],
+      ).get();
+      if (rows.isEmpty) return;
+      await batch((batch) {
+        for (final row in rows) {
+          final author = row.readNullable<String>('author') ?? '';
+          final body = plainText(row.readNullable<String>('content'));
+          batch.customStatement(
+            "UPDATE search_documents SET body = ? WHERE kind = 'article' AND entity_id = ?",
+            ['$author $body', row.read<String>('id')],
+          );
+        }
+      });
+      after = rows.last.read<int>('rowid');
+    }
+  }
 
   Future<void> _createRefreshIdentityIndexes() async {
     for (final name in [episodes.actualTableName, articles.actualTableName]) {
@@ -1264,7 +1300,7 @@ class AppDatabase extends _$AppDatabase {
       query,
     );
     final direction = sort == ContentSort.newest ? 'DESC' : 'ASC';
-    // List rows do not need cached reader HTML. EXISTS keeps SQLite on the
+    // List rows do not need feed HTML bodies. EXISTS keeps SQLite on the
     // ordered article index instead of joining and sorting every feed's items.
     return customSelect(
       'SELECT $_articleListColumns FROM articles WHERE ${selection.sql} '
@@ -1275,10 +1311,7 @@ class AppDatabase extends _$AppDatabase {
   }
 
   String get _articleListColumns => articles.$columns
-      .where(
-        (column) =>
-            column != articles.contentHtml && column != articles.readerHtml,
-      )
+      .where((column) => column != articles.contentHtml)
       .map((column) => 'articles.${column.$name}')
       .join(', ');
 
@@ -1412,17 +1445,13 @@ class AppDatabase extends _$AppDatabase {
       final end = (start + 500).clamp(0, values.length);
       await batch((batch) {
         for (final item in values.sublist(start, end)) {
-          final bodyUpdate = item.preserveBody ? '' : 'body = excluded.body, ';
-          final bodyChanged = item.preserveBody
-              ? ''
-              : 'OR body IS NOT excluded.body ';
           batch.customStatement(
             'INSERT INTO search_documents'
             '(entity_id, kind, title, body, feed_title) '
             'VALUES (?, ?, ?, ?, ?) '
             'ON CONFLICT(kind, entity_id) DO UPDATE SET '
-            'title = excluded.title, ${bodyUpdate}feed_title = excluded.feed_title '
-            'WHERE title IS NOT excluded.title $bodyChanged'
+            'title = excluded.title, body = excluded.body, feed_title = excluded.feed_title '
+            'WHERE title IS NOT excluded.title OR body IS NOT excluded.body '
             'OR feed_title IS NOT excluded.feed_title',
             [item.entityId, item.kind, item.title, item.body, item.feedTitle],
           );
@@ -1441,6 +1470,8 @@ class AppDatabase extends _$AppDatabase {
     if (tokens.isEmpty) return const [];
     final rows = await customSelect(
       "SELECT entity_id, kind, title, feed_title, "
+      "CASE WHEN kind = 'article' THEN (SELECT content_warning FROM articles "
+      "WHERE id = search_index.entity_id) END AS warning, "
       "snippet(search_index, 3, '', '', ' … ', 16) AS excerpt "
       "FROM search_index WHERE search_index MATCH ? "
       "ORDER BY bm25(search_index) LIMIT ?",
@@ -1448,15 +1479,18 @@ class AppDatabase extends _$AppDatabase {
       readsFrom: const {},
     ).get();
     return rows
-        .map(
-          (row) => SearchHit(
+        .map((row) {
+          final warning = contentWarningLabel(
+            row.readNullable<String>('warning'),
+          );
+          return SearchHit(
             entityId: row.read<String>('entity_id'),
             kind: row.read<String>('kind'),
-            title: row.read<String>('title'),
+            title: warning ?? row.read<String>('title'),
             feedTitle: row.read<String>('feed_title'),
-            excerpt: row.read<String>('excerpt'),
-          ),
-        )
+            excerpt: warning == null ? row.read<String>('excerpt') : '',
+          );
+        })
         .toList(growable: false);
   }
 }

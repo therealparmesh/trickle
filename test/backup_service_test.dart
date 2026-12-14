@@ -313,63 +313,63 @@ void main() {
     }
   });
 
-  test('large backups restore bodies, saved state, and reader settings beyond 50 MiB', () async {
-    await database.customStatement(
-      "INSERT INTO feeds(id,title,feed_url,created_at,updated_at) VALUES ('reader','Reader','https://example.test/reader',1,1)",
-    );
-    await database.customStatement('''
+  test(
+    'large backups restore bodies, saved state, and settings beyond 50 MiB',
+    () async {
+      await database.customStatement(
+        "INSERT INTO feeds(id,title,feed_url,created_at,updated_at) VALUES ('reader','Reader','https://example.test/reader',1,1)",
+      );
+      await database.customStatement('''
       WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<9000)
       INSERT INTO articles(id,feed_id,title,content_html,canonical_url,discovered_at,read_at,starred)
       SELECT 'a'||x,'reader','Article '||x,replace(hex(zeroblob(3000)),'0','x'),
         'https://example.test/article/'||x,x,CASE WHEN x=9000 THEN x ELSE NULL END,x=9000 FROM n
     ''');
-    await database.customStatement(
-      "UPDATE articles SET reader_html='<p>Saved offline article</p>', reader_fetched_at=100 WHERE id='a9000'",
-    );
-    await database
-        .into(database.appSettings)
-        .insert(
-          AppSettingsCompanion.insert(
-            key: 'reader_text_scale',
-            value: '130',
-            updatedAt: DateTime.utc(2026, 9, 8),
-          ),
-        );
-    final directory = await Directory.systemTemp.createTemp(
-      'trickle-large-backup-test-',
-    );
-    addTearDown(() => directory.delete(recursive: true));
-    final file = File('${directory.path}/backup.zip');
-    await backups.exportToFile(file);
-    final zip = ZipDecoder().decodeBytes(await file.readAsBytes());
-    expect(
-      zip.files.fold<int>(0, (sum, entry) => sum + entry.size),
-      greaterThan(50 * 1024 * 1024),
-    );
-    expect(
-      zip.files.where((entry) => entry.name.startsWith('articles-')).length,
-      greaterThan(1),
-    );
-    await database.close();
-    database = AppDatabase.forTesting(NativeDatabase.memory());
-    final result = await BackupService(database).importFile(file);
-    expect(result.articles, 9000);
-    final last =
-        await (database.select(database.articles)..where(
-              (row) =>
-                  row.canonicalUrl.equals('https://example.test/article/9000'),
-            ))
-            .getSingle();
-    expect(last.contentHtml, 'x' * 6000);
-    expect(last.readerHtml, '<p>Saved offline article</p>');
-    expect(last.readerFetchedAt, DateTime.fromMillisecondsSinceEpoch(100000));
-    expect(last.starred, isTrue);
-    expect(last.readAt, isNotNull);
-    expect(
-      (await database.select(database.appSettings).get()).single.value,
-      '130',
-    );
-  }, timeout: const Timeout(Duration(minutes: 2)));
+      await database
+          .into(database.appSettings)
+          .insert(
+            AppSettingsCompanion.insert(
+              key: 'playback_speed',
+              value: '150',
+              updatedAt: DateTime.utc(2026, 9, 8),
+            ),
+          );
+      final directory = await Directory.systemTemp.createTemp(
+        'trickle-large-backup-test-',
+      );
+      addTearDown(() => directory.delete(recursive: true));
+      final file = File('${directory.path}/backup.zip');
+      await backups.exportToFile(file);
+      final zip = ZipDecoder().decodeBytes(await file.readAsBytes());
+      expect(
+        zip.files.fold<int>(0, (sum, entry) => sum + entry.size),
+        greaterThan(50 * 1024 * 1024),
+      );
+      expect(
+        zip.files.where((entry) => entry.name.startsWith('articles-')).length,
+        greaterThan(1),
+      );
+      await database.close();
+      database = AppDatabase.forTesting(NativeDatabase.memory());
+      final result = await BackupService(database).importFile(file);
+      expect(result.articles, 9000);
+      final last =
+          await (database.select(database.articles)..where(
+                (row) => row.canonicalUrl.equals(
+                  'https://example.test/article/9000',
+                ),
+              ))
+              .getSingle();
+      expect(last.contentHtml, 'x' * 6000);
+      expect(last.starred, isTrue);
+      expect(last.readAt, isNotNull);
+      expect(
+        (await database.select(database.appSettings).get()).single.value,
+        '150',
+      );
+    },
+    timeout: const Timeout(Duration(minutes: 2)),
+  );
 
   test(
     'a missing final backup chunk is rejected before changing the library',
@@ -909,7 +909,7 @@ void main() {
   });
 
   test(
-    'restore never attaches cached reader text to a different article link',
+    'restore ignores legacy reader cache fields and reader text-scale settings',
     () async {
       final now = DateTime.utc(2026, 7, 16);
       await database
@@ -919,6 +919,7 @@ void main() {
               id: 'reader',
               title: 'Reader',
               feedUrl: 'https://example.test/reader.xml',
+              kind: Value(FeedKind.reader.index),
               createdAt: now,
               updatedAt: now,
             ),
@@ -932,38 +933,53 @@ void main() {
               guid: const Value('stable-guid'),
               title: 'Story',
               canonicalUrl: const Value('https://example.test/original'),
-              readerHtml: const Value('<p>Obsolete cached text</p>'),
-              readerFetchedAt: Value(now),
+              contentHtml: const Value('<p>Feed text</p>'),
               discoveredAt: now,
               starred: const Value(true),
             ),
           );
-      final backup = await backups.exportBytes();
-      await database
-          .update(database.articles)
-          .write(
-            const ArticlesCompanion(
-              canonicalUrl: Value('https://example.test/corrected'),
-              contentHtml: Value('<p>Corrected feed text</p>'),
-              readerHtml: Value(null),
-              readerFetchedAt: Value(null),
-              starred: Value(false),
-            ),
-          );
+      final legacy = ZipDecoder().decodeBytes(await backups.exportBytes());
+      const articles = 'articles-000000.json';
+      final rows =
+          jsonDecode(utf8.decode(legacy.findFile(articles)!.content)) as List;
+      final articleRow = rows.single as Map;
+      expect(articleRow, isNot(contains('readerHtml')));
+      expect(articleRow, isNot(contains('readerFetchedAt')));
+      articleRow['readerHtml'] = '<p>Legacy cached text</p>';
+      articleRow['readerFetchedAt'] = now.millisecondsSinceEpoch;
+      legacy.addFile(ArchiveFile.string(articles, jsonEncode(rows)));
 
-      await backups.importBytes(backup);
+      const manifest = 'manifest.json';
+      final metadata =
+          jsonDecode(utf8.decode(legacy.findFile(manifest)!.content)) as Map;
+      metadata['chunks']['settings'] = 1;
+      legacy.addFile(ArchiveFile.string(manifest, jsonEncode(metadata)));
+      legacy.addFile(
+        ArchiveFile.string(
+          'settings-000000.json',
+          jsonEncode([
+            {
+              'key': 'reader_text_scale',
+              'value': '130',
+              'updatedAt': now.millisecondsSinceEpoch,
+            },
+          ]),
+        ),
+      );
 
-      final article = await database.select(database.articles).getSingle();
-      expect(article.canonicalUrl, 'https://example.test/corrected');
+      final fresh = SecondaryDeviceDatabase.inMemory();
+      addTearDown(fresh.close);
+      await BackupService(fresh).importBytes(ZipEncoder().encode(legacy));
+
+      final article = await fresh.select(fresh.articles).getSingle();
+      expect(article.canonicalUrl, 'https://example.test/original');
       expect(article.starred, isTrue);
-      expect(article.readerHtml, isNull);
-      expect(article.readerFetchedAt, isNull);
-      expect(await database.search('obsolete cached'), isEmpty);
-      expect(await database.search('corrected feed'), hasLength(1));
+      expect(await fresh.search('feed text'), hasLength(1));
+      expect(await fresh.select(fresh.appSettings).get(), isEmpty);
     },
   );
 
-  test('restoring and re-exporting keeps newer progress, saved text, and one bookmark', () async {
+  test('restoring and re-exporting keeps newer progress, read state, and one bookmark', () async {
     final old = DateTime.utc(2026, 7, 15);
     final latest = old.add(const Duration(days: 1));
     await database
@@ -984,9 +1000,8 @@ void main() {
             id: 'article',
             feedId: 'reader',
             title: 'Article',
+            contentHtml: const Value('<p>Feed article body</p>'),
             discoveredAt: old,
-            readerHtml: const Value('<p>Old reader body</p>'),
-            readerFetchedAt: Value(old),
             readAt: Value(old),
             starred: const Value(true),
           ),
@@ -1060,13 +1075,7 @@ void main() {
         .write(const EpisodesCompanion(played: Value(true)));
     await database
         .update(database.articles)
-        .write(
-          ArticlesCompanion(
-            readerHtml: const Value('<p>Latest offline body</p>'),
-            readerFetchedAt: Value(latest),
-            readAt: const Value(null),
-          ),
-        );
+        .write(const ArticlesCompanion(readAt: Value(null)));
     await (database.update(
       database.feeds,
     )..where((row) => row.id.equals('reader'))).write(
@@ -1088,8 +1097,6 @@ void main() {
     expect((await database.episodeById('episode'))?.played, isTrue);
     expect((await database.feedById('reader'))?.category, 'News');
     expect((await database.articleById('article'))?.readAt, isNull);
-    expect(await database.search('latest offline'), hasLength(1));
-    expect(await database.search('old reader'), isEmpty);
 
     await transferred.importBytes(await backups.exportBytes());
     expect(
@@ -1097,7 +1104,7 @@ void main() {
       60000,
     );
     expect((await other.watchQueuedEpisodes().first).single.title, 'staged');
-    expect(await other.search('latest offline'), hasLength(1));
+    expect(await other.search('feed article'), hasLength(1));
   });
 
   test('restore keeps items without GUIDs that reuse a media URL', () async {

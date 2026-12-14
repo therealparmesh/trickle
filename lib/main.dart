@@ -45,8 +45,8 @@ void _registerBundledLicenses() {
       'Chakra Petch',
     ], await rootBundle.loadString('assets/fonts/OFL-ChakraPetch.txt'));
     yield LicenseEntryWithLineBreaks(const [
-      'reader_mode',
-    ], await rootBundle.loadString('assets/licenses/reader_mode.txt'));
+      '@mozilla/readability',
+    ], await rootBundle.loadString('assets/licenses/readability.txt'));
   });
 }
 

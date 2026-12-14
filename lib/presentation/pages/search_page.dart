@@ -8,6 +8,7 @@ import 'package:go_router/go_router.dart';
 import '../../app/app_providers.dart';
 import '../../core/constants.dart';
 import '../../core/errors.dart';
+import '../../core/formatters.dart';
 import '../../core/url_identity.dart';
 import '../../data/database/app_database.dart';
 import '../../domain/feed_models.dart';
@@ -85,12 +86,6 @@ class _SearchPageState extends ConsumerState<SearchPage> {
   String _scheduledQuery = '';
 
   @override
-  void initState() {
-    super.initState();
-    _query.addListener(_scheduleSearch);
-  }
-
-  @override
   void dispose() {
     _debounce?.cancel();
     _query.dispose();
@@ -114,25 +109,13 @@ class _SearchPageState extends ConsumerState<SearchPage> {
                 AppSpacing.lg,
                 AppSpacing.sm,
               ),
-              child: SearchBar(
+              child: AppSearchBar(
                 controller: _query,
                 autoFocus: true,
-                textCapitalization: TextCapitalization.none,
-                keyboardType: TextInputType.text,
-                smartDashesType: SmartDashesType.disabled,
-                smartQuotesType: SmartQuotesType.disabled,
                 hintText: widget.catalog
                     ? 'Podcast title or creator…'
-                    : 'Episodes and articles…',
-                leading: const Icon(Icons.search_rounded),
-                trailing: [
-                  if (_query.text.isNotEmpty)
-                    IconButton(
-                      tooltip: 'Clear search',
-                      onPressed: _query.clear,
-                      icon: const Icon(Icons.close_rounded),
-                    ),
-                ],
+                    : 'Episodes and feed items…',
+                onChanged: _scheduleSearch,
                 onSubmitted: (_) {
                   _debounce?.cancel();
                   unawaited(_runSearch());
@@ -159,23 +142,23 @@ class _SearchPageState extends ConsumerState<SearchPage> {
                 ),
               ),
             Expanded(
-              child: _query.text.trim().length < 2
+              child: _scheduledQuery.length < 2
                   ? EmptyState(
                       icon: Icons.manage_search_rounded,
                       title: 'Enter at least two characters',
                       message: widget.catalog
-                          ? 'Find podcasts in Apple’s catalog.'
-                          : 'Search episodes and articles in your library.',
+                          ? 'Search Apple Podcasts by title or creator.'
+                          : 'Search episodes and feed items in your library.',
                     )
                   : _error != null && results == 0 && !_loading
                   ? ErrorView(_error!, onRetry: _runSearch)
                   : results == 0 && !_loading
                   ? EmptyState(
                       icon: Icons.search_off_rounded,
-                      title: 'Nothing found',
+                      title: 'No matches',
                       message: widget.catalog
                           ? 'Try a broader podcast title or creator.'
-                          : 'Try another phrase or add a new feed.',
+                          : 'Try another title or keyword.',
                     )
                   : widget.catalog
                   ? _catalogResults()
@@ -244,20 +227,20 @@ class _SearchPageState extends ConsumerState<SearchPage> {
     );
   }
 
-  void _scheduleSearch() {
-    final query = _normalizedSearchQuery(_query.text);
-    if (query == _scheduledQuery) return;
+  void _scheduleSearch(String text) {
+    final query = _normalizedSearchQuery(text);
+    if (query.isNotEmpty && query == _scheduledQuery) return;
+    _searchGeneration++;
     _scheduledQuery = query;
     final canSearch = query.length >= 2;
     setState(() {
       _loading = canSearch;
       _error = null;
-      if (!canSearch) {
-        _local = const [];
-        _catalog = const [];
-      }
+      _local = const [];
+      _catalog = const [];
     });
     _debounce?.cancel();
+    if (!canSearch) return;
     final duration = widget.catalog
         ? AppConstants.catalogSearchDebounce
         : AppConstants.localSearchDebounce;
@@ -265,16 +248,10 @@ class _SearchPageState extends ConsumerState<SearchPage> {
   }
 
   Future<void> _runSearch() async {
+    final query = _scheduledQuery;
+    if (query.length < 2) return;
     final generation = ++_searchGeneration;
-    final query = _normalizedSearchQuery(_query.text);
-    if (query.length < 2) {
-      setState(() {
-        _local = const [];
-        _catalog = const [];
-        _loading = false;
-      });
-      return;
-    }
+    bool current() => mounted && generation == _searchGeneration;
     setState(() {
       _loading = true;
       _error = null;
@@ -282,34 +259,22 @@ class _SearchPageState extends ConsumerState<SearchPage> {
     try {
       if (!widget.catalog) {
         final hits = await ref.read(databaseProvider).search(query);
-        if (!mounted ||
-            generation != _searchGeneration ||
-            _normalizedSearchQuery(_query.text) != query) {
-          return;
-        }
+        if (!current()) return;
         setState(() => _local = hits);
       } else {
         final region = PlatformDispatcher.instance.locale.countryCode ?? 'US';
         final results = await ref
             .read(podcastSearchProvider)
             .search(query, region);
-        if (!mounted ||
-            generation != _searchGeneration ||
-            _normalizedSearchQuery(_query.text) != query) {
-          return;
-        }
+        if (!current()) return;
         setState(() => _catalog = results);
       }
     } on Object catch (error) {
-      if (mounted &&
-          generation == _searchGeneration &&
-          _normalizedSearchQuery(_query.text) == query) {
+      if (current()) {
         setState(() => _error = friendlyError(error));
       }
     } finally {
-      if (mounted &&
-          generation == _searchGeneration &&
-          _normalizedSearchQuery(_query.text) == query) {
+      if (current()) {
         setState(() => _loading = false);
       }
     }
@@ -360,7 +325,7 @@ class _CatalogResultRowState extends ConsumerState<_CatalogResultRow> {
         widget.result.author,
         if (widget.result.genre != null) widget.result.genre!,
         if (widget.result.episodeCount case final count?)
-          '$count ${count == 1 ? 'episode' : 'episodes'}',
+          formatCount(count, 'episode'),
       ].where((part) => part.isNotEmpty).join(' · '),
       maxLines: widget.largeText ? 3 : 2,
       overflow: TextOverflow.ellipsis,

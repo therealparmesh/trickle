@@ -10,10 +10,10 @@ final class FeedCredentials {
   String? get error {
     final basic = username.text.trim().isNotEmpty;
     if (basic != password.text.isNotEmpty) {
-      return 'Basic authentication needs both a username and password.';
+      return 'Enter both your username and password.';
     }
     if (basic && bearer.text.trim().isNotEmpty) {
-      return 'Use Basic authentication or a bearer token, not both.';
+      return 'Choose either a username and password or a bearer token.';
     }
     return null;
   }
@@ -56,7 +56,7 @@ final class FeedCredentialFields extends StatelessWidget {
     return Column(
       mainAxisSize: MainAxisSize.min,
       children: [
-        field(credentials.username, 'Username (Basic auth)'),
+        field(credentials.username, 'Username'),
         const SizedBox(height: AppSpacing.md),
         field(credentials.password, 'Password', secret: true),
         Padding(

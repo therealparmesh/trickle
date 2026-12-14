@@ -15,7 +15,6 @@ import '../widgets/content_tiles.dart';
 import '../widgets/design_system.dart';
 import '../widgets/episode_playback_button.dart';
 import '../widgets/episode_actions_button.dart';
-import '../widgets/add_feed_dialog.dart';
 import '../widgets/add_feed_sheet.dart';
 import '../widgets/stable_sliver_list.dart';
 
@@ -65,7 +64,7 @@ final class HomePage extends ConsumerWidget {
             ? SliverToBoxAdapter(
                 child: _HomeEmptyCard(
                   message: hasPodcasts
-                      ? 'No episodes yet. Check your podcasts for refresh errors.'
+                      ? 'No episodes yet. Check your podcasts.'
                       : 'Find a podcast to start listening',
                   color: AppConstants.cyan,
                   icon: hasPodcasts
@@ -135,7 +134,7 @@ final class HomePage extends ConsumerWidget {
             ),
             LibraryShortcut(
               icon: Icons.bookmark_outline_rounded,
-              label: 'Saved articles',
+              label: 'Saved feed items',
               color: AppConstants.magenta,
               onTap: () => context.push('/saved?tab=articles'),
             ),
@@ -155,7 +154,7 @@ final class HomePage extends ConsumerWidget {
             ? SliverToBoxAdapter(
                 child: _HomeEmptyCard(
                   message: hasFeeds
-                      ? 'No feed items yet. Check your feeds for refresh errors.'
+                      ? 'No feed items yet. Check your feeds.'
                       : 'Add a feed to start reading',
                   color: AppConstants.magenta,
                   icon: hasFeeds
@@ -165,10 +164,7 @@ final class HomePage extends ConsumerWidget {
                     if (hasFeeds) {
                       await context.push<void>('/reader?tab=feeds');
                     } else {
-                      await showDialog<void>(
-                        context: context,
-                        builder: (_) => const AddFeedDialog(),
-                      );
+                      await showAddFeedSheet(context);
                     }
                   },
                 ),

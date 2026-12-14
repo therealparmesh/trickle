@@ -12,9 +12,7 @@ import '../../core/constants.dart';
 import '../../core/errors.dart';
 import '../../core/formatters.dart';
 import '../../data/database/app_database.dart';
-import '../../data/repositories/article_repository.dart';
 import '../../data/repositories/episode_extras_repository.dart';
-import '../../data/security/private_feed_store.dart';
 import '../../features/player/trickle_audio_handler.dart';
 import '../playback_presentation.dart';
 import '../sharing.dart';
@@ -35,19 +33,20 @@ String _sleepTimerDescription(SleepTimerStatus status) {
   );
   if (seconds < 60) return 'Sleep timer has less than 1 minute remaining';
   final minutes = (seconds + 59) ~/ 60;
-  return 'Sleep timer has $minutes ${minutes == 1 ? 'minute' : 'minutes'} remaining';
+  return 'Sleep timer has ${formatCount(minutes, 'minute')} remaining';
 }
 
-final class PlayerPage extends ConsumerStatefulWidget {
+String _timerDurationLabel(int minutes) => switch (minutes) {
+  60 => '1 hour',
+  90 => '1 hour 30 minutes',
+  _ => '$minutes minutes',
+};
+
+final class PlayerPage extends ConsumerWidget {
   const PlayerPage({super.key});
 
   @override
-  ConsumerState<PlayerPage> createState() => _PlayerPageState();
-}
-
-class _PlayerPageState extends ConsumerState<PlayerPage> {
-  @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
     final item = ref.watch(currentMediaProvider).value;
     final playback = ref.watch(playbackUiSnapshotProvider);
     final phase = playbackUiPhaseFor(
@@ -67,7 +66,11 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
       );
     }
     final explicit = item.extras?['explicit'] == true;
-    final audioPost = item.extras?['articleId'] is String;
+    final articleId = item.extras?['articleId'];
+    final audioPost = articleId is String;
+    final share = audioPost
+        ? articleShareAction(ref, ref.watch(articleProvider(articleId)).value)
+        : episodeShareAction(ref, ref.watch(episodeProvider(item.id)).value);
     final speed = ref.watch(speedProvider).value ?? AppConstants.defaultSpeed;
     final queue = ref.watch(queueProvider).value ?? const <MediaItem>[];
     final queueIndex = queue.indexWhere((candidate) => candidate.id == item.id);
@@ -75,7 +78,6 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
     final sleep =
         ref.watch(sleepTimerStatusProvider).value ??
         const SleepTimerStatus.off();
-    final largeText = MediaQuery.textScalerOf(context).scale(1) > 1.8;
     return Scaffold(
       appBar: AppBar(
         title: const PageTitle('Now playing'),
@@ -88,7 +90,7 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
               color: sleep.isActive ? AppConstants.magenta : null,
             ),
           ),
-          if (!largeText) ...[
+          if (!useCompactToolbar(context)) ...[
             IconButton(
               tooltip: 'Add bookmark',
               onPressed: () => _bookmark(
@@ -100,8 +102,10 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
               icon: const Icon(Icons.bookmark_add_outlined),
             ),
             IconButton(
-              tooltip: audioPost ? 'Share audio post' : 'Share episode',
-              onPressed: () => runUiAction(context, () => _shareEpisode(item)),
+              tooltip: 'Share link',
+              onPressed: share == null
+                  ? null
+                  : () => runUiAction(context, share),
               icon: const Icon(Icons.share_rounded),
             ),
           ] else
@@ -117,8 +121,8 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
                       ref.read(playbackPositionProvider).value ?? Duration.zero,
                     ),
                   );
-                } else if (action == 'share') {
-                  unawaited(runUiAction(context, () => _shareEpisode(item)));
+                } else if (action == 'share' && share != null) {
+                  unawaited(runUiAction(context, share));
                 }
               },
               itemBuilder: (_) => [
@@ -128,7 +132,8 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
                 ),
                 PopupMenuItem(
                   value: 'share',
-                  child: Text(audioPost ? 'Share audio post' : 'Share episode'),
+                  enabled: share != null,
+                  child: const Text('Share link'),
                 ),
               ],
             ),
@@ -313,7 +318,7 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
                       const SizedBox(height: AppSpacing.lg),
                       _PlaybackOptions(),
                       const SizedBox(height: AppSpacing.xl),
-                      _Extras(episodeId: item.id),
+                      _Extras(key: ValueKey(item.id), episodeId: item.id),
                     ],
                   ),
                 ),
@@ -323,21 +328,6 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
         ),
       ),
     );
-  }
-
-  Future<void> _shareEpisode(MediaItem item) async {
-    final articleId = item.extras?['articleId'];
-    if (articleId is String) {
-      final article = await ref.read(databaseProvider).articleById(articleId);
-      if (article == null || !mounted) return;
-      await shareArticle(context, ref.read(databaseProvider), article);
-      return;
-    }
-    final episode = await ref.read(databaseProvider).episodeById(item.id);
-    if (episode == null) return;
-    final feed = await ref.read(databaseProvider).feedById(episode.feedId);
-    if (!mounted) return;
-    await shareEpisode(context, episode, feed);
   }
 
   Future<void> _sleepTimer(BuildContext context, WidgetRef ref) async {
@@ -363,11 +353,7 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
               ),
               for (final minutes in [5, 10, 15, 30, 45, 60, 90])
                 ListTile(
-                  title: Text(switch (minutes) {
-                    60 => '1 hour',
-                    90 => '1 hour 30 minutes',
-                    _ => '$minutes minutes',
-                  }),
+                  title: Text(_timerDurationLabel(minutes)),
                   onTap: () => Navigator.pop(context, '$minutes'),
                 ),
               ListTile(
@@ -389,29 +375,21 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
         ),
       ),
     );
-    if (choice == null) return;
+    if (choice == null || !context.mounted) return;
     try {
-      final message = switch (choice) {
-        'end' => 'Sleep timer set for the end of this episode',
-        'off' => 'Sleep timer off',
-        _ =>
-          'Sleep timer set for ${switch (int.parse(choice)) {
-            60 => '1 hour',
-            90 => '1 hour 30 minutes',
-            final minutes => '$minutes minutes',
-          }}',
+      final minutes = int.tryParse(choice);
+      final message = switch (minutes) {
+        null when choice == 'end' =>
+          'Sleep timer set for the end of this episode',
+        null => 'Sleep timer off',
+        _ => 'Sleep timer set for ${_timerDurationLabel(minutes)}',
       };
-      if (choice == 'end') {
-        await ref
-            .read(audioHandlerProvider)
-            .setSleepTimer(null, endOfEpisode: true);
-      } else if (choice == 'off') {
-        await ref.read(audioHandlerProvider).setSleepTimer(null);
-      } else {
-        await ref
-            .read(audioHandlerProvider)
-            .setSleepTimer(Duration(minutes: int.parse(choice)));
-      }
+      await ref
+          .read(audioHandlerProvider)
+          .setSleepTimer(
+            minutes == null ? null : Duration(minutes: minutes),
+            endOfEpisode: choice == 'end',
+          );
       if (context.mounted) {
         showMessageSnackBar(context, message);
       }
@@ -451,7 +429,7 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
           ],
         ),
       );
-      if (save == true) {
+      if (save == true && context.mounted) {
         await ref
             .read(databaseProvider)
             .into(ref.read(databaseProvider).bookmarks)
@@ -723,7 +701,7 @@ final class _PlaybackOptions extends ConsumerWidget {
 }
 
 final class _Extras extends ConsumerStatefulWidget {
-  const _Extras({required this.episodeId});
+  const _Extras({required this.episodeId, super.key});
 
   final String episodeId;
 
@@ -734,18 +712,15 @@ final class _Extras extends ConsumerStatefulWidget {
 class _ExtrasState extends ConsumerState<_Extras> {
   static const _transcriptPageSize = 100;
   bool _loadChapters = false;
-  bool _loadShowNotes = false;
   bool _loadTranscript = false;
   int _transcriptLimit = _transcriptPageSize;
   final _transcriptSearch = TextEditingController();
-  String _transcriptQuery = '';
   String? _trackId;
 
   void _selectTranscript(String? id) {
     _trackId = id;
     _transcriptLimit = _transcriptPageSize;
     _transcriptSearch.clear();
-    _transcriptQuery = '';
   }
 
   @override
@@ -755,24 +730,10 @@ class _ExtrasState extends ConsumerState<_Extras> {
   }
 
   @override
-  void didUpdateWidget(covariant _Extras oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (oldWidget.episodeId != widget.episodeId) {
-      _loadChapters = false;
-      _loadShowNotes = false;
-      _loadTranscript = false;
-      _selectTranscript(null);
-    }
-  }
-
-  @override
   Widget build(BuildContext context) {
     final bookmarks = ref.watch(bookmarksProvider(widget.episodeId));
     final chapters = _loadChapters
         ? ref.watch(chaptersProvider(widget.episodeId))
-        : null;
-    final showNotes = _loadShowNotes
-        ? ref.watch(episodeShowNotesProvider(widget.episodeId))
         : null;
     final options = _loadTranscript
         ? ref.watch(transcriptOptionsProvider(widget.episodeId)).value ??
@@ -784,13 +745,6 @@ class _ExtrasState extends ConsumerState<_Extras> {
         ?.id;
     final request = transcriptProvider((widget.episodeId, selected));
     final transcript = _loadTranscript ? ref.watch(request) : null;
-    final episode = ref.watch(episodeProvider(widget.episodeId)).value;
-    final feed = episode == null
-        ? null
-        : ref.watch(feedProvider(episode.feedId)).value;
-    final secret = feed?.isPrivate == true
-        ? ref.watch(privateFeedSecretProvider(feed!.id)).value
-        : null;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -798,9 +752,7 @@ class _ExtrasState extends ConsumerState<_Extras> {
           data: (items) => items.isEmpty
               ? const SizedBox.shrink()
               : ExpansionTile(
-                  title: Text(
-                    '${items.length} bookmark${items.length == 1 ? '' : 's'}',
-                  ),
+                  title: Text(formatCount(items.length, 'bookmark')),
                   children: [
                     for (final bookmark in items)
                       ListTile(
@@ -847,26 +799,23 @@ class _ExtrasState extends ConsumerState<_Extras> {
         ),
         ExpansionTile(
           title: const Text('Show notes'),
-          onExpansionChanged: (expanded) {
-            if (expanded && !_loadShowNotes) {
-              setState(() => _loadShowNotes = true);
-            }
-          },
           children: [
-            _showNotesBody(
-              showNotes,
-              secret: secret,
-              allowRemoteImages:
-                  feed != null && (!feed.isPrivate || secret != null),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(
+                AppSpacing.lg,
+                0,
+                AppSpacing.lg,
+                AppSpacing.lg,
+              ),
+              child: EpisodeShowNotes(episodeId: widget.episodeId, scale: 0.85),
             ),
           ],
         ),
         ExpansionTile(
-          title: Text(
-            chapters?.value?.isNotEmpty == true
-                ? '${chapters!.value!.length} chapters'
-                : 'Chapters',
-          ),
+          title: Text(switch (chapters?.value?.length) {
+            null || 0 => 'Chapters',
+            final count => formatCount(count, 'chapter'),
+          }),
           onExpansionChanged: (expanded) {
             if (expanded && !_loadChapters) {
               setState(() => _loadChapters = true);
@@ -885,9 +834,9 @@ class _ExtrasState extends ConsumerState<_Extras> {
             if (options.length > 1)
               Padding(
                 padding: const EdgeInsets.symmetric(horizontal: AppSpacing.lg),
-                child: DropdownButton<String>(
-                  isExpanded: true,
-                  value: selected ?? '',
+                child: AdaptiveDropdownField<String>(
+                  label: 'Transcript language',
+                  initialValue: selected ?? '',
                   items: [
                     const DropdownMenuItem(value: '', child: Text('Automatic')),
                     for (final (index, option) in options.indexed)
@@ -908,26 +857,6 @@ class _ExtrasState extends ConsumerState<_Extras> {
           ],
         ),
       ],
-    );
-  }
-
-  Widget _showNotesBody(
-    AsyncValue<ExtractedArticle?>? showNotes, {
-    required PrivateFeedSecret? secret,
-    required bool allowRemoteImages,
-  }) {
-    return EpisodeShowNotes(
-      value: showNotes ?? const AsyncLoading(),
-      onRetry: () => ref.invalidate(episodeShowNotesProvider(widget.episodeId)),
-      privateSecret: secret,
-      allowRemoteImages: allowRemoteImages,
-      scale: 0.85,
-      padding: const EdgeInsets.fromLTRB(
-        AppSpacing.lg,
-        0,
-        AppSpacing.lg,
-        AppSpacing.lg,
-      ),
     );
   }
 
@@ -983,7 +912,7 @@ class _ExtrasState extends ConsumerState<_Extras> {
     if (document == null || document.segments.isEmpty) {
       return const ListTile(title: Text('No transcript available'));
     }
-    final query = _transcriptQuery.trim().toLowerCase();
+    final query = _transcriptSearch.text.trim().toLowerCase();
     final matches = query.isEmpty
         ? document.segments
         : document.segments
@@ -1004,25 +933,11 @@ class _ExtrasState extends ConsumerState<_Extras> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          SearchBar(
+          AppSearchBar(
             controller: _transcriptSearch,
-            hintText: 'Search transcript',
-            leading: const Icon(Icons.search_rounded),
-            trailing: [
-              if (_transcriptQuery.isNotEmpty)
-                IconButton(
-                  tooltip: 'Clear transcript search',
-                  onPressed: () {
-                    _transcriptSearch.clear();
-                    setState(() => _transcriptQuery = '');
-                  },
-                  icon: const Icon(Icons.close_rounded),
-                ),
-            ],
-            onChanged: (value) => setState(() {
-              _transcriptQuery = value;
-              _transcriptLimit = _transcriptPageSize;
-            }),
+            hintText: 'Search transcript…',
+            onChanged: (_) =>
+                setState(() => _transcriptLimit = _transcriptPageSize),
           ),
           const SizedBox(height: AppSpacing.sm),
           if (matches.isEmpty)

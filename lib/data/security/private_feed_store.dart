@@ -35,8 +35,8 @@ final class PrivateFeedStore {
   final FlutterSecureStorage _storage;
   final Uuid _uuid = const Uuid();
 
-  Future<String> save(PrivateFeedSecret secret, {String? existingId}) async {
-    final id = existingId ?? _uuid.v4();
+  Future<String> save(PrivateFeedSecret secret) async {
+    final id = _uuid.v4();
     await _storage.write(
       key: '$_prefix$id',
       value: jsonEncode(secret.toJson()),

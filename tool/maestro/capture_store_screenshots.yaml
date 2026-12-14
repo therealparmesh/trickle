@@ -20,7 +20,7 @@ appId: com.parmscript.trickle
 - takeScreenshot: "store/apple/screenshots/01-home"
 - tapOn: "Podcasts.*"
 - tapOn: "Podcast Neon Dispatch. trickle studio"
-- assertVisible: "Episodes"
+- assertVisible: ".*Signal Check: Listening without friction.*"
 - waitForAnimationToEnd
 - takeScreenshot: "store/apple/screenshots/02-podcast"
 - tapOn: ".*Signal Check: Listening without friction.*"
@@ -50,7 +50,10 @@ appId: com.parmscript.trickle
 - waitForAnimationToEnd
 - takeScreenshot: "store/apple/screenshots/04-unread"
 - tapOn: ".*A calmer way to follow the web.*"
-- assertVisible: "Reader"
+- assertVisible: "Article"
+- extendedWaitUntil:
+    visible: "Start with the signal"
+    timeout: 15000
 - waitForAnimationToEnd
 - takeScreenshot: "store/apple/screenshots/05-reader"
 - swipe:

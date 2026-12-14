@@ -113,7 +113,8 @@ final class ArticleImage extends ConsumerWidget {
             dimension: math.min(22, shortestSide * 0.5),
             child: const CircularProgressIndicator(strokeWidth: 2),
           );
-        } else if (shortestSide < 64) {
+        } else if (shortestSide < 64 ||
+            width < MediaQuery.textScalerOf(context).scale(12) * 8) {
           status = Icon(
             Icons.broken_image_outlined,
             size: math.min(22, shortestSide * 0.55),
@@ -128,11 +129,16 @@ final class ArticleImage extends ConsumerWidget {
                 color: AppConstants.secondaryText,
               ),
               SizedBox(height: AppSpacing.xs),
-              Text(
-                'Image unavailable',
-                style: TextStyle(
-                  color: AppConstants.secondaryText,
-                  fontSize: 12,
+              Flexible(
+                child: Text(
+                  'Image unavailable',
+                  textAlign: TextAlign.center,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color: AppConstants.secondaryText,
+                    fontSize: 12,
+                  ),
                 ),
               ),
             ],

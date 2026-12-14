@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../app/app_providers.dart';
 import '../../core/constants.dart';
 import '../../core/errors.dart';
+import '../../core/formatters.dart';
 import '../../core/serial_operations.dart';
 import '../../services/opml_service.dart';
 import '../widgets/common.dart';
@@ -36,19 +37,16 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
     final autoDeleteState = ref.watch(autoDeleteProvider);
     final refreshState = ref.watch(refreshIntervalProvider);
     final imagesState = ref.watch(remoteImagesProvider);
-    final readerScaleState = ref.watch(readerTextScaleProvider);
     final settings = ref.read(settingsRepositoryProvider);
     final speed = speedState.value ?? AppConstants.defaultSpeed;
     final autoDelete = autoDeleteState.value ?? AutoDeletePolicy.after1Day;
     final refresh = refreshState.value ?? RefreshInterval.every4Hours;
     final images = imagesState.value ?? true;
-    final readerScale = readerScaleState.value ?? 100;
     final settingsError =
         speedState.error ??
         autoDeleteState.error ??
         refreshState.error ??
-        imagesState.error ??
-        readerScaleState.error;
+        imagesState.error;
     final package = ref.watch(packageInfoProvider).value;
     return Scaffold(
       appBar: AppBar(title: const PageTitle('Settings')),
@@ -119,7 +117,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                         initialValue: refresh,
                         label: 'Background refresh',
                         helperText:
-                            'Scheduled by your device; timing is approximate.',
+                            'Your device decides when to check for updates.',
                         items: RefreshInterval.values
                             .map(
                               (value) => DropdownMenuItem(
@@ -141,26 +139,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                         onChanged: (value) =>
                             _runSilent(() => settings.setRemoteImages(value)),
                         title: 'Remote images',
-                        subtitle: 'Loads artwork, reader images, show-note images, and link previews from publishers.',
-                      ),
-                      const SizedBox(height: AppSpacing.sm),
-                      AdaptiveDropdownField<int>(
-                        initialValue: readerScale,
-                        label: 'Reader text size',
-                        helperText: 'Used for article titles and body text.',
-                        items: [
-                          for (var value = 80; value <= 150; value += 10)
-                            DropdownMenuItem(
-                              value: value,
-                              child: Text(value == 100 ? 'Default' : '$value%'),
-                            ),
-                        ],
-                        onChanged: (value) async {
-                          if (value == null) return;
-                          await _runSilent(
-                            () => settings.setReaderTextScale(value),
-                          );
-                        },
+                        subtitle: 'Load artwork, link previews, and images in reader view and show notes. Live web pages load their own images.',
                       ),
                       _ActionTile(
                         icon: Icons.sync_rounded,
@@ -198,7 +177,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                       _ActionTile(
                         icon: Icons.notifications_outlined,
                         title: 'Notification permission',
-                        subtitle: 'Required before alerts chosen in feed settings can appear.',
+                        subtitle: 'Allow notifications, then choose alerts in each feed’s settings.',
                         busy: _busyActions.contains(
                           _SettingsAction.notifications,
                         ),
@@ -230,7 +209,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                       _ActionTile(
                         icon: Icons.dynamic_feed_rounded,
                         title: 'Export OPML',
-                        subtitle: 'Choose podcasts, feeds, or all compatible subscriptions.',
+                        subtitle: 'Export podcasts or feeds. The file may include private feed URLs. Share it with care.',
                         busy: _busyActions.contains(_SettingsAction.opmlExport),
                         onTap: () =>
                             _runTracked(_SettingsAction.opmlExport, () async {
@@ -241,7 +220,9 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                       _ActionTile(
                         icon: Icons.file_download_outlined,
                         title: 'Import OPML',
-                        subtitle: _opmlProgress ?? 'Imports podcast, RSS, and YouTube subscriptions from standard OPML files.',
+                        subtitle:
+                            _opmlProgress ??
+                            'Add podcasts and feeds from an OPML file.',
                         busy: _busyActions.contains(_SettingsAction.opmlImport),
                         onTap: () => _runTracked(
                           _SettingsAction.opmlImport,
@@ -251,7 +232,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                       _ActionTile(
                         icon: Icons.archive_outlined,
                         title: 'Export local backup',
-                        subtitle: 'Includes subscriptions and local history. Private feeds may need sign-in after restore. Downloaded media stays on this device.',
+                        subtitle: 'Includes your subscriptions, history, and any private feed URLs that grant access. Keep the backup safe. Downloads stay on this device.',
                         busy: _busyActions.contains(
                           _SettingsAction.backupExport,
                         ),
@@ -292,7 +273,8 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                       _ActionTile(
                         icon: Icons.unarchive_outlined,
                         title: 'Restore local backup',
-                        subtitle: 'Merges a trickle ZIP with your library.',
+                        subtitle:
+                            'Merge a trickle backup ZIP with your library.',
                         busy: _busyActions.contains(
                           _SettingsAction.backupImport,
                         ),
@@ -303,7 +285,9 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                           if (context.mounted && result != null) {
                             showMessageSnackBar(
                               context,
-                              '${result.feeds} feeds · ${result.episodes} episodes · ${result.articles} feed items restored',
+                              'Restored ${formatCount(result.feeds, 'feed')}, '
+                              '${formatCount(result.episodes, 'episode')}, '
+                              'and ${formatCount(result.articles, 'feed item')}',
                             );
                           }
                         }),
@@ -315,7 +299,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                 const AppCard(
                   accent: AppConstants.magenta,
                   child: Text(
-                    'trickle doesn’t collect your information.',
+                    'Your library stays on this device. Searches in Apple Podcasts go to Apple. Opening a web page connects to the publisher.',
                     style: TextStyle(
                       color: AppConstants.secondaryText,
                       height: 1.5,
@@ -339,14 +323,15 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                   ),
                 ),
                 const SizedBox(height: AppSpacing.xl),
-                Text(
-                  'trickle ${package?.version ?? ''} (${package?.buildNumber ?? ''})',
-                  textAlign: TextAlign.center,
-                  style: const TextStyle(
-                    color: AppConstants.secondaryText,
-                    fontSize: 12,
+                if (package != null)
+                  Text(
+                    'trickle ${package.version} (${package.buildNumber})',
+                    textAlign: TextAlign.center,
+                    style: const TextStyle(
+                      color: AppConstants.secondaryText,
+                      fontSize: 12,
+                    ),
                   ),
-                ),
               ],
             ),
           ),
@@ -396,7 +381,8 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
       if (mounted && result != null) {
         showMessageSnackBar(
           context,
-          '${result.imported} ${result.imported == 1 ? 'subscription' : 'subscriptions'} imported · ${result.failed} failed',
+          '${formatCount(result.imported, 'subscription')} imported'
+          '${result.failed == 0 ? '' : ' · ${result.failed} failed'}',
         );
       }
     } finally {
@@ -413,16 +399,16 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
         );
     if (!mounted) return;
     final noun = switch (scope) {
-      OpmlScope.podcasts => ('podcast', 'podcasts'),
-      OpmlScope.reading => ('feed', 'feeds'),
-      OpmlScope.allSubscriptions => ('subscription', 'subscriptions'),
+      OpmlScope.podcasts => 'podcast',
+      OpmlScope.reading => 'feed',
+      OpmlScope.allSubscriptions => 'subscription',
     };
     final details = <String>[
-      '${result.exported} ${result.exported == 1 ? noun.$1 : noun.$2} exported',
+      '${formatCount(result.exported, noun)} exported',
       if (result.skippedHeaderAuth case final count when count > 0)
-        '$count header-authenticated feed${count == 1 ? '' : 's'} skipped',
+        '${formatCount(count, 'feed')} requiring sign-in skipped',
       if (result.skippedMissingCredentials case final count when count > 0)
-        '$count feed${count == 1 ? '' : 's'} with unavailable credentials skipped',
+        '${formatCount(count, 'feed')} with missing sign-in details skipped',
     ];
     showMessageSnackBar(context, 'OPML ready · ${details.join(' · ')}');
   }
@@ -440,8 +426,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
       ..invalidate(speedProvider)
       ..invalidate(autoDeleteProvider)
       ..invalidate(refreshIntervalProvider)
-      ..invalidate(remoteImagesProvider)
-      ..invalidate(readerTextScaleProvider);
+      ..invalidate(remoteImagesProvider);
   }
 
   Future<OpmlScope?> _chooseOpmlScope({bool importing = false}) {

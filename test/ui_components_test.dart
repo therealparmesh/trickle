@@ -37,6 +37,7 @@ import 'package:trickle/presentation/pages/player_page.dart';
 import 'package:trickle/presentation/pages/podcasts_page.dart';
 import 'package:trickle/presentation/pages/queue_page.dart';
 import 'package:trickle/presentation/pages/reader_page.dart';
+import 'package:trickle/presentation/pages/saved_page.dart';
 import 'package:trickle/presentation/pages/settings_page.dart';
 import 'package:trickle/presentation/widgets/common.dart';
 import 'package:trickle/presentation/widgets/add_feed_dialog.dart';
@@ -493,64 +494,129 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('transcript controls reset when changing language or episode', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(500, 1700));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final media = StreamController<MediaItem>();
+    addTearDown(media.close);
+    media.add(const MediaItem(id: 'episode', title: 'Example'));
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          currentMediaProvider.overrideWith((_) => media.stream),
+          playbackStateProvider.overrideWith(
+            (_) => Stream.value(PlaybackState()),
+          ),
+          playbackPositionProvider.overrideWith(
+            (_) => Stream.value(Duration.zero),
+          ),
+          playbackDurationProvider.overrideWith(
+            (_) => Stream.value(const Duration(minutes: 10)),
+          ),
+          speedProvider.overrideWith((_) => Stream.value(100)),
+          sleepTimerStatusProvider.overrideWith(
+            (_) => Stream.value(const SleepTimerStatus.off()),
+          ),
+          episodeProvider.overrideWith((_, _) => Stream.value(null)),
+          bookmarksProvider.overrideWith((_, _) => Stream.value(const [])),
+          transcriptOptionsProvider.overrideWith(
+            (_, _) => Stream.value(const [
+              (id: 'en', label: 'en · VTT'),
+              (id: 'fr', label: 'fr · SRT'),
+            ]),
+          ),
+          transcriptProvider.overrideWith(
+            (_, key) async => TranscriptDocument([
+              TranscriptSegment(text: key.$2 == 'fr' ? 'Bonjour' : 'Hello'),
+            ]),
+          ),
+        ],
+        child: MaterialApp(theme: TrickleTheme.dark, home: const PlayerPage()),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Transcript'));
+    await tester.pumpAndSettle();
+    expect(find.text('Hello'), findsOneWidget);
+    await tester.enterText(find.byType(SearchBar), 'Hello');
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Automatic'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('2. fr · SRT').last);
+    await tester.pumpAndSettle();
+    expect(find.text('Bonjour'), findsOneWidget);
+    expect(find.text('Hello'), findsNothing);
+    media.add(const MediaItem(id: 'next', title: 'Next episode'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 350));
+    expect(find.text('Next episode'), findsOneWidget);
+    expect(find.text('Loading transcript'), findsNothing);
+    await tester.tap(find.text('Transcript'));
+    await tester.pumpAndSettle();
+    expect(find.text('Hello'), findsOneWidget);
+  });
+
   testWidgets(
-    'the player changes transcript language and clears its old search',
+    'Saved keeps the last visible row while loading more feed items',
     (tester) async {
-      await tester.binding.setSurfaceSize(const Size(500, 1700));
-      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final more = StreamController<List<Article>>();
+      addTearDown(more.close);
+      final items = List.generate(
+        101,
+        (i) => Article(
+          id: 'item-$i',
+          feedId: 'feed',
+          title: 'Item $i',
+          discoveredAt: DateTime.utc(2026),
+          contentFormat: ArticleContentFormat.html.index,
+          mediaKind: ArticleMediaKind.none.index,
+          starred: true,
+        ),
+      );
       await tester.pumpWidget(
         ProviderScope(
           overrides: [
-            currentMediaProvider.overrideWith(
-              (_) => Stream.value(
-                const MediaItem(id: 'episode', title: 'Example'),
-              ),
+            starredEpisodesPageProvider.overrideWith(
+              (_, _) => Stream.value(const []),
             ),
-            playbackStateProvider.overrideWith(
-              (_) => Stream.value(PlaybackState()),
+            starredEpisodeCountProvider.overrideWith((_) => Stream.value(0)),
+            starredArticleCountProvider.overrideWith(
+              (_) => Stream.value(items.length),
             ),
-            playbackPositionProvider.overrideWith(
-              (_) => Stream.value(Duration.zero),
+            starredArticlesPageProvider.overrideWith(
+              (_, limit) => limit < items.length
+                  ? Stream.value(items.take(limit).toList())
+                  : more.stream,
             ),
-            playbackDurationProvider.overrideWith(
-              (_) => Stream.value(const Duration(minutes: 10)),
-            ),
-            speedProvider.overrideWith((_) => Stream.value(100)),
-            sleepTimerStatusProvider.overrideWith(
-              (_) => Stream.value(const SleepTimerStatus.off()),
-            ),
-            episodeProvider.overrideWith((_, _) => Stream.value(null)),
-            bookmarksProvider.overrideWith((_, _) => Stream.value(const [])),
-            transcriptOptionsProvider.overrideWith(
-              (_, _) => Stream.value(const [
-                (id: 'en', label: 'en · VTT'),
-                (id: 'fr', label: 'fr · SRT'),
-              ]),
-            ),
-            transcriptProvider.overrideWith(
-              (_, key) async => TranscriptDocument([
-                TranscriptSegment(text: key.$2 == 'fr' ? 'Bonjour' : 'Hello'),
-              ]),
-            ),
+            feedSnapshotProvider.overrideWith((_, _) => null),
+            remoteImagesProvider.overrideWith((_) => Stream.value(false)),
           ],
           child: MaterialApp(
             theme: TrickleTheme.dark,
-            home: const PlayerPage(),
+            home: const SavedPage(initialTab: 1),
           ),
         ),
       );
       await tester.pumpAndSettle();
-      await tester.tap(find.text('Transcript'));
+      final load = find.textContaining('Load more');
+      await tester.scrollUntilVisible(
+        load,
+        420,
+        scrollable: find.byType(Scrollable).last,
+        maxScrolls: 60,
+      );
       await tester.pumpAndSettle();
-      expect(find.text('Hello'), findsOneWidget);
-      await tester.enterText(find.byType(SearchBar), 'Hello');
+      final last = find.text('Item 99');
+      final top = tester.getTopLeft(last).dy;
+      await tester.tap(load);
+      await tester.pump();
+      expect(tester.getTopLeft(last).dy, closeTo(top, 1));
+      more.add(items);
       await tester.pumpAndSettle();
-      await tester.tap(find.text('Automatic'));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('2. fr · SRT').last);
-      await tester.pumpAndSettle();
-      expect(find.text('Bonjour'), findsOneWidget);
-      expect(find.text('Hello'), findsNothing);
+      expect(tester.getTopLeft(last).dy, closeTo(top, 1));
+      expect(find.text('Item 100'), findsOneWidget);
     },
   );
 
@@ -983,7 +1049,7 @@ void main() {
       );
       expect(
         tester.getTopLeft(find.text('Add a feed to start reading')).dy,
-        greaterThan(tester.getBottomLeft(find.text('Saved articles')).dy),
+        greaterThan(tester.getBottomLeft(find.text('Saved feed items')).dy),
       );
       expect(find.text('See all episodes'), findsNothing);
       expect(find.text('See all feed items'), findsNothing);
@@ -1415,7 +1481,7 @@ void main() {
       ('Up next', '/queue'),
       ('Downloads', '/downloads'),
       ('Saved episodes', '/saved'),
-      ('Saved articles', '/saved?tab=articles'),
+      ('Saved feed items', '/saved?tab=articles'),
     ]) {
       await tester.tap(find.text(label));
       await tester.pumpAndSettle();
@@ -2338,7 +2404,7 @@ void main() {
               appBar: AppBar(
                 bottom: const AdaptiveTabBar(
                   tabs: [
-                    Tab(text: 'Articles'),
+                    Tab(text: 'Feed items'),
                     Tab(text: 'Feeds'),
                   ],
                 ),
@@ -2349,16 +2415,16 @@ void main() {
       ),
     );
 
-    final initialArticles = tester.getSize(find.text('Articles'));
+    final initialItems = tester.getSize(find.text('Feed items'));
     final initialFeeds = tester.getSize(find.text('Feeds'));
-    expect(initialArticles.height, initialFeeds.height);
-    expect(initialArticles.height, lessThan(kTextTabBarHeight));
+    expect(initialItems.height, initialFeeds.height);
+    expect(initialItems.height, lessThan(kTextTabBarHeight));
 
     DefaultTabController.of(tester.element(find.byType(AdaptiveTabBar)))
         .animateTo(1);
     await tester.pumpAndSettle();
 
-    expect(tester.getSize(find.text('Articles')), initialArticles);
+    expect(tester.getSize(find.text('Feed items')), initialItems);
     expect(tester.getSize(find.text('Feeds')), initialFeeds);
     expect(tester.takeException(), isNull);
   });
@@ -2881,7 +2947,7 @@ void main() {
                     ),
                     LibraryShortcut(
                       icon: Icons.bookmark_outline_rounded,
-                      label: 'Saved articles',
+                      label: 'Saved feed items',
                       badge: 0,
                       onTap: _noop,
                     ),
@@ -2912,7 +2978,7 @@ void main() {
     expect(find.text('1234'), findsOneWidget);
     expect(find.text('0'), findsNothing);
     expect(
-      tester.getTopLeft(find.text('Saved articles')).dy,
+      tester.getTopLeft(find.text('Saved feed items')).dy,
       greaterThan(tester.getBottomLeft(find.text('Feeds')).dy),
     );
     expect(find.bySemanticsLabel('Loading'), findsOneWidget);
@@ -2954,7 +3020,7 @@ void main() {
                         'Up next',
                         'Downloads',
                         'Saved episodes',
-                        'Saved articles',
+                        'Saved feed items',
                       ])
                         LibraryShortcut(
                           icon: Icons.podcasts_rounded,
@@ -2999,9 +3065,9 @@ void main() {
             expect(rects[i].height, closeTo(rects[i + 1].height, 0.01));
           }
         }
-        await tester.ensureVisible(find.text('Saved articles'));
+        await tester.ensureVisible(find.text('Saved feed items'));
         await tester.pumpAndSettle();
-        expect(find.text('Saved articles').hitTestable(), findsOneWidget);
+        expect(find.text('Saved feed items').hitTestable(), findsOneWidget);
         for (final text
             in find
                 .descendant(of: shortcuts, matching: find.byType(Text))
@@ -3013,7 +3079,7 @@ void main() {
             reason: 'width=$width scale=$scale text=${label.text}',
           );
         }
-        await tester.tap(find.text('Saved articles'));
+        await tester.tap(find.text('Saved feed items'));
         expect(tapped, isTrue);
         expect(tester.takeException(), isNull);
         await tester.pumpWidget(const SizedBox.shrink());
@@ -3532,14 +3598,12 @@ void main() {
       find.ancestor(of: actions, matching: find.byType(AppBar)),
       findsOneWidget,
     );
-    expect(
-      tester.getCenter(actions).dx,
-      greaterThan(tester.getCenter(find.byTooltip('Share episode')).dx),
-    );
     await tester.tap(actions);
     await tester.pumpAndSettle();
-    expect(find.text('Add to Up next'), findsOneWidget);
+    expect(find.text('Share link'), findsOneWidget);
+    expect(find.text('Save'), findsOneWidget);
     expect(find.text('Mark played'), findsOneWidget);
+    expect(find.text('Add to Up next'), findsOneWidget);
     await tester.tapAt(const Offset(4, 400));
     await tester.pumpAndSettle();
     await tester.scrollUntilVisible(
@@ -3686,7 +3750,7 @@ void main() {
     expect(
       find.semantics.byLabel(
         'New feed item notifications. '
-        'Alerts depend on iOS or Android background scheduling.',
+        'Alerts arrive when your device refreshes this feed.',
       ),
       findsOne,
     );

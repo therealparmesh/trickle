@@ -327,10 +327,6 @@ bool _validSetting(AppSetting setting) => switch (setting.key) {
     int.tryParse(setting.value),
   ),
   'remote_images' => setting.value == 'true' || setting.value == 'false',
-  'reader_text_scale' => switch (int.tryParse(setting.value)) {
-    final value? => value >= 80 && value <= 150 && value % 10 == 0,
-    null => false,
-  },
   'auto_delete' => switch (int.tryParse(setting.value)) {
     final value? => value >= 0 && value < AutoDeletePolicy.values.length,
     null => false,

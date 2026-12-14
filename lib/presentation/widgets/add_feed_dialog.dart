@@ -100,15 +100,15 @@ class _AddFeedDialogState extends ConsumerState<AddFeedDialog> {
                 autocorrect: false,
                 decoration: InputDecoration(
                   labelText: widget.youtubeOnly
-                      ? 'YouTube channel or playlist URL'
+                      ? 'YouTube URL'
                       : widget.podcastIntent
                       ? 'Podcast RSS URL'
-                      : 'Feed, website, or Nostr profile',
+                      : 'URL or Nostr profile',
                   hintText: widget.youtubeOnly
-                      ? 'youtube.com/@channel or playlist URL'
+                      ? 'youtube.com/@channel'
                       : widget.podcastIntent
-                      ? 'https://publisher.com/podcast.xml'
-                      : 'RSS, Atom, JSON Feed, website, npub, or nprofile',
+                      ? 'example.com/podcast.xml'
+                      : 'example.com/feed.xml',
                 ),
               ),
               if (!widget.podcastIntent) ...[
@@ -120,7 +120,8 @@ class _AddFeedDialogState extends ConsumerState<AddFeedDialog> {
                   enabled: !_busy,
                 ),
               ],
-              if (!widget.youtubeOnly)
+              if (!widget.youtubeOnly) ...[
+                const SizedBox(height: AppSpacing.md),
                 AdaptiveSwitchTile(
                   value: _private,
                   onChanged: _busy
@@ -130,15 +131,17 @@ class _AddFeedDialogState extends ConsumerState<AddFeedDialog> {
                           _error = null;
                         }),
                   title: 'Private feed',
-                  subtitle:
-                      'trickle doesn’t collect your feed URL or credentials.',
+                  subtitle: 'Turn on for a personal feed URL or a feed that requires sign-in.',
                 ),
-              if (_private)
+              ],
+              if (_private) ...[
+                const SizedBox(height: AppSpacing.md),
                 FeedCredentialFields(
                   credentials: _credentials,
                   enabled: !_busy,
                   onChanged: (_) => _clearError(),
                 ),
+              ],
               if (_error != null) ...[
                 const SizedBox(height: AppSpacing.md),
                 InlineErrorView(_error!, title: 'Couldn’t subscribe'),
@@ -166,7 +169,7 @@ class _AddFeedDialogState extends ConsumerState<AddFeedDialog> {
     if (url.isEmpty) {
       setState(
         () => _error = widget.youtubeOnly
-            ? 'Enter a public YouTube channel or playlist URL.'
+            ? 'Enter a public YouTube URL.'
             : widget.podcastIntent
             ? 'Enter a podcast RSS URL.'
             : 'Enter a feed, website, or Nostr profile.',
@@ -216,7 +219,9 @@ class _AddFeedDialogState extends ConsumerState<AddFeedDialog> {
     }
     if (candidate.userInfo.isNotEmpty) {
       setState(
-        () => _error = 'Remove the username and password from the URL. Use the Private feed fields instead.',
+        () => _error = widget.youtubeOnly
+            ? 'Use a public YouTube URL without a username or password.'
+            : 'Remove the username and password from the URL. Use the Private feed fields instead.',
       );
       return;
     }

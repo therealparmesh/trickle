@@ -111,13 +111,25 @@ void main() {
       );
       addTearDown(database.close);
       final now = DateTime.utc(2026, 7, 15);
-      for (final entry in const [
-        ('podcast', 'Podcast', FeedKind.podcast, false),
-        ('reader', 'Reader', FeedKind.reader, false),
-        ('private', 'Private', FeedKind.podcast, true),
-        ('token', 'Token', FeedKind.podcast, true),
-        ('missing', 'Missing', FeedKind.podcast, true),
-        ('corrupt', 'Corrupt', FeedKind.podcast, true),
+      final privateId = await privateFeeds.save(
+        PrivateFeedSecret(
+          url: Uri.parse('https://private.test/rss?token=SECRET'),
+          headers: const {'Authorization': 'Bearer omitted-from-opml'},
+        ),
+      );
+      final tokenId = await privateFeeds.save(
+        PrivateFeedSecret(
+          url: Uri.parse('https://token.test/rss?token=SECRET'),
+          headers: const {},
+        ),
+      );
+      for (final entry in [
+        ('podcast', 'Podcast', FeedKind.podcast, null),
+        ('reader', 'Reader', FeedKind.reader, null),
+        ('private', 'Private', FeedKind.podcast, privateId),
+        ('token', 'Token', FeedKind.podcast, tokenId),
+        ('missing', 'Missing', FeedKind.podcast, 'missing'),
+        ('corrupt', 'Corrupt', FeedKind.podcast, 'corrupt'),
       ]) {
         await database
             .into(database.feeds)
@@ -125,32 +137,18 @@ void main() {
               FeedsCompanion.insert(
                 id: entry.$1,
                 title: entry.$2,
-                feedUrl: entry.$4
+                feedUrl: entry.$4 != null
                     ? 'private://${entry.$1}'
                     : 'https://${entry.$1}.test/rss',
                 category: Value(entry.$1 == 'reader' ? 'Technology' : null),
                 kind: Value(entry.$3.index),
-                isPrivate: Value(entry.$4),
-                credentialRef: Value(entry.$4 ? entry.$1 : null),
+                isPrivate: Value(entry.$4 != null),
+                credentialRef: Value(entry.$4),
                 createdAt: now,
                 updatedAt: now,
               ),
             );
       }
-      await privateFeeds.save(
-        PrivateFeedSecret(
-          url: Uri.parse('https://private.test/rss?token=SECRET'),
-          headers: {'Authorization': 'Bearer omitted-from-opml'},
-        ),
-        existingId: 'private',
-      );
-      await privateFeeds.save(
-        PrivateFeedSecret(
-          url: Uri.parse('https://token.test/rss?token=SECRET'),
-          headers: const {},
-        ),
-        existingId: 'token',
-      );
       await const FlutterSecureStorage().write(
         key: 'private-feed:corrupt',
         value: 'not valid JSON',

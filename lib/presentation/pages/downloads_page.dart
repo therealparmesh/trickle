@@ -62,10 +62,9 @@ final class _DownloadsPageState extends ConsumerState<DownloadsPage> {
         child: downloads.when(
           data: (items) => items.isEmpty
               ? const EmptyState(
-                  icon: Icons.download_done_rounded,
+                  icon: Icons.download_rounded,
                   title: 'No downloads',
-                  message:
-                      'Download episodes for playback without a connection.',
+                  message: 'Tap Download on an episode to listen offline.',
                 )
               : episodes.when(
                   data: (episodes) => IgnorePointer(
@@ -121,7 +120,7 @@ final class _DownloadsPageState extends ConsumerState<DownloadsPage> {
       title: removeAll ? 'Remove all downloads?' : 'Remove played downloads?',
       message: removeAll
           ? 'Current downloads will be canceled. Episodes remain in your library.'
-          : 'Played downloads marked Keep will remain on this device.',
+          : 'Downloads you chose to keep will stay on this device.',
       confirmLabel: 'Remove',
       destructive: true,
     );
@@ -139,7 +138,7 @@ final class _DownloadsPageState extends ConsumerState<DownloadsPage> {
               ? removeAll
                     ? 'No downloads to remove'
                     : 'No played downloads to remove'
-              : '$removed ${removed == 1 ? 'download' : 'downloads'} removed',
+              : '${formatCount(removed, 'download')} removed',
         );
       }
     } on Object catch (error) {
@@ -175,7 +174,7 @@ final class _StorageSummary extends StatelessWidget {
             const SizedBox(width: AppSpacing.md),
             Expanded(
               child: Text(
-                '${downloads.length} ${downloads.length == 1 ? 'download' : 'downloads'} · ${formatBytes(bytes)}',
+                '${formatCount(downloads.length, 'download')} · ${formatBytes(bytes)}',
                 style: Theme.of(context).textTheme.titleMedium,
               ),
             ),
@@ -213,7 +212,6 @@ final class _DownloadRow extends ConsumerWidget {
         if (value != null) EpisodePlaybackButton(episode: value),
         ItemActionsMenu<_DownloadAction>(
           tooltip: 'Download actions',
-          icon: Icons.more_vert_rounded,
           onSelected: (action) {
             final coordinator = ref.read(downloadCoordinatorProvider);
             final id = download.episodeId;
@@ -228,7 +226,7 @@ final class _DownloadRow extends ConsumerWidget {
             if (state == DownloadState.running || state == DownloadState.queued)
               const PopupMenuItem(
                 value: _DownloadAction.pause,
-                child: Text('Pause'),
+                child: Text('Pause download'),
               ),
             if (state == DownloadState.paused ||
                 state == DownloadState.failed ||
@@ -307,8 +305,8 @@ final class _DownloadRow extends ConsumerWidget {
         'Downloading · ${formatBytes(download.bytesDownloaded)}',
       DownloadState.paused => 'Paused',
       DownloadState.complete => 'Downloaded${download.keep ? ' · Kept' : ''}',
-      DownloadState.failed => 'Failed · Choose Retry download',
-      DownloadState.canceled => 'Canceled · Choose Retry download',
+      DownloadState.failed => 'Download failed. Open the menu to retry.',
+      DownloadState.canceled => 'Download canceled. Open the menu to retry.',
     };
   }
 }

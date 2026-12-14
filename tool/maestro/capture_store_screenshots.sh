@@ -20,11 +20,19 @@ if [[ ! -x "$java_home/bin/java" ]]; then
 fi
 
 capture_dir="$(mktemp -d "${TMPDIR:-/tmp}/trickle-store-capture.XXXXXX")"
+fixture_server_pid=""
 cleanup() {
+  if [[ -n "$fixture_server_pid" ]]; then
+    { kill "$fixture_server_pid"; wait "$fixture_server_pid"; } >/dev/null 2>&1 || true
+  fi
   xcrun simctl status_bar "$simulator_id" clear >/dev/null 2>&1 || true
   command rm -rf "$capture_dir"
 }
 trap cleanup EXIT
+
+fixture_port="$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')"
+python3 -m http.server "$fixture_port" --bind 127.0.0.1 --directory "$project_dir/store/apple/fixtures" >/dev/null 2>&1 &
+fixture_server_pid=$!
 
 xcrun simctl ui "$simulator_id" appearance dark
 xcrun simctl ui "$simulator_id" content_size large
@@ -36,7 +44,7 @@ xcrun simctl status_bar "$simulator_id" override \
   --wifiBars 3 \
   --cellularBars 4
 
-"$script_dir/seed_store_screenshot_data.sh" "$simulator_id"
+"$script_dir/seed_store_screenshot_data.sh" "$simulator_id" "http://127.0.0.1:$fixture_port/calm-web.html"
 (
   cd "$project_dir"
   JAVA_HOME="$java_home" maestro test \

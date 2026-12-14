@@ -58,6 +58,17 @@ EpisodeDownloadAction episodeDownloadAction(MediaDownload? download) {
   };
 }
 
+List<({EpisodeAction action, String label})> episodeMenuActions(
+  MediaDownload? download,
+) {
+  final item = episodeDownloadAction(download);
+  return [
+    (action: EpisodeAction.playNext, label: 'Play next'),
+    (action: EpisodeAction.addToUpNext, label: 'Add to Up next'),
+    (action: item.action, label: item.label),
+  ];
+}
+
 Future<void> performEpisodeAction(
   WidgetRef ref,
   Episode episode,

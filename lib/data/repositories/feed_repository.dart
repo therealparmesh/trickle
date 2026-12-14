@@ -1533,8 +1533,6 @@ final class FeedRepository {
         author: Value(parsedArticle.author),
         summary: Value(parsedArticle.summary),
         contentHtml: Value(parsedArticle.contentHtml),
-        readerHtml: Value(sameLink ? existing?.readerHtml : null),
-        readerFetchedAt: Value(sameLink ? existing?.readerFetchedAt : null),
         canonicalUrl: Value(parsedArticle.canonicalUrl?.toString()),
         imageUrl: Value(
           parsedArticle.imageUrl?.toString() ??
@@ -1558,7 +1556,6 @@ final class FeedRepository {
           title: parsedArticle.title,
           body: prepared.articleBodies[articleIndex],
           feedTitle: parsed.title,
-          preserveBody: articleUpdate.readerHtml.value != null,
         ),
       );
     }

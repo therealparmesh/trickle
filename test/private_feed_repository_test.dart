@@ -84,8 +84,6 @@ void main() {
         ArticlesCompanion(
           starred: const Value(true),
           readAt: Value(DateTime.utc(2026, 9, 8)),
-          readerHtml: const Value('<p>Cached reader text</p>'),
-          readerFetchedAt: Value(DateTime.utc(2026, 9, 8)),
         ),
       );
       await database.customStatement(
@@ -99,13 +97,6 @@ void main() {
       await database.customStatement(
         'CREATE TEMP TABLE changed_articles(id TEXT)',
       );
-      await database.indexSearchItem(
-        entityId: article.id,
-        kind: 'article',
-        title: article.title,
-        body: 'Cached reader text',
-        feedTitle: feed.title,
-      );
       await database.customStatement(
         'CREATE TEMP TRIGGER record_article_update AFTER UPDATE ON articles BEGIN INSERT INTO changed_articles VALUES (new.id); END',
       );
@@ -116,8 +107,6 @@ void main() {
       expect(refreshed?.starred, isTrue);
       expect(refreshed?.readAt, isNotNull);
       expect(refreshed?.contentHtml, article.contentHtml);
-      expect(refreshed?.readerHtml, '<p>Cached reader text</p>');
-      expect(await database.search('cached reader'), hasLength(1));
       expect(
         await database.customSelect('SELECT * FROM changed_articles').get(),
         isEmpty,
@@ -781,7 +770,6 @@ void main() {
             discoveredAt: now,
             readAt: Value(now),
             starred: const Value(true),
-            readerHtml: const Value('<p>Saved offline text</p>'),
           ),
         );
     final feed = await repository.subscribe(address);
@@ -793,7 +781,6 @@ void main() {
     expect(item.canonicalUrl, 'https://example.test/field-notes?token=new');
     expect(item.starred, isTrue);
     expect(item.readAt?.toUtc(), now);
-    expect(item.readerHtml, '<p>Saved offline text</p>');
     final other = items.singleWhere((item) => item.id != 'saved');
     expect(other.canonicalUrl, 'https://example.test/other-notes');
     expect(other.starred, isFalse);

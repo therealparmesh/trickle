@@ -300,6 +300,8 @@ final class ArticleTile extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    final warning = contentWarningLabel(article.contentWarning);
+    final title = warning ?? article.title;
     final canonicalUri = Uri.tryParse(article.canonicalUrl ?? '');
     final isPost = canonicalUri?.scheme == 'nostr';
     final mediaKind = ArticleMediaKind
@@ -337,7 +339,7 @@ final class ArticleTile extends ConsumerWidget {
           children: [
             Expanded(
               child: Text(
-                article.title,
+                title,
                 maxLines: largeText ? null : 2,
                 overflow: largeText
                     ? TextOverflow.visible
@@ -397,9 +399,7 @@ final class ArticleTile extends ConsumerWidget {
               excludeSemantics: true,
               onTap: () => context.push('/article/${article.id}'),
               label: [
-                [readState, noun, article.title].join(' '),
-                if (article.contentWarning?.trim().isNotEmpty == true)
-                  'Content warning',
+                [readState, noun, title].join(' '),
                 if (article.starred) 'Saved',
                 if (metadata.isNotEmpty) metadata,
               ].join('. '),
@@ -420,8 +420,7 @@ final class ArticleTile extends ConsumerWidget {
                       _ArticleThumbnail(
                         article: article,
                         isVideo: isVideo,
-                        hidden:
-                            article.contentWarning?.trim().isNotEmpty == true,
+                        hidden: warning != null,
                       ),
                       SizedBox(
                         width: AppSpacing.md,
@@ -445,11 +444,7 @@ final class ArticleTile extends ConsumerWidget {
                 _ArticleAction.save =>
                   ref
                       .read(articleRepositoryProvider)
-                      .setSaved(
-                        article.id,
-                        saved: !article.starred,
-                        cacheForOffline: true,
-                      ),
+                      .setSaved(article.id, saved: !article.starred),
                 _ArticleAction.read =>
                   ref
                       .read(feedRepositoryProvider)

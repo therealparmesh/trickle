@@ -96,6 +96,53 @@ final class RetainedSourceLink extends StatelessWidget {
   }
 }
 
+// Reserve space for the title beside Back and up to four toolbar actions.
+bool useCompactToolbar(BuildContext context) =>
+    MediaQuery.sizeOf(context).width < 360 ||
+    MediaQuery.textScalerOf(context).scale(1) > 1.5;
+
+final class AppSearchBar extends StatelessWidget {
+  const AppSearchBar({
+    required this.controller,
+    required this.hintText,
+    required this.onChanged,
+    this.onSubmitted,
+    this.autoFocus = false,
+    super.key,
+  });
+
+  final TextEditingController controller;
+  final String hintText;
+  final ValueChanged<String> onChanged;
+  final ValueChanged<String>? onSubmitted;
+  final bool autoFocus;
+
+  @override
+  Widget build(BuildContext context) => SearchBar(
+    controller: controller,
+    autoFocus: autoFocus,
+    textInputAction: TextInputAction.search,
+    textCapitalization: TextCapitalization.none,
+    smartDashesType: SmartDashesType.disabled,
+    smartQuotesType: SmartQuotesType.disabled,
+    hintText: hintText,
+    leading: const Icon(Icons.search_rounded),
+    trailing: [
+      if (controller.text.isNotEmpty)
+        IconButton(
+          tooltip: 'Clear search',
+          onPressed: () {
+            controller.clear();
+            onChanged('');
+          },
+          icon: const Icon(Icons.close_rounded),
+        ),
+    ],
+    onChanged: onChanged,
+    onSubmitted: onSubmitted,
+  );
+}
+
 final class PageTitle extends StatelessWidget {
   const PageTitle(this.title, {super.key});
 
@@ -130,7 +177,7 @@ Future<void> refreshAllFeeds(
       final count = result.failedFeeds;
       showMessageSnackBar(
         context,
-        'Couldn’t refresh $count feed${count == 1 ? '' : 's'}',
+        'Couldn’t refresh ${formatCount(count, 'feed')}',
         action: SnackBarAction(
           label: 'Review',
           onPressed: () async {
@@ -1029,7 +1076,7 @@ final class LibraryShortcut extends StatelessWidget {
       button: true,
       label: visibleBadge == null
           ? label
-          : '$label, $visibleBadge $badgeNoun${visibleBadge == 1 ? '' : 's'}',
+          : '$label, ${formatCount(visibleBadge, badgeNoun)}',
       excludeSemantics: true,
       onTap: onTap,
       child: SignalPanel(
@@ -1380,7 +1427,7 @@ final class EmptyState extends StatelessWidget {
     this.action,
     this.onAction,
     this.compact = false,
-    this.iconColor = AppConstants.cyan,
+    this.accent = AppConstants.cyan,
     super.key,
   }) : assert(
          (action == null) == (onAction == null),
@@ -1393,7 +1440,7 @@ final class EmptyState extends StatelessWidget {
   final String? action;
   final VoidCallback? onAction;
   final bool compact;
-  final Color iconColor;
+  final Color accent;
 
   @override
   Widget build(BuildContext context) {
@@ -1413,7 +1460,7 @@ final class EmptyState extends StatelessWidget {
                   child: Icon(
                     icon,
                     size: compact ? AppSpacing.xxl : AppSizes.control,
-                    color: iconColor,
+                    color: accent,
                   ),
                 ),
                 SizedBox(height: compact ? AppSpacing.sm : AppSpacing.lg),
@@ -1433,7 +1480,11 @@ final class EmptyState extends StatelessWidget {
                 ),
                 if (action != null) ...[
                   const SizedBox(height: AppSpacing.lg),
-                  FilledButton(onPressed: onAction, child: Text(action!)),
+                  FilledButton(
+                    onPressed: onAction,
+                    style: FilledButton.styleFrom(backgroundColor: accent),
+                    child: Text(action!),
+                  ),
                 ],
               ],
             ),
@@ -1491,7 +1542,7 @@ final class ErrorView extends StatelessWidget {
   @override
   Widget build(BuildContext context) => EmptyState(
     icon: Icons.warning_amber_rounded,
-    iconColor: AppConstants.danger,
+    accent: AppConstants.danger,
     title: title,
     message: message,
     action: onRetry == null ? null : 'Try again',

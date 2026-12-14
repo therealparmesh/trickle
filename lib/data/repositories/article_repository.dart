@@ -1,32 +1,22 @@
 import 'dart:async';
 import 'dart:collection';
-import 'dart:convert';
 
 import 'package:drift/drift.dart';
 import 'package:flutter/foundation.dart';
 import 'package:html/dom.dart';
 import 'package:html/parser.dart' as html_parser;
-import 'package:reader_mode/reader_mode.dart' as reader;
 
 import '../../core/constants.dart';
 import '../../core/url_identity.dart';
-import '../../core/youtube_support.dart';
 import '../database/app_database.dart';
 import '../network/safe_network_client.dart';
 import '../security/private_feed_store.dart';
 
-enum ReaderStatus { content, unavailable, notArticle, pdf }
-
 final class ExtractedArticle {
-  const ExtractedArticle({
-    required this.html,
-    required this.text,
-    this.status = ReaderStatus.content,
-  });
+  const ExtractedArticle({required this.html, required this.text});
 
   final String html;
   final String text;
-  final ReaderStatus status;
 }
 
 const _htmlAccept = {'Accept': 'text/html, application/xhtml+xml, */*;q=0.1'};
@@ -54,46 +44,13 @@ final class ArticleRepository {
   final Queue<Completer<void>> _previewWaiters = Queue();
   int _activePreviewLoads = 0;
 
-  Future<void> setSaved(
-    String articleId, {
-    required bool saved,
-    bool cacheForOffline = false,
-  }) async {
-    final updated =
-        await (_database.update(_database.articles)
-              ..where((row) => row.id.equals(articleId)))
-            .write(ArticlesCompanion(starred: Value(saved)));
-    if (saved && cacheForOffline && updated > 0) {
-      unawaited(_cacheSavedArticle(articleId));
-    }
+  Future<void> setSaved(String articleId, {required bool saved}) async {
+    await (_database.update(_database.articles)
+          ..where((row) => row.id.equals(articleId)))
+        .write(ArticlesCompanion(starred: Value(saved)));
   }
 
-  Future<void> _cacheSavedArticle(String articleId) async {
-    try {
-      // List rows omit HTML, which is needed to validate cache writes.
-      final article = await _database.articleById(articleId);
-      if (article == null ||
-          !article.starred ||
-          article.contentFormat != ArticleContentFormat.html.index ||
-          (article.readerFetchedAt != null &&
-              article.readerHtml?.trim().isNotEmpty == true)) {
-        return;
-      }
-      final url = Uri.tryParse(article.canonicalUrl ?? '');
-      if (url == null ||
-          !const {'http', 'https'}.contains(url.scheme) ||
-          privacyYouTubePlaybackUri(url) != null) {
-        return;
-      }
-      await load(article);
-    } on Object {
-      // The bookmark still works with feed text if offline caching fails.
-    }
-  }
-
-  /// Finds and stores a publisher-provided image when the feed omitted one.
-  /// Requests are deduplicated and capped at two at a time so a long article
-  /// list cannot create an unbounded burst of page fetches.
+  /// Keep a pending preview alive while at least one row needs it.
   PreviewLease retainPreview(String articleId) {
     final token = Object();
     (_previewInterest[articleId] ??= {}).add(token);
@@ -104,19 +61,13 @@ final class ArticleRepository {
     });
   }
 
+  /// Share concurrent requests for an item and fetch at most two pages at once.
   Future<String?> previewImageById(
     String articleId, {
     PreviewLease? lease,
   }) async {
     final stored = await _database.articleById(articleId);
     if (stored == null) return null;
-    return _previewImageForStored(stored, lease: lease);
-  }
-
-  Future<String?> _previewImageForStored(
-    Article stored, {
-    PreviewLease? lease,
-  }) async {
     if (stored.imageUrl?.trim().isNotEmpty == true) {
       return stored.imageUrl!.trim();
     }
@@ -156,7 +107,7 @@ final class ArticleRepository {
           secret?.url.toString() ??
           feed.siteUrl ??
           feed.feedUrl;
-      final content = (article.readerHtml ?? article.contentHtml)?.trim();
+      final content = article.contentHtml?.trim();
       var image = content == null || content.isEmpty
           ? null
           : await compute(_extractPreviewImage, (
@@ -176,7 +127,7 @@ final class ArticleRepository {
           readBody: _isHtmlContentType,
         );
         if (!_isHtmlContentType(document.header('content-type'))) {
-          _rememberPreviewMiss(article.canonicalUrl!);
+          _rememberPreviewMiss(pageUrl);
           return null;
         }
         image = await compute(_extractPreviewImage, (
@@ -184,7 +135,7 @@ final class ArticleRepository {
           document.url.toString(),
         )).timeout(AppConstants.shortOperationTimeout);
         if (image == null) {
-          _rememberPreviewMiss(article.canonicalUrl!);
+          _rememberPreviewMiss(pageUrl);
           return null;
         }
       }
@@ -233,116 +184,6 @@ final class ArticleRepository {
     }
   }
 
-  Future<ExtractedArticle> load(
-    Article article, {
-    bool forceRefresh = false,
-  }) async {
-    final cachedSource = article.readerHtml?.trim();
-    if (!forceRefresh &&
-        article.readerFetchedAt != null &&
-        cachedSource?.isNotEmpty == true) {
-      return sanitizeContent(cachedSource!, article.canonicalUrl);
-    }
-    final rawUrl = article.canonicalUrl;
-    if (rawUrl == null) {
-      return _feedFallback(article, status: ReaderStatus.content);
-    }
-    late ExtractedArticle extracted;
-    try {
-      final uri = Uri.parse(rawUrl);
-      final feed = await _database.feedById(article.feedId);
-      final secret = feed?.isPrivate == true
-          ? await _privateFeeds.read(feed?.credentialRef ?? '')
-          : null;
-      final document = await _network.get(
-        uri,
-        headers: _articleHeaders(uri, secret),
-        maxBytes: AppConstants.articleLimitBytes,
-        readBody: _isHtmlContentType,
-      );
-      final contentType = document.header('content-type');
-      final mediaType = _mediaType(contentType);
-      if (mediaType == 'application/pdf' ||
-          ((mediaType.isEmpty || mediaType == 'application/octet-stream') &&
-              document.url.path.toLowerCase().endsWith('.pdf')) ||
-          (document.bytes.length >= 5 &&
-              String.fromCharCodes(document.bytes.take(5)) == '%PDF-')) {
-        return await _feedFallback(article, status: ReaderStatus.pdf);
-      }
-      if ((document.statusCode == 202 && document.bytes.isEmpty) ||
-          document.header('cf-mitigated')?.toLowerCase() == 'challenge') {
-        return await _feedFallback(article);
-      }
-      if (!_isHtmlContentType(contentType)) {
-        return await _feedFallback(article, status: ReaderStatus.notArticle);
-      }
-      extracted = await compute(_extractArticle, (
-        document.text,
-        document.url.toString(),
-      )).timeout(AppConstants.shortOperationTimeout);
-      if (extracted.text.isEmpty) {
-        return await _feedFallback(article, status: ReaderStatus.notArticle);
-      }
-    } on Object {
-      return await _feedFallback(article);
-    }
-    try {
-      await _database.transaction(() async {
-        final updated =
-            await (_database.update(_database.articles)..where(
-                  (row) =>
-                      row.id.equals(article.id) &
-                      row.canonicalUrl.equals(rawUrl) &
-                      row.title.equals(article.title) &
-                      row.contentHtml.equalsNullable(article.contentHtml) &
-                      row.readerFetchedAt.equalsNullable(
-                        article.readerFetchedAt,
-                      ),
-                ))
-                .write(
-                  ArticlesCompanion(
-                    readerHtml: Value(extracted.html),
-                    readerFetchedAt: Value(DateTime.now().toUtc()),
-                  ),
-                );
-        if (updated > 0) {
-          await _database.indexSearchItem(
-            entityId: article.id,
-            kind: 'article',
-            title: article.title,
-            body: extracted.text,
-            feedTitle: (await _database.feedById(article.feedId))?.title ?? '',
-          );
-        }
-      });
-    } on Object {
-      // Reader content remains usable even when its local cache cannot persist.
-    }
-    return extracted;
-  }
-
-  Future<ExtractedArticle> _feedFallback(
-    Article article, {
-    ReaderStatus status = ReaderStatus.unavailable,
-  }) async {
-    final cached = article.readerHtml?.trim();
-    final content = cached?.isNotEmpty == true
-        ? cached
-        : article.contentHtml?.trim();
-    final fallback = await sanitizeContent(
-      content?.isNotEmpty == true
-          ? content!
-          : const HtmlEscape(HtmlEscapeMode.element)
-                .convert(article.summary ?? ''),
-      article.canonicalUrl,
-    );
-    return ExtractedArticle(
-      html: fallback.html,
-      text: fallback.text,
-      status: status,
-    );
-  }
-
   Future<ExtractedArticle> sanitizeContent(String source, [String? baseUrl]) {
     return compute(_sanitizeArticleInput, (source, baseUrl));
   }
@@ -350,12 +191,6 @@ final class ArticleRepository {
 
 ExtractedArticle _sanitizeArticleInput((String, String?) input) {
   return sanitizeArticleHtml(input.$1, input.$2);
-}
-
-ExtractedArticle _extractArticle((String, String) input) {
-  final (source, url) = input;
-  final article = reader.parse(source, parser: reader.ParserType.html);
-  return sanitizeArticleHtml(article?.content ?? '', url);
 }
 
 const _maxRememberedPreviewMisses = 512;
@@ -472,6 +307,10 @@ ExtractedArticle sanitizeArticleHtml(String source, [String? baseUrl]) {
         final resolved = _safeWebUri(href, base);
         if (resolved == null) {
           element.attributes.remove('href');
+        } else if (resolved.hasFragment &&
+            resolved.removeFragment() == base?.removeFragment()) {
+          // The HTML renderer handles local anchors without a web navigation.
+          element.attributes['href'] = '#${resolved.fragment}';
         } else {
           element.attributes['href'] = resolved.toString();
         }
@@ -500,11 +339,8 @@ Map<String, String> _articleHeaders(Uri uri, PrivateFeedSecret? secret) =>
     ? {..._htmlAccept, ...secret.headers}
     : _htmlAccept;
 
-String _mediaType(String? contentType) =>
-    contentType?.split(';').first.trim().toLowerCase() ?? '';
-
 bool _isHtmlContentType(String? header) {
-  final contentType = _mediaType(header);
+  final contentType = header?.split(';').first.trim().toLowerCase() ?? '';
   return contentType.isEmpty ||
       contentType == 'text/html' ||
       contentType == 'application/xhtml+xml';
@@ -539,12 +375,26 @@ Iterable<String> _imageCandidates(Element image) sync* {
 }
 
 List<String> _srcsetUrls(String? source) {
-  if (source == null || source.trim().isEmpty) return const [];
-  return source
-      .split(',')
-      .map((candidate) => candidate.trim().split(RegExp(r'\s+')).first)
-      .where((candidate) => candidate.isNotEmpty)
-      .toList(growable: false);
+  if (source == null) return const [];
+  // Commas inside URL tokens belong to the URL, including in data URIs.
+  final urls = <String>[];
+  final token = RegExp(r'[^,\s]\S*');
+  var start = 0;
+  while (start < source.length) {
+    final match = token.allMatches(source, start).firstOrNull;
+    if (match == null) break;
+    final url = match[0]!;
+    if (url.endsWith(',')) {
+      urls.add(url.replaceFirst(RegExp(r',+$'), ''));
+      start = match.end;
+    } else {
+      urls.add(url);
+      final separator = source.indexOf(',', match.end);
+      if (separator < 0) break;
+      start = separator + 1;
+    }
+  }
+  return urls;
 }
 
 void _unwrap(Element element) {

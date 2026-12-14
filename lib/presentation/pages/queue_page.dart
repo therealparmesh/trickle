@@ -56,7 +56,10 @@ final class _QueuePageState extends ConsumerState<QueuePage> {
             )
           else
             TextButton(
-              style: TextButton.styleFrom(foregroundColor: AppConstants.danger),
+              style: TextButton.styleFrom(
+                foregroundColor: AppConstants.danger,
+                padding: AppInsets.button,
+              ),
               onPressed: queue.isEmpty
                   ? null
                   : () => _confirmClear(context, ref),

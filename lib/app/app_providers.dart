@@ -279,11 +279,13 @@ final feedProvider = StreamProvider.autoDispose.family<Feed?, String>(
 );
 final privateFeedSecretProvider = FutureProvider.autoDispose
     .family<PrivateFeedSecret?, String>((ref, feedId) async {
-      final feed = ref.watch(feedSnapshotProvider(feedId));
-      if (feed?.isPrivate != true) return null;
-      return ref
-          .watch(privateFeedStoreProvider)
-          .read(feed?.credentialRef ?? '');
+      final credential = await ref.watch(
+        feedProvider(feedId).selectAsync(
+          (feed) => feed?.isPrivate == true ? feed?.credentialRef : null,
+        ),
+      );
+      if (credential == null || !ref.mounted) return null;
+      return ref.watch(privateFeedStoreProvider).read(credential);
     });
 final episodeProvider = StreamProvider.autoDispose.family<Episode?, String>(
   (ref, id) => ref.watch(databaseProvider).watchEpisodeById(id),
@@ -346,22 +348,24 @@ final transcriptProvider = FutureProvider.autoDispose
     );
 final episodeShowNotesProvider = FutureProvider.autoDispose
     .family<ExtractedArticle?, String>((ref, episodeId) async {
-      final episode = await ref.watch(databaseProvider).episodeById(episodeId);
-      final description = episode?.description?.trim();
-      if (description == null || description.isEmpty) return null;
-      final feed = await ref.watch(databaseProvider).feedById(episode!.feedId);
-      String? baseUrl;
-      if (feed?.isPrivate == true) {
-        final secret = await ref
-            .watch(privateFeedStoreProvider)
-            .read(feed?.credentialRef ?? '');
-        baseUrl = secret?.url.toString();
-      } else {
-        baseUrl = feed?.feedUrl;
-      }
-      return ref
-          .watch(articleRepositoryProvider)
-          .sanitizeContent(description, baseUrl);
+      final (feedId, description) = await ref.watch(
+        episodeProvider(episodeId).selectAsync(
+          (episode) => (episode?.feedId, episode?.description?.trim() ?? ''),
+        ),
+      );
+      if (!ref.mounted || feedId == null || description.isEmpty) return null;
+      final repository = ref.watch(articleRepositoryProvider);
+      final publicUrl = await ref.watch(
+        feedProvider(
+          feedId,
+        ).selectAsync((feed) => feed?.isPrivate == true ? null : feed?.feedUrl),
+      );
+      if (!ref.mounted) return null;
+      final baseUrl =
+          publicUrl ??
+          (await ref.watch(privateFeedSecretProvider(feedId).future))?.url
+              .toString();
+      return repository.sanitizeContent(description, baseUrl);
     });
 final bookmarksProvider = StreamProvider.autoDispose
     .family<List<Bookmark>, String>(
@@ -439,9 +443,6 @@ final refreshIntervalProvider = StreamProvider<RefreshInterval>(
 );
 final remoteImagesProvider = StreamProvider<bool>(
   (ref) => ref.watch(settingsRepositoryProvider).watchRemoteImages(),
-);
-final readerTextScaleProvider = StreamProvider<int>(
-  (ref) => ref.watch(settingsRepositoryProvider).watchReaderTextScale(),
 );
 final _connectivityProvider =
     StreamProvider.autoDispose<List<ConnectivityResult>>(

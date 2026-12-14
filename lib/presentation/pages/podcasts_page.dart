@@ -9,6 +9,7 @@ import '../../core/content_filters.dart';
 import '../../core/errors.dart';
 import '../widgets/add_feed_dialog.dart';
 import '../widgets/common.dart';
+import '../widgets/content_list_controls.dart';
 import '../widgets/content_tiles.dart';
 import '../widgets/stable_sliver_list.dart';
 
@@ -24,8 +25,7 @@ final class PodcastsPage extends ConsumerStatefulWidget {
 class _PodcastsPageState extends ConsumerState<PodcastsPage>
     with SingleTickerProviderStateMixin {
   late final TabController _tabs;
-  static const _pageSize = 100;
-  int _limit = _pageSize;
+  int _limit = contentPageSize;
   PodcastEpisodeFilter _filter = PodcastEpisodeFilter.all;
 
   @override
@@ -125,11 +125,10 @@ class _PodcastsPageState extends ConsumerState<PodcastsPage>
   }
 
   Widget _episodes() {
-    final provider = podcastEpisodesProvider((
-      filter: _filter,
-      limit: _limit + 1,
-    ));
-    final episodes = ref.watch(provider);
+    provider(int limit) =>
+        podcastEpisodesProvider((filter: _filter, limit: limit + 1));
+    final (episodes, loadingMore) = watchContentPage(ref, _limit, provider);
+    final visibleLimit = loadingMore ? _limit - contentPageSize : _limit;
     return RefreshIndicator(
       onRefresh: () => refreshAllFeeds(context, ref),
       child: CustomScrollView(
@@ -155,7 +154,7 @@ class _PodcastsPageState extends ConsumerState<PodcastsPage>
                 ],
                 onChanged: (value) => setState(() {
                   _filter = value;
-                  _limit = _pageSize;
+                  _limit = contentPageSize;
                 }),
               ),
             ),
@@ -188,7 +187,7 @@ class _PodcastsPageState extends ConsumerState<PodcastsPage>
                   )
                 : StableSliverList(
                     key: ValueKey(_filter),
-                    items: items.take(_limit).toList(growable: false),
+                    items: items.take(visibleLimit).toList(growable: false),
                     itemId: (item) => item.id,
                     itemBuilder: (context, item) => EpisodeTile(item),
                   ),
@@ -201,16 +200,18 @@ class _PodcastsPageState extends ConsumerState<PodcastsPage>
             error: (error, _) => SliverToBoxAdapter(
               child: ErrorView(
                 friendlyError(error),
-                onRetry: () => ref.invalidate(provider),
+                onRetry: () => ref.invalidate(provider(_limit)),
               ),
             ),
           ),
-          if ((episodes.value?.length ?? 0) > _limit)
+          if ((episodes.value?.length ?? 0) > visibleLimit)
             SliverToBoxAdapter(
               child: Padding(
                 padding: const EdgeInsets.all(AppSpacing.lg),
                 child: TextButton.icon(
-                  onPressed: () => setState(() => _limit += _pageSize),
+                  onPressed: loadingMore
+                      ? null
+                      : () => setState(() => _limit += contentPageSize),
                   icon: const Icon(Icons.expand_more_rounded),
                   label: const Text('Load more'),
                 ),

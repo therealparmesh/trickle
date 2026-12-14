@@ -39,7 +39,6 @@ dependencies:
   path: 1.9.1
   path_provider: 2.1.6
   positioned_sliver_list: 0.2.4
-  reader_mode: 0.2.3
   share_plus: 13.3.1
   storage_space: 1.4.0
   url_launcher: 6.3.2
@@ -85,7 +84,8 @@ flutter:
     - assets/brand/trickle-launch.png
     - assets/fonts/OFL-ChakraPetch.txt
     - assets/fonts/OFL-SpaceGrotesk.txt
-    - assets/licenses/reader_mode.txt
+    - assets/licenses/readability.txt
+    - assets/reader/readability.min.js
   fonts:
     - family: SpaceGrotesk
       fonts:

@@ -11,9 +11,9 @@ import '../playback_presentation.dart';
 import '../sharing.dart';
 import '../widgets/common.dart';
 import '../widgets/design_system.dart';
-import '../widgets/episode_actions_button.dart';
 import '../widgets/episode_playback_button.dart';
 import '../widgets/episode_show_notes.dart';
+import '../widgets/item_header_actions.dart';
 
 final class EpisodePage extends ConsumerWidget {
   const EpisodePage({required this.episodeId, super.key});
@@ -27,22 +27,48 @@ final class EpisodePage extends ConsumerWidget {
     final feed = value == null
         ? null
         : ref.watch(feedProvider(value.feedId)).value;
+    final progress = value == null
+        ? null
+        : ref.watch(episodeProgressProvider(value.id)).value;
+    final download = value == null
+        ? null
+        : ref.watch(downloadForEpisodeProvider(value.id));
+    final played =
+        value != null &&
+        episodeListeningState(value, progress) == EpisodeListeningState.played;
     return Scaffold(
       appBar: AppBar(
         title: const PageTitle('Episode'),
-        actions: [
-          IconButton(
-            tooltip: 'Share episode',
-            onPressed: value == null
-                ? null
-                : () => runUiAction(
-                    context,
-                    () => shareEpisode(context, value, feed),
-                  ),
-            icon: const Icon(Icons.share_rounded),
-          ),
-          if (value != null) EpisodeActionsButton(episode: value),
-        ],
+        actions: buildItemHeaderActions(
+          context,
+          accent: AppConstants.cyan,
+          overflowTooltip: 'Episode actions',
+          saved: value?.starred ?? false,
+          onToggleSaved: value == null
+              ? null
+              : () =>
+                    performEpisodeAction(ref, value, EpisodeAction.toggleSaved),
+          completed: played,
+          markCompleteLabel: 'Mark played',
+          markIncompleteLabel: 'Mark unplayed',
+          onToggleCompleted: value == null
+              ? null
+              : () => performEpisodeAction(
+                  ref,
+                  value,
+                  EpisodeAction.togglePlayed,
+                ),
+          onShare: episodeShareAction(ref, value),
+          extraActions: [
+            if (value != null)
+              for (final item in episodeMenuActions(download))
+                (
+                  label: item.label,
+                  onSelected: () =>
+                      performEpisodeAction(ref, value, item.action),
+                ),
+          ],
+        ),
       ),
       body: AppBackdrop(
         child: episode.when(
@@ -89,10 +115,6 @@ class _EpisodeBodyState extends ConsumerState<_EpisodeBody> {
     final progress = ref.watch(episodeProgressProvider(episode.id)).value;
     final listeningState = episodeListeningState(episode, progress);
     final progressFraction = episodeProgressFraction(episode, progress);
-    final showNotes = ref.watch(episodeShowNotesProvider(episode.id));
-    final secret = feed?.isPrivate == true
-        ? ref.watch(privateFeedSecretProvider(feed!.id)).value
-        : null;
     final metadata = [
       itemTimestamp(episode.publishedAt),
       compactDuration(episode.durationMs),
@@ -214,30 +236,12 @@ class _EpisodeBodyState extends ConsumerState<_EpisodeBody> {
                 busy: _busyActions.contains(downloadAction.action),
                 onPressed: () => _action(context, ref, downloadAction.action),
               ),
-              _ActionButton(
-                icon: episode.starred
-                    ? Icons.bookmark_rounded
-                    : Icons.bookmark_border_rounded,
-                label: episode.starred ? 'Saved' : 'Save',
-                selected: episode.starred,
-                busy: _busyActions.contains(EpisodeAction.toggleSaved),
-                onPressed: () =>
-                    _action(context, ref, EpisodeAction.toggleSaved),
-              ),
             ],
           ),
           const SizedBox(height: AppSpacing.xxl),
           Text('Show notes', style: Theme.of(context).textTheme.titleLarge),
           const SizedBox(height: AppSpacing.md),
-          EpisodeShowNotes(
-            value: showNotes,
-            onRetry: () => ref.invalidate(episodeShowNotesProvider(episode.id)),
-            privateSecret: secret,
-            allowRemoteImages:
-                feed != null && (!feed.isPrivate || secret != null),
-            leadingTitleToOmit: episode.title,
-            scale: 0.95,
-          ),
+          EpisodeShowNotes(episodeId: episode.id, scale: 0.95),
         ],
       ),
     );
@@ -265,24 +269,19 @@ final class _ActionButton extends StatelessWidget {
     required this.icon,
     required this.label,
     required this.onPressed,
-    this.selected = false,
     this.busy = false,
   });
 
   final IconData icon;
   final String label;
   final VoidCallback onPressed;
-  final bool selected;
   final bool busy;
 
   @override
   Widget build(BuildContext context) {
     return OutlinedButton.icon(
       style: OutlinedButton.styleFrom(
-        foregroundColor: selected ? AppConstants.acid : null,
-        side: BorderSide(
-          color: selected ? AppConstants.acid : AppConstants.hairline,
-        ),
+        side: const BorderSide(color: AppConstants.hairline),
       ),
       onPressed: busy ? null : onPressed,
       icon: busy

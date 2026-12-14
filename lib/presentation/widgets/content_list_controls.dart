@@ -1,26 +1,43 @@
 import 'dart:async';
 
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/constants.dart';
 import '../../core/content_filters.dart';
 import 'common.dart';
 
+const contentPageSize = 100;
+
+/// Keep the current rows mounted until the larger query emits its first result.
+/// Both queries use the same filters, so changing filters never shows old rows.
+(AsyncValue<List<T>>, bool loadingMore) watchContentPage<T>(
+  WidgetRef ref,
+  int limit,
+  StreamProvider<List<T>> Function(int) query,
+) {
+  final page = ref.watch(query(limit));
+  if (!page.hasValue && page.isLoading && limit > contentPageSize) {
+    final previous = ref.watch(query(limit - contentPageSize));
+    if (previous.hasValue) return (previous, true);
+  }
+  return (page, false);
+}
+
 final class ContentListController {
   ContentListController(this._onChanged);
 
-  static const _pageSize = 100;
   final VoidCallback _onChanged;
   final search = TextEditingController();
   Timer? _debounce;
   String _query = '';
-  int _limit = _pageSize;
+  int _limit = contentPageSize;
 
   String get query => _query;
   int get limit => _limit;
 
-  void resetPage() => _limit = _pageSize;
-  void loadMore() => _limit += _pageSize;
+  void resetPage() => _limit = contentPageSize;
+  void loadMore() => _limit += contentPageSize;
 
   void scheduleSearch(String value) {
     _debounce?.cancel();
@@ -72,31 +89,37 @@ final class ContentListControls<T extends Object> extends StatelessWidget {
       options: filterOptions,
       onChanged: onFilterChanged,
     );
-    final sortButton = PopupMenuButton<ContentSort>(
-      tooltip: 'Sort items',
-      initialValue: sort,
-      onSelected: onSortChanged,
-      itemBuilder: (_) => const [
-        PopupMenuItem(value: ContentSort.newest, child: Text('Newest first')),
-        PopupMenuItem(value: ContentSort.oldest, child: Text('Oldest first')),
+    final sortButton = MenuAnchor(
+      consumeOutsideTap: true,
+      menuChildren: [
+        for (final order in ContentSort.values)
+          MenuItemButton(
+            onPressed: () => onSortChanged(order),
+            trailingIcon: order == sort
+                ? const Icon(Icons.check_rounded)
+                : null,
+            child: Text(
+              order == ContentSort.newest ? 'Newest first' : 'Oldest first',
+            ),
+          ),
       ],
-      child: ExcludeSemantics(
-        child: IgnorePointer(
-          child: OutlinedButton.icon(
-            onPressed: () {},
-            style: OutlinedButton.styleFrom(
-              minimumSize: Size(
-                AppSizes.control,
-                filterOptions.length > 3 ? AppSizes.field : AppSizes.control,
-              ),
-              foregroundColor: accent,
-              side: BorderSide(color: accent.withValues(alpha: 0.45)),
+      builder: (context, controller, _) => Tooltip(
+        message: 'Sort items',
+        child: OutlinedButton.icon(
+          onPressed: () =>
+              controller.isOpen ? controller.close() : controller.open(),
+          style: OutlinedButton.styleFrom(
+            minimumSize: Size(
+              AppSizes.control,
+              filterOptions.length > 3 ? AppSizes.field : AppSizes.control,
             ),
-            icon: const Icon(Icons.swap_vert_rounded),
-            label: Text(
-              sort == ContentSort.newest ? 'Newest' : 'Oldest',
-              maxLines: 1,
-            ),
+            foregroundColor: accent,
+            side: BorderSide(color: accent.withValues(alpha: 0.45)),
+          ),
+          icon: const Icon(Icons.swap_vert_rounded),
+          label: Text(
+            sort == ContentSort.newest ? 'Newest' : 'Oldest',
+            maxLines: 1,
           ),
         ),
       ),
@@ -114,24 +137,9 @@ final class ContentListControls<T extends Object> extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          SearchBar(
+          AppSearchBar(
             controller: searchController,
             hintText: searchHint,
-            leading: const Icon(Icons.search_rounded),
-            trailing: [
-              if (searchController.text.isNotEmpty)
-                IconButton(
-                  tooltip: 'Clear search',
-                  onPressed: () {
-                    searchController.clear();
-                    onSearchChanged('');
-                  },
-                  icon: const Icon(Icons.close_rounded),
-                ),
-            ],
-            textCapitalization: TextCapitalization.none,
-            smartDashesType: SmartDashesType.disabled,
-            smartQuotesType: SmartQuotesType.disabled,
             onChanged: onSearchChanged,
           ),
           const SizedBox(height: AppSpacing.sm),

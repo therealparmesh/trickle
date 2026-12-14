@@ -127,6 +127,10 @@ void main() {
       'https://example.test/feed.xml',
     );
     expect(
+      feedInputFromSharedText('Read (https://example.test/feed_(private)).'),
+      'https://example.test/feed_(private)',
+    );
+    expect(
       feedInputFromSharedText(
         'Profile nprofile1qqsp9z7s4s2z7s4s2z7s4s2z7s4s2z7s4s2z7s4s2z7s4s2z7s4s2z7',
       ),

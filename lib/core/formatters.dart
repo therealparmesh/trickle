@@ -8,6 +8,14 @@ String plainText(String? html) {
       .trim();
 }
 
+String? contentWarningLabel(String? warning) {
+  final text = warning?.trim();
+  return text == null || text.isEmpty ? null : 'Content warning: $text';
+}
+
+String formatCount(int count, String noun) =>
+    '$count $noun${count == 1 ? '' : 's'}';
+
 String formatDuration(Duration duration) {
   final seconds = duration.inSeconds.clamp(0, 1 << 31);
   final hours = seconds ~/ 3600;

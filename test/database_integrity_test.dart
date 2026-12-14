@@ -385,12 +385,6 @@ void main() {
         'INSERT INTO search_index SELECT entity_id,kind,title,body,feed_title FROM search_documents',
       );
       await database.customStatement('DROP TABLE search_documents');
-      await database.customStatement(
-        'ALTER TABLE articles DROP COLUMN reader_html',
-      );
-      await database.customStatement(
-        'ALTER TABLE articles DROP COLUMN reader_fetched_at',
-      );
       await database.close();
       _removeRefreshIdentitySchema(underlying);
       underlying.userVersion = 5;
@@ -405,8 +399,6 @@ void main() {
       expect(article?.starred, isTrue);
       expect(article?.readAt, isNotNull);
       expect(article?.contentHtml, '<p>Offline content</p>');
-      expect(article?.readerHtml, isNull);
-      expect(article?.readerFetchedAt, isNull);
       await database.customStatement(
         "DELETE FROM search_documents WHERE kind='article' AND entity_id='article'",
       );
@@ -414,6 +406,82 @@ void main() {
       expect((await database.articleById('article'))?.starred, isTrue);
     },
   );
+
+  test('schema v14 upgrade drops legacy reader cache columns and text-scale setting', () async {
+    await database.close();
+    final underlying = sqlite3.openInMemory();
+    addTearDown(underlying.close);
+    database = AppDatabase.forTesting(
+      NativeDatabase.opened(underlying, closeUnderlyingOnClose: false),
+    );
+    final now = DateTime.utc(2026, 8, 20);
+    await database
+        .into(database.feeds)
+        .insert(
+          FeedsCompanion.insert(
+            id: 'feed',
+            title: 'Signal',
+            feedUrl: 'https://example.test/feed.xml',
+            kind: Value(FeedKind.reader.index),
+            createdAt: now,
+            updatedAt: now,
+          ),
+        );
+    await database
+        .into(database.articles)
+        .insert(
+          ArticlesCompanion.insert(
+            id: 'article',
+            feedId: 'feed',
+            title: 'Saved item',
+            contentHtml: const Value('<p>Feed body</p>'),
+            discoveredAt: now,
+            starred: const Value(true),
+          ),
+        );
+    await database
+        .into(database.appSettings)
+        .insert(
+          AppSettingsCompanion.insert(
+            key: 'reader_text_scale',
+            value: '130',
+            updatedAt: now,
+          ),
+        );
+    await database.indexSearchItem(
+      entityId: 'article',
+      kind: 'article',
+      title: 'Saved item',
+      body: 'Old cache',
+      feedTitle: 'Signal',
+    );
+    await database.close();
+
+    underlying.execute('ALTER TABLE articles ADD COLUMN reader_html TEXT');
+    underlying.execute(
+      'ALTER TABLE articles ADD COLUMN reader_fetched_at INTEGER',
+    );
+    underlying.execute(
+      "UPDATE articles SET reader_html = '<p>Old cache</p>', reader_fetched_at = 100",
+    );
+    underlying.userVersion = 14;
+
+    database = AppDatabase.forTesting(
+      NativeDatabase.opened(underlying, closeUnderlyingOnClose: false),
+    );
+    final article = await database.articleById('article');
+    expect(article?.starred, isTrue);
+    expect(article?.contentHtml, '<p>Feed body</p>');
+    expect(await database.search('cache'), isEmpty);
+    expect((await database.search('body')).single.entityId, 'article');
+    final columns = underlying
+        .select('PRAGMA table_info(articles)')
+        .map((row) => row['name'])
+        .toSet();
+    expect(columns, isNot(contains('reader_html')));
+    expect(columns, isNot(contains('reader_fetched_at')));
+    expect(await database.select(database.appSettings).get(), isEmpty);
+  });
 
   test(
     'article queries combine category, state, search, and sorting',
@@ -1091,12 +1159,6 @@ void main() {
             ..where((row) => row.id.equals('podcast')))
           .write(const FeedsCompanion(autoQueue: Value(true)));
       await database.customStatement('DROP TABLE pending_queue_adds');
-      await database.customStatement(
-        'ALTER TABLE articles DROP COLUMN reader_html',
-      );
-      await database.customStatement(
-        'ALTER TABLE articles DROP COLUMN reader_fetched_at',
-      );
       await database.close();
       _removeRefreshIdentitySchema(underlying);
       underlying.userVersion = 4;
@@ -1139,12 +1201,6 @@ void main() {
           ),
         );
     await database.customStatement('ALTER TABLE feeds DROP COLUMN category');
-    await database.customStatement(
-      'ALTER TABLE articles DROP COLUMN reader_html',
-    );
-    await database.customStatement(
-      'ALTER TABLE articles DROP COLUMN reader_fetched_at',
-    );
     await database.close();
     _removeRefreshIdentitySchema(underlying);
     underlying.userVersion = 3;
@@ -1251,12 +1307,6 @@ void main() {
     );
     await database.customStatement(
       'CREATE INDEX idx_feeds_last_refresh ON feeds(last_refresh)',
-    );
-    await database.customStatement(
-      'ALTER TABLE articles DROP COLUMN reader_html',
-    );
-    await database.customStatement(
-      'ALTER TABLE articles DROP COLUMN reader_fetched_at',
     );
     await database.close();
     _removeRefreshIdentitySchema(underlying);

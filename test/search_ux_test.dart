@@ -316,7 +316,7 @@ void main() {
     },
   );
 
-  testWidgets('capitalization-only edits keep catalog results stable', (
+  testWidgets('catalog keeps results only for equivalent queries', (
     tester,
   ) async {
     final database = AppDatabase.forTesting(NativeDatabase.memory());
@@ -369,6 +369,15 @@ void main() {
     expect(find.text('Searching'), findsNothing);
     await tester.pump(const Duration(milliseconds: 500));
     expect(adapter.requests, 1);
+
+    await tester.enterText(find.byType(EditableText), 'other');
+    await tester.pump();
+    expect(find.text('Explicit Signal'), findsNothing);
+    await tester.enterText(find.byType(EditableText), ' ');
+    await tester.pump();
+    await tester.tap(find.byTooltip('Clear search'));
+    await tester.pump();
+    expect(find.byTooltip('Clear search'), findsNothing);
 
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pump(const Duration(milliseconds: 1));

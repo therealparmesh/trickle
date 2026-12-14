@@ -652,15 +652,7 @@ void main() {
     final time = DateTime.utc(2026, 1, 1);
     await local
         .into(local.articles)
-        .insert(
-          item.copyWith(
-            id: 'split',
-            starred: true,
-            readAt: Value(time),
-            readerHtml: const Value('Offline text'),
-            readerFetchedAt: Value(time),
-          ),
-        );
+        .insert(item.copyWith(id: 'split', starred: true, readAt: Value(time)));
     await transfer(local, other);
     await mergeLegacyDuplicates(local, store);
     for (final db in [local, other]) {
@@ -668,8 +660,6 @@ void main() {
       final merged = await db.select(db.articles).getSingle();
       expect(merged.readAt?.toUtc(), time);
       expect(merged.starred, isTrue);
-      expect(merged.readerHtml, 'Offline text');
-      expect((await db.search('Offline')).single.entityId, merged.id);
     }
     await feeds(local).markArticleRead(item.id, read: false);
     await transfer(other, local);
