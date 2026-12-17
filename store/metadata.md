@@ -6,8 +6,8 @@
 - On-device name: trickle
 - Apple ID: 6792352845
 - Bundle ID: com.parmscript.trickle
-- Version: 1.4.0
-- Build: 88
+- Version: 1.4.1
+- Build: 92
 
 ## Name
 
@@ -47,7 +47,8 @@ Feeds
 • Read RSS, Atom, and JSON Feed
 • Follow public YouTube channels and playlists
 • Follow verified posts from Nostr profiles
-• Read articles in an embedded web view with a reader view toggle
+• Switch between reader view and the live web page
+• Keep articles you open in reader view for offline reading by saving them
 • Save episodes, articles, videos, and posts
 • Search, filter, and sort a source or category
 • Group non-podcast sources into categories
@@ -99,11 +100,13 @@ The checked-in 1320×2868 iPhone images use the original fictional fixtures. Fol
 - Distribution: Public App Store
 - Release option: Automatically release after App Review approval
 
-## Version 1.4.0 release notes
+## Version 1.4.1 release notes
 
-Web articles now open in an embedded web view with reader view turned on by default. Switch between reader view and the live web page in one tap without reloading, and view non-article pages directly when reader view does not apply.
+Open an article in reader view and save it to keep a copy for offline reading. If a page won’t load, trickle tries your last readable copy, then any text from the feed.
 
-Feed items and podcast episodes now share consistent header controls for sharing links, saving, and marking items read or played. Sharing sends just the public URL, and tapping Back always returns straight to your list.
+Choose View feed content from the article menu to read the feed’s text without leaving the page.
+
+Ordinary links in private feeds now use the same reader view as other links. Feed sign-in details stay out of the embedded browser.
 
 ## Privacy declarations
 

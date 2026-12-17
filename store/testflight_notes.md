@@ -2,15 +2,15 @@
 
 ## What's new
 
-Open several web articles, including news sites and short social posts. Readable articles should open in reader view by default and switch immediately to the live web page when you tap the reader icon in the header; non-article pages should stay on the live web page with the reader toggle disabled.
+Open ordinary web links in public and private feeds. Save an article you opened in reader view. Restart offline, open it again and look for Offline copy. Reconnect and tap Retry loading page. If no copy is available, check that the feed text still appears when supplied.
 
-Tap a link inside an article to verify the bottom web navigation bar appears, then tap Back in the top-left header to confirm it returns immediately to the feed list. Compare the header actions on an article and a podcast episode: Share link (URL only, disabled on private feeds), Save, and Mark read or played should appear in the same order. Check YouTube playback and Nostr posts. Keep an episode open during a feed refresh and verify that updated show notes and their links appear without reopening it.
+Open a subscriber article with a normal link. Choose View feed content from the article menu, then Return to page without reloading. Try a same-site article with a saved feed sign-in. If access is denied, check for feed text and Open in browser. A protected PDF should open only on request. Restore a password-protected feed and verify stored text is readable before reconnecting with Update private access.
 
 ## What to test
 
 Please test the combined podcast and feed flow:
 
-- Open a PDF link and verify iOS displays it inline with the reader toggle disabled while Android opens it in the browser. Close Now playing and confirm any selected glitch waits for the underlying screen to settle.
+- Open an ordinary PDF link and verify iOS displays it inline while Android opens it in the browser. Close Now playing and confirm any selected glitch waits for the underlying screen to settle.
 - Check spacing above and below Home's section actions, with populated and empty lists and at large text sizes; rows should stay aligned and readable
 - Check artwork in Podcasts, podcast details, and episode lists, including existing subscriptions whose image servers use a generic binary content type
 - Cold-launch trickle, use Library shortcuts to open Podcasts or Feeds, open Search or Settings, and open podcast, feed, and episode details; roughly one in four navigations should use a brief full-surface signal glitch. It must settle cleanly without persistent lines, duplicate controls, state resets, or delayed interaction; retries and background/resume must not reroll the choice

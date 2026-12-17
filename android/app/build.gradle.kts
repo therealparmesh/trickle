@@ -65,7 +65,7 @@ flutter {
 }
 
 dependencies {
-    implementation("androidx.core:core-ktx:1.19.1")
+    implementation("androidx.core:core-ktx:1.20.0")
     constraints {
         implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.11.1") {
             because("The older transitive lint checks cannot run on AGP 9.5")
