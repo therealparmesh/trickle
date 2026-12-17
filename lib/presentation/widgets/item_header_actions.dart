@@ -31,8 +31,9 @@ List<Widget> buildItemHeaderActions(
     IconData icon,
     AsyncCallback? action, {
     Color? color,
+    bool inMenu = false,
   }) {
-    if (compact) {
+    if (compact || inMenu) {
       entries.add(
         PopupMenuItem(
           value: action,
@@ -76,6 +77,11 @@ List<Widget> buildItemHeaderActions(
     completed ? markIncompleteLabel : markCompleteLabel,
     completed ? Icons.check_circle_rounded : Icons.check_circle_outline_rounded,
     onToggleCompleted,
+    // Keep room for the title when the reader and overflow menu are both visible.
+    inMenu:
+        onToggleReader != null &&
+        extraActions.isNotEmpty &&
+        MediaQuery.sizeOf(context).width < 408,
     color: completed ? accent : null,
   );
   if (extraActions.isNotEmpty) {

@@ -13,6 +13,7 @@ import '../core/content_filters.dart';
 import '../core/feed_category.dart';
 import '../data/database/app_database.dart';
 import '../data/network/safe_network_client.dart';
+import '../data/repositories/article_cache.dart';
 import '../data/repositories/article_repository.dart';
 import '../data/repositories/feed_repository.dart';
 import '../data/repositories/nostr_repository.dart';
@@ -315,13 +316,22 @@ final articleAttachmentsProvider = StreamProvider.autoDispose
     .family<List<ArticleAttachment>, String>(
       (ref, id) => ref.watch(databaseProvider).watchArticleAttachments(id),
     );
+final cachedArticleProvider = FutureProvider.autoDispose
+    .family<String?, ArticleSource>(
+      (ref, source) => ref.watch(articleRepositoryProvider).cache.read(source),
+    );
+final signedInArticleProvider = FutureProvider.autoDispose
+    .family<ReaderCopy?, (ArticleSource, PrivateFeedSecret)>(
+      (ref, target) => ref
+          .watch(articleRepositoryProvider)
+          .signedInArticle(target.$1, target.$2),
+    );
 final articlePreviewImageProvider = FutureProvider.autoDispose
-    .family<String?, ({String id, String? url})>((ref, source) async {
-      final repository = ref.watch(articleRepositoryProvider);
-      final lease = repository.retainPreview(source.id);
-      ref.onDispose(lease.cancel);
-      return repository.previewImageById(source.id, lease: lease);
-    });
+    .family<String?, PreviewSource>(
+      (ref, source) => ref
+          .watch(articleRepositoryProvider)
+          .previewImage(source, canceled: () => !ref.mounted),
+    );
 final _downloadsByEpisodeProvider = Provider<Map<String, MediaDownload>>((ref) {
   final downloads =
       ref.watch(downloadsProvider).value ?? const <MediaDownload>[];

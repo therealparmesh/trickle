@@ -7,10 +7,14 @@ import 'package:html/dom.dart';
 import 'package:html/parser.dart' as html_parser;
 
 import '../../core/constants.dart';
+import '../../core/errors.dart';
 import '../../core/url_identity.dart';
 import '../database/app_database.dart';
 import '../network/safe_network_client.dart';
 import '../security/private_feed_store.dart';
+import 'article_cache.dart';
+
+typedef ReaderCopy = ({String html, bool offline});
 
 final class ExtractedArticle {
   const ExtractedArticle({required this.html, required this.text});
@@ -21,26 +25,22 @@ final class ExtractedArticle {
 
 const _htmlAccept = {'Accept': 'text/html, application/xhtml+xml, */*;q=0.1'};
 
-final class PreviewLease {
-  PreviewLease(this._release);
-
-  void Function()? _release;
-
-  void cancel() {
-    _release?.call();
-    _release = null;
-  }
-}
+typedef PreviewSource = ({String id, String? url, String? credentialRef});
 
 final class ArticleRepository {
-  ArticleRepository(this._database, this._network, this._privateFeeds);
+  ArticleRepository(
+    this._database,
+    this._network,
+    this._privateFeeds, {
+    ArticleFiles files = const ArticleFiles(),
+  }) : cache = ArticleCache(_database, files);
+
+  final ArticleCache cache;
 
   final AppDatabase _database;
   final SafeNetworkClient _network;
   final PrivateFeedStore _privateFeeds;
-  final Map<(String, String), Future<String?>> _previewRequests = {};
-  final Map<String, Set<Object>> _previewInterest = {};
-  final Set<String> _previewMisses = {};
+  final Set<(String, String?)> _previewMisses = {};
   final Queue<Completer<void>> _previewWaiters = Queue();
   int _activePreviewLoads = 0;
 
@@ -48,60 +48,32 @@ final class ArticleRepository {
     await (_database.update(_database.articles)
           ..where((row) => row.id.equals(articleId)))
         .write(ArticlesCompanion(starred: Value(saved)));
+    if (saved) await cache.retainSaved(articleId);
   }
 
-  /// Keep a pending preview alive while at least one row needs it.
-  PreviewLease retainPreview(String articleId) {
-    final token = Object();
-    (_previewInterest[articleId] ??= {}).add(token);
-    return PreviewLease(() {
-      final interest = _previewInterest[articleId];
-      interest?.remove(token);
-      if (interest?.isEmpty == true) _previewInterest.remove(articleId);
-    });
-  }
-
-  /// Share concurrent requests for an item and fetch at most two pages at once.
-  Future<String?> previewImageById(
-    String articleId, {
-    PreviewLease? lease,
+  /// Riverpod shares requests by source. Recheck access after waiting for a slot.
+  Future<String?> previewImage(
+    PreviewSource source, {
+    required bool Function() canceled,
   }) async {
-    final stored = await _database.articleById(articleId);
-    if (stored == null) return null;
-    if (stored.imageUrl?.trim().isNotEmpty == true) {
-      return stored.imageUrl!.trim();
-    }
-    final key = (stored.id, stored.canonicalUrl ?? '');
-    final existing = _previewRequests[key];
-    if (existing != null) return existing;
-    final request = _discoverPreviewImage(
-      stored,
-      lease == null
-          ? null
-          : () => _previewInterest[stored.id]?.isNotEmpty != true,
-    );
-    _previewRequests[key] = request;
-    try {
-      return await request;
-    } finally {
-      if (identical(_previewRequests[key], request)) {
-        final _ = _previewRequests.remove(key);
-      }
-    }
-  }
-
-  Future<String?> _discoverPreviewImage(
-    Article article,
-    bool Function()? canceled,
-  ) async {
     await _acquirePreviewSlot();
     try {
-      if (canceled?.call() == true) return null;
+      if (canceled()) return null;
+      final article = await _database.articleById(source.id);
+      if (article == null || article.canonicalUrl != source.url) return null;
       final feed = await _database.feedById(article.feedId);
-      if (feed == null) return null;
+      if (feed == null ||
+          feed.credentialRef != source.credentialRef ||
+          (feed.isPrivate && feed.credentialRef == null)) {
+        return null;
+      }
+      if (article.imageUrl?.trim().isNotEmpty == true) {
+        return article.imageUrl!.trim();
+      }
       final secret = feed.isPrivate
-          ? await _privateFeeds.read(feed.credentialRef ?? '')
+          ? await _privateFeeds.read(feed.credentialRef!)
           : null;
+      if (feed.isPrivate && secret == null) return null;
       final baseUrl =
           article.canonicalUrl ??
           secret?.url.toString() ??
@@ -116,18 +88,23 @@ final class ArticleRepository {
             )).timeout(AppConstants.shortOperationTimeout);
       if (image == null) {
         final pageUrl = article.canonicalUrl;
-        if (pageUrl == null || _previewMisses.contains(pageUrl)) return null;
+        if (pageUrl == null) return null;
+        final key = (pageUrl, feed.credentialRef);
+        if (_previewMisses.contains(key)) return null;
         final uri = Uri.tryParse(pageUrl);
-        if (uri == null) return null;
+        if (uri == null || articleAccess(uri, secret) != ArticleAccess.web) {
+          return null;
+        }
+        if (canceled()) return null;
         final document = await _network.get(
           uri,
-          headers: _articleHeaders(uri, secret),
+          headers: _htmlAccept,
           maxBytes: AppConstants.discoveryLimitBytes,
           totalTimeout: AppConstants.interactiveRequestTimeout,
           readBody: _isHtmlContentType,
         );
         if (!_isHtmlContentType(document.header('content-type'))) {
-          _rememberPreviewMiss(pageUrl);
+          _rememberPreviewMiss(key);
           return null;
         }
         image = await compute(_extractPreviewImage, (
@@ -135,22 +112,28 @@ final class ArticleRepository {
           document.url.toString(),
         )).timeout(AppConstants.shortOperationTimeout);
         if (image == null) {
-          _rememberPreviewMiss(pageUrl);
+          _rememberPreviewMiss(key);
           return null;
         }
       }
-      if (canceled?.call() == true) return null;
+      if (canceled()) return null;
+      // A discovered private image URL can itself grant access. Keep it
+      // scoped to the current credential, out of the shared article row.
+      if (feed.isPrivate) return image;
+      final publicFeed = _database.selectOnly(_database.feeds)
+        ..addColumns([_database.feeds.id])
+        ..where(_database.feeds.isPrivate.equals(false));
       final updated =
           await (_database.update(_database.articles)..where(
                 (row) =>
                     row.id.equals(article.id) &
+                    row.feedId.isInQuery(publicFeed) &
                     row.canonicalUrl.equalsNullable(article.canonicalUrl) &
                     row.contentHtml.equalsNullable(article.contentHtml) &
                     row.imageUrl.equalsNullable(article.imageUrl),
               ))
               .write(ArticlesCompanion(imageUrl: Value(image)));
-      if (updated > 0) return image;
-      return (await _database.articleById(article.id))?.imageUrl;
+      return updated > 0 ? image : null;
     } on Object {
       // Transient network failures may be retried if this item is shown again.
       return null;
@@ -159,8 +142,8 @@ final class ArticleRepository {
     }
   }
 
-  void _rememberPreviewMiss(String url) {
-    if (!_previewMisses.add(url)) return;
+  void _rememberPreviewMiss((String, String?) key) {
+    if (!_previewMisses.add(key)) return;
     if (_previewMisses.length > _maxRememberedPreviewMisses) {
       _previewMisses.remove(_previewMisses.first);
     }
@@ -184,9 +167,79 @@ final class ArticleRepository {
     }
   }
 
+  Future<ReaderCopy?> signedInArticle(
+    ArticleSource source,
+    PrivateFeedSecret secret,
+  ) async {
+    final link = Uri.parse(source.url);
+    if (articleAccess(link, secret) != ArticleAccess.signedIn) return null;
+    try {
+      final page = await _network.get(
+        link,
+        headers: {
+          ..._htmlAccept,
+          'Authorization': secret.headers['Authorization']!,
+        },
+        totalTimeout: AppConstants.interactiveRequestTimeout,
+        readBody: _isHtmlContentType,
+      );
+      if (page.bytes.isEmpty || !sameOrigin(page.url, link)) return null;
+      final html = await compute(_signedInHtml, page);
+      if (html == null) return null;
+      unawaited(cache.store(source, html));
+      return (html: html, offline: false);
+    } on NetworkException catch (error) {
+      if (error.statusCode == 401 || error.statusCode == 403) {
+        await cache.forget(source);
+        return null;
+      }
+      final html = await cache.read(source);
+      return html == null ? null : (html: html, offline: true);
+    } on Object {
+      return null;
+    }
+  }
+
   Future<ExtractedArticle> sanitizeContent(String source, [String? baseUrl]) {
     return compute(_sanitizeArticleInput, (source, baseUrl));
   }
+}
+
+// A private subscription can still link to ordinary public pages. Keep
+// signed links and pages on explicitly protected origins out of web loads.
+enum ArticleAccess { web, signedIn, external }
+
+ArticleAccess articleAccess(Uri link, PrivateFeedSecret? secret) {
+  if (link.userInfo.isNotEmpty || hasAccessParameters(link)) {
+    return ArticleAccess.external;
+  }
+  if (secret == null || !sameOrigin(link, secret.url)) return ArticleAccess.web;
+  if (secret.headers.isEmpty) {
+    return secret.url.hasQuery ? ArticleAccess.web : ArticleAccess.external;
+  }
+  if (link.scheme != 'https' ||
+      link.path.toLowerCase().endsWith('.pdf') ||
+      !secret.headers.containsKey('Authorization')) {
+    return ArticleAccess.external;
+  }
+  return ArticleAccess.signedIn;
+}
+
+// Only use article markup supplied by the authenticated server. Never run
+// the page's scripts or hand the response to the embedded browser.
+String? _signedInHtml(NetworkDocument page) {
+  final document = html_parser.parse(page.text);
+  final body =
+      document.querySelector('[itemprop="articleBody"]') ??
+      document.querySelector('article') ??
+      document.querySelector('main') ??
+      document.body;
+  if (body == null || body.querySelector('input[type="password"]') != null) {
+    return null;
+  }
+  final base = _documentBase(document, page.url);
+  final result = sanitizeArticleHtml(body.innerHtml, base.toString());
+  return result.text.isEmpty ? null : result.html;
 }
 
 ExtractedArticle _sanitizeArticleInput((String, String?) input) {
@@ -334,11 +387,6 @@ ExtractedArticle sanitizeArticleHtml(String source, [String? baseUrl]) {
   return ExtractedArticle(html: html, text: text);
 }
 
-Map<String, String> _articleHeaders(Uri uri, PrivateFeedSecret? secret) =>
-    secret != null && sameOrigin(uri, secret.url)
-    ? {..._htmlAccept, ...secret.headers}
-    : _htmlAccept;
-
 bool _isHtmlContentType(String? header) {
   final contentType = header?.split(';').first.trim().toLowerCase() ?? '';
   return contentType.isEmpty ||
@@ -410,10 +458,17 @@ Uri? _safeWebUri(String raw, Uri? base) {
   try {
     var uri = base?.resolve(raw) ?? Uri.parse(raw);
     if (uri.scheme == 'http') uri = uri.replace(scheme: 'https');
-    return uri.scheme == 'https' && uri.host.isNotEmpty ? uri : null;
+    return uri.scheme == 'https' && uri.host.isNotEmpty && uri.userInfo.isEmpty
+        ? uri
+        : null;
   } on FormatException {
     return null;
   }
+}
+
+Uri _documentBase(Document document, Uri page) {
+  final href = document.querySelector('base')?.attributes['href'];
+  return href == null ? page : _safeWebUri(href, page) ?? page;
 }
 
 String? _extractPreviewImage((String, String) input) {
@@ -421,8 +476,7 @@ String? _extractPreviewImage((String, String) input) {
   final document = html_parser.parse(source);
   final page = Uri.tryParse(pageUrl);
   if (page == null) return null;
-  final baseHref = document.querySelector('base')?.attributes['href'];
-  final base = baseHref == null ? page : _safeWebUri(baseHref, page) ?? page;
+  final base = _documentBase(document, page);
 
   const metadataKeys = {
     'og:image:secure_url',

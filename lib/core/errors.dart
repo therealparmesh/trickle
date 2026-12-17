@@ -7,7 +7,8 @@ sealed class TrickleException implements Exception {
 }
 
 final class NetworkException extends TrickleException {
-  const NetworkException(super.message);
+  const NetworkException(super.message, {this.statusCode});
+  final int? statusCode;
 }
 
 final class UnsafeAddressException extends TrickleException {

@@ -46,6 +46,9 @@ bool sameOrigin(Uri left, Uri right) {
       left.port == right.port;
 }
 
+bool hasAccessParameters(Uri uri) =>
+    uri.queryParameters.keys.any(_looksLikeCredential);
+
 bool _looksLikeCredential(String key) {
   final compact = key.toLowerCase().replaceAll(RegExp(r'[^a-z0-9]'), '');
   return compact.contains('token') ||

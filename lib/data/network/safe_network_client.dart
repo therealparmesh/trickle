@@ -239,7 +239,10 @@ final class SafeNetworkClient {
           continue;
         }
         if (status < 200 || status >= 300) {
-          throw NetworkException('The server returned HTTP $status.');
+          throw NetworkException(
+            'The server returned HTTP $status.',
+            statusCode: status,
+          );
         }
         if (readBody?.call(flattenedHeaders['content-type']) == false) {
           return NetworkDocument(

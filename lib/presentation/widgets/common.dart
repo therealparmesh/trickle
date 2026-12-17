@@ -1260,16 +1260,6 @@ final class ArticleArtwork extends ConsumerWidget {
     final remoteImages = ref.watch(remoteImagesProvider).value ?? false;
     final articleUrl = article.imageUrl?.trim();
     final hasArticleUrl = articleUrl?.isNotEmpty == true;
-    final preview = remoteImages && !hasArticleUrl
-        ? ref
-              .watch(
-                articlePreviewImageProvider((
-                  id: article.id,
-                  url: article.canonicalUrl,
-                )),
-              )
-              .value
-        : null;
     final feed = ref.watch(feedSnapshotProvider(article.feedId));
     if (feed == null) {
       return Artwork(
@@ -1279,6 +1269,17 @@ final class ArticleArtwork extends ConsumerWidget {
         icon: Icons.article_outlined,
       );
     }
+    final preview = remoteImages && !hasArticleUrl
+        ? ref
+              .watch(
+                articlePreviewImageProvider((
+                  id: article.id,
+                  url: article.canonicalUrl,
+                  credentialRef: feed.credentialRef,
+                )),
+              )
+              .value
+        : null;
     return _SourceArtwork(
       feed: feed,
       urls: [hasArticleUrl ? articleUrl : preview, feed.imageUrl],
@@ -1388,9 +1389,10 @@ final class _SourceArtwork extends ConsumerWidget {
       fallback: fallback,
     );
     if (candidates.isEmpty) return placeholder();
-    final secret = feed.isPrivate
-        ? ref.watch(privateFeedSecretProvider(feed.id)).value
+    final access = feed.isPrivate
+        ? ref.watch(privateFeedSecretProvider(feed.id))
         : null;
+    final secret = access?.isLoading == true ? null : access?.asData?.value;
     if (feed.isPrivate && secret == null) {
       return Artwork(
         size: size,

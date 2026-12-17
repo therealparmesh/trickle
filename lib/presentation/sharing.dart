@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:share_plus/share_plus.dart';
 
 import '../app/app_providers.dart';
+import '../core/url_identity.dart';
 import '../data/database/app_database.dart';
 
 AsyncCallback? episodeShareAction(WidgetRef ref, Episode? episode) {
@@ -21,6 +22,7 @@ AsyncCallback? articleShareAction(
   if (article == null) return null;
   final feed = ref.watch(feedProvider(article.feedId)).value;
   final uri = currentUri ?? Uri.tryParse(article.canonicalUrl?.trim() ?? '');
+  if (uri != null && hasAccessParameters(uri)) return null;
   final url = uri?.scheme == 'nostr'
       ? uri.toString()
       : _publicWebUrl(uri?.toString());

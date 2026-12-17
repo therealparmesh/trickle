@@ -81,11 +81,19 @@ If the operating system stops an episode that was still playing, trickle tries o
 
 ### Reading and sharing
 
-Web articles open in reader view when trickle can find the article text. Tap the reader icon to switch between the article and the live web page. If the icon is disabled, use the live page. The **Remote images** setting controls images in reader view. The publisher controls images and scripts on the live page.
+Web links from both public and private feeds open in reader view when trickle can find the article text. Tap the reader icon to switch between the article and the live web page. If the icon is disabled, use the live page. The **Remote images** setting controls images in reader view. The publisher controls images and scripts on the live page.
 
-Use **Back** to return to your list. After following a link, use **Previous page** and **Next page** at the bottom to move between pages. **Share link** shares the current page’s URL. **Save** and **Mark read** always apply to the original feed item. On narrow screens or at larger text sizes, look for these actions in the menu at the top right. If a page fails to load, tap **Try again** or **Open in browser**.
+Use **Back** to return to your list. After following a link, use **Previous page** and **Next page** at the bottom to move between pages. **Share link** shares the current page’s URL. **Save** and **Mark read** always apply to the original feed item. On narrow screens or at larger text sizes, look for these actions in the menu at the top right.
 
-Sharing is disabled for private feeds and items without a public link. Saved web articles need a network connection to open. Nostr posts and feed items without a web link use the content stored on your device.
+If a page asks you to sign in, open the article menu and choose **View feed content**. This option appears when the feed includes text, which may be a summary or the full article. Tap **Return to page** to resume browsing.
+
+If the original page fails to load, trickle shows an **Offline copy** when available. Otherwise it shows any text or summary from the feed. Tap **Retry loading page** or **Try again** to reload the page. You can also choose **Open in browser**.
+
+To keep an article for offline reading, open it in reader view while online and tap **Save**. You can also save it first and open it later while connected. Saving alone does not download the page. Some pages can’t be copied, and images may need a connection. Unsaved copies can be cleared to free space. Offline copies stay on this device and aren’t included in ZIP backups.
+
+If a feed uses a saved password or bearer token, trickle tries that sign-in for articles on the same secure site. If the site denies access or trickle recognizes a private access link, it shows any available feed text and offers **Open in browser**. The website may ask you to sign in separately. To reconnect a feed after a restore, choose **Update private access** in feed settings.
+
+Sharing is disabled for private feeds, recognized access links and items without a public link. Nostr posts and items without a web link use stored content.
 
 ### Video feeds
 

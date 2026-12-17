@@ -396,7 +396,7 @@ class AppDatabase extends _$AppDatabase {
       );
 
   @override
-  int get schemaVersion => 15;
+  int get schemaVersion => 16;
 
   @override
   MigrationStrategy get migration => MigrationStrategy(
@@ -410,6 +410,7 @@ class AppDatabase extends _$AppDatabase {
       if (from < 1 || from >= schemaVersion || to != schemaVersion) {
         throw StateError('Unsupported database migration from $from to $to.');
       }
+      if (from == 15) return;
       if (from >= 7) {
         final articleColumns = (await customSelect(
           'PRAGMA table_info(articles)',
@@ -514,12 +515,40 @@ class AppDatabase extends _$AppDatabase {
     },
     beforeOpen: (details) async {
       await customStatement('PRAGMA foreign_keys = ON');
+      if (details.wasCreated || details.hadUpgrade) await _createSavedCopies();
       await customStatement(
         'PRAGMA busy_timeout = '
         '${AppConstants.databaseLockTimeout.inMilliseconds}',
       );
     },
   );
+
+  // Keep large page bodies out of article queries, search and ZIP exports.
+  Future<void> _createSavedCopies() async {
+    await customStatement('''
+      CREATE TABLE IF NOT EXISTS saved_article_copies (
+        article_id TEXT PRIMARY KEY REFERENCES articles(id) ON DELETE CASCADE,
+        cache_key TEXT NOT NULL,
+        html TEXT NOT NULL
+      )
+    ''');
+    await customStatement('''
+      CREATE TRIGGER IF NOT EXISTS discard_article_copy
+      AFTER UPDATE OF starred, canonical_url, feed_id ON articles
+      WHEN (OLD.starred AND NOT NEW.starred) OR OLD.canonical_url IS NOT NEW.canonical_url
+        OR OLD.feed_id != NEW.feed_id
+      BEGIN DELETE FROM saved_article_copies WHERE article_id = OLD.id; END
+    ''');
+    await customStatement('''
+      CREATE TRIGGER IF NOT EXISTS discard_feed_copies
+      AFTER UPDATE OF credential_ref, is_private ON feeds
+      WHEN OLD.credential_ref IS NOT NEW.credential_ref OR OLD.is_private != NEW.is_private
+      BEGIN
+        DELETE FROM saved_article_copies WHERE article_id IN
+          (SELECT id FROM articles WHERE feed_id = OLD.id);
+      END
+    ''');
+  }
 
   // Older readers also copied the extracted page into the search index.
   // Restore only those articles, keeping large libraries out of memory.

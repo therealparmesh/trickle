@@ -18,6 +18,7 @@ import '../../core/formatters.dart';
 import '../../core/url_identity.dart';
 import '../../core/youtube_support.dart';
 import '../../data/database/app_database.dart';
+import '../../data/repositories/article_cache.dart';
 import '../../data/repositories/article_repository.dart';
 import '../../data/security/private_feed_store.dart';
 import '../../features/video/video_session.dart';
@@ -58,16 +59,17 @@ class _ArticlePageState extends ConsumerState<ArticlePage> {
   static const _readerGraceDuration = Duration(seconds: 4);
   static String? _readabilityScript;
 
-  (String, int, String?)? _localSource;
+  (String, int, String, String?)? _localSource;
   Future<ExtractedArticle>? _localContent;
   String? _presentedVideoArticleId;
   Future<void> _readStateWrite = Future<void>.value();
   (String?, String)? _revealedContentWarning;
 
   WebViewController? _controller;
-  (Uri, PrivateFeedSecret?)? _loadedWebTarget;
+  ArticleSource? _loadedWebTarget;
   int _navigationGeneration = 0;
   int? _readerGeneration;
+  bool _viewingFeed = false;
   bool _readerPreferred = true;
   bool _readerUnavailable = false;
   bool _graceExpired = false;
@@ -78,6 +80,7 @@ class _ArticlePageState extends ConsumerState<ArticlePage> {
   bool _canGoBack = false;
   bool _canGoForward = false;
   Uri? _currentUri;
+  Uri? _initialDocument;
   String? _webError;
 
   @override
@@ -110,6 +113,7 @@ class _ArticlePageState extends ConsumerState<ArticlePage> {
     _controller = null;
     _loadedWebTarget = null;
     _navigationGeneration++;
+    _viewingFeed = false;
     _readerPreferred = true;
     _readerUnavailable = false;
     _graceExpired = false;
@@ -119,29 +123,61 @@ class _ArticlePageState extends ConsumerState<ArticlePage> {
     _canGoBack = false;
     _canGoForward = false;
     _currentUri = null;
+    _initialDocument = null;
     _webError = null;
   }
 
   @override
   Widget build(BuildContext context) {
     final article = ref.watch(articleProvider(widget.articleId));
-    final value = article.value;
+    final value = article.asData?.value;
     final feedState = value == null
         ? null
         : ref.watch(feedProvider(value.feedId));
-    final feed = feedState?.value;
-    final sourceUri = Uri.tryParse(value?.canonicalUrl ?? '');
+    final feed = feedState?.isLoading == true ? null : feedState?.asData?.value;
+    final link = Uri.tryParse(value?.canonicalUrl ?? '');
+    final sourceUri = link != null && link.userInfo.isEmpty ? link : null;
     final playbackUri = privacyYouTubePlaybackUri(sourceUri);
     final isNostr = sourceUri?.scheme == 'nostr';
     final isVideo =
         playbackUri != null || value?.mediaKind == ArticleMediaKind.video.index;
     final isWeb =
+        value != null &&
         playbackUri == null &&
         sourceUri != null &&
         (sourceUri.scheme == 'https' || sourceUri.scheme == 'http') &&
         sourceUri.host.isNotEmpty;
-    final externalPdf = isWeb && _externalPdf(sourceUri);
-    final readerAvailable = isWeb && !_readerUnavailable;
+    final access = feed != null && feed.isPrivate
+        ? ref.watch(privateFeedSecretProvider(feed.id))
+        : null;
+    final secret = access?.isLoading == true ? null : access?.asData?.value;
+    final canLoad =
+        isWeb && feed != null && (!feed.isPrivate || secret != null);
+    final mode = canLoad ? articleAccess(sourceUri, secret) : null;
+    final source = canLoad ? articleSource(value, feed) : null;
+    final signedInTarget =
+        source != null && secret != null && mode == ArticleAccess.signedIn
+        ? signedInArticleProvider((source, secret))
+        : null;
+    final signedIn = signedInTarget == null ? null : ref.watch(signedInTarget);
+    final signedInCopy = signedIn?.asData?.value;
+    final useWeb = canLoad && mode == ArticleAccess.web;
+    final externalPdf = useWeb && _externalPdf(sourceUri);
+    _syncWebTarget(useWeb ? source : null);
+    final webArticle = useWeb && !externalPdf;
+    final hasFeedText = value != null && _hasFeedText(value);
+    final failedPage =
+        _webError != null &&
+        !_canGoBack &&
+        (_initialDocument == null ||
+            _currentUri?.removeFragment() == _initialDocument);
+    final cached = failedPage && webArticle && source != null
+        ? ref.watch(cachedArticleProvider(source))
+        : null;
+    final offlineHtml = cached?.asData?.value;
+    final showFeed =
+        hasFeedText && (_viewingFeed || (failedPage && offlineHtml == null));
+    final browsing = webArticle && !showFeed && !failedPage;
     final pageTitle = playbackUri != null
         ? 'Video'
         : isNostr
@@ -164,13 +200,25 @@ class _ArticlePageState extends ConsumerState<ArticlePage> {
           onShare: articleShareAction(
             ref,
             value,
-            currentUri: isWeb && _loadedWebTarget?.$1 == sourceUri
-                ? _currentUri
-                : null,
+            currentUri: browsing ? _currentUri : null,
           ),
-          readerActive: _readerPreferred && readerAvailable,
-          readerAvailable: readerAvailable,
-          onToggleReader: isWeb && !externalPdf ? _toggleReaderMode : null,
+          readerActive: _readerPreferred && !_readerUnavailable,
+          readerAvailable: !_readerUnavailable,
+          onToggleReader: browsing ? _toggleReaderMode : null,
+          extraActions: [
+            if ((webArticle || signedInCopy != null) &&
+                hasFeedText &&
+                !showFeed)
+              (
+                label: 'View feed content',
+                onSelected: () async => setState(() => _viewingFeed = true),
+              ),
+            if (signedInCopy != null)
+              (
+                label: 'Open in browser',
+                onSelected: () => _openExternal(sourceUri!),
+              ),
+          ],
         ),
       ),
       body: AppBackdrop(
@@ -183,22 +231,88 @@ class _ArticlePageState extends ConsumerState<ArticlePage> {
                 message: 'This item is no longer on this device.',
               );
             }
-            if (sourceUri != null && playbackUri != null) {
-              _presentVideo(value, sourceUri, playbackUri);
+            if (link != null && link.userInfo.isNotEmpty) {
+              return _localArticleBody(
+                value,
+                feed,
+                null,
+                notice: const Text(
+                  'This link contains sign-in details and can’t be opened.',
+                ),
+              );
+            }
+            if (!isWeb && playbackUri == null) {
+              return _localArticleBody(value, feed, secret);
+            }
+            if (feedState?.isLoading == true || access?.isLoading == true) {
+              return const LoadingView();
+            }
+            if (feedState?.hasError == true) {
+              return ErrorView(
+                friendlyError(feedState!.error!),
+                onRetry: () => ref.invalidate(feedProvider(value.feedId)),
+              );
+            }
+            if (feed == null) {
+              return const ErrorView('This feed is no longer available.');
+            }
+            if (feed.isPrivate && secret == null) {
+              return _localArticleBody(
+                value,
+                feed,
+                null,
+                notice: _accessNotice(value, access!.hasError),
+              );
+            }
+            if (playbackUri != null) {
+              _presentVideo(value, sourceUri!, playbackUri);
               return _videoDetails(value, feed, sourceUri, playbackUri);
             }
-            if (isWeb) {
-              if (feedState?.isLoading == true) return const LoadingView();
-              if (feedState?.hasError == true) {
-                return ErrorView(
-                  friendlyError(feedState!.error!),
-                  onRetry: () => ref.invalidate(feedProvider(value.feedId)),
+            if (!useWeb) {
+              if (signedIn?.isLoading == true) return const LoadingView();
+              if (signedInCopy != null && !showFeed) {
+                return _articleText(
+                  value,
+                  feed,
+                  secret,
+                  signedInCopy.html,
+                  beforeContent: signedInCopy.offline
+                      ? _retryCopy(() => ref.invalidate(signedInTarget!))
+                      : null,
+                  storageKey: 'signed:${value.id}:${feed.credentialRef}',
                 );
               }
-              if (externalPdf) return _pdfBody(sourceUri);
-              return _webArticleBody(value, feed, sourceUri);
+              if (!hasFeedText) {
+                return EmptyState(
+                  icon: Icons.open_in_browser_rounded,
+                  title: 'Article link',
+                  message: 'This feed has no article text. You may need to sign in on the website.',
+                  action: 'Open in browser',
+                  onAction: () => _openExternal(sourceUri!),
+                );
+              }
+              return _localArticleBody(
+                value,
+                feed,
+                secret,
+                notice: signedInCopy != null
+                    ? _returnToPage()
+                    : _articleNotice(
+                        label: 'Open in browser',
+                        icon: Icons.open_in_browser_rounded,
+                        onPressed: () => _openExternal(sourceUri!),
+                      ),
+              );
             }
-            return _localArticleBody(value, feed);
+            if (externalPdf) return _pdfBody(sourceUri);
+            return _webArticleBody(
+              value,
+              feed,
+              sourceUri,
+              secret,
+              showFeed: showFeed,
+              cached: cached,
+            );
           },
           loading: () => const LoadingView(),
           error: (error, _) => ErrorView(
@@ -210,16 +324,20 @@ class _ArticlePageState extends ConsumerState<ArticlePage> {
     );
   }
 
+  void _syncWebTarget(ArticleSource? target) {
+    if (_loadedWebTarget == target) return;
+    _resetWebState();
+    _loadedWebTarget = target;
+    if (target == null) return;
+    final uri = Uri.parse(target.url);
+    final generation = _navigationGeneration;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || generation != _navigationGeneration) return;
+      unawaited(_externalPdf(uri) ? _openExternal(uri) : _loadWebArticle(uri));
+    });
+  }
+
   Widget _pdfBody(Uri uri) {
-    if (_loadedWebTarget?.$1 != uri) {
-      _resetWebState();
-      _loadedWebTarget = (uri, null);
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted && _loadedWebTarget?.$1 == uri) {
-          unawaited(_openExternal(uri));
-        }
-      });
-    }
     return EmptyState(
       icon: Icons.picture_as_pdf_outlined,
       title: 'PDF document',
@@ -229,33 +347,68 @@ class _ArticlePageState extends ConsumerState<ArticlePage> {
     );
   }
 
-  Widget _webArticleBody(Article article, Feed? feed, Uri initialUri) {
-    final secretState = feed?.isPrivate == true
-        ? ref.watch(privateFeedSecretProvider(article.feedId))
-        : const AsyncData<PrivateFeedSecret?>(null);
-    if (secretState.isLoading) return const LoadingView();
-    if (secretState.hasError) {
-      return ErrorView(
-        friendlyError(secretState.error!),
-        onRetry: () =>
-            ref.invalidate(privateFeedSecretProvider(article.feedId)),
-      );
-    }
-    final secret = secretState.value;
-    final allowRemoteImages =
-        feed != null && (!feed.isPrivate || secret != null);
-    final target = (initialUri, secret);
-    if (_loadedWebTarget != target) {
-      _resetWebState();
-      _loadedWebTarget = target;
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted && _loadedWebTarget == target) {
-          unawaited(_loadWebArticle(initialUri, secret));
-        }
-      });
-    }
+  Widget _accessNotice(Article article, bool failed) => Padding(
+    padding: const EdgeInsets.only(bottom: AppSpacing.lg),
+    child: failed
+        ? TextButton.icon(
+            onPressed: () =>
+                ref.invalidate(privateFeedSecretProvider(article.feedId)),
+            icon: const Icon(Icons.refresh_rounded),
+            label: const Text('Retry private access'),
+          )
+        : const Text(
+            'Choose Update private access in feed settings to reconnect this feed.',
+          ),
+  );
 
-    final showReaderOverlay = _readerPreferred && _extracted != null;
+  bool _hasFeedText(Article article) =>
+      article.contentHtml?.trim().isNotEmpty == true ||
+      article.summary?.trim().isNotEmpty == true;
+
+  Widget _returnToPage() => _articleNotice(
+    label: 'Return to page',
+    icon: Icons.language_rounded,
+    onPressed: () => setState(() => _viewingFeed = false),
+  );
+
+  Widget _retryCopy(VoidCallback retry) => _articleNotice(
+    source: 'Offline copy',
+    label: 'Retry loading page',
+    icon: Icons.refresh_rounded,
+    onPressed: retry,
+  );
+
+  Widget _articleNotice({
+    String source = 'From the feed',
+    required String label,
+    required IconData icon,
+    required VoidCallback onPressed,
+  }) => Padding(
+    padding: const EdgeInsets.only(bottom: AppSpacing.md),
+    child: Wrap(
+      crossAxisAlignment: WrapCrossAlignment.center,
+      spacing: AppSpacing.md,
+      children: [
+        Text(source),
+        TextButton.icon(
+          icon: Icon(icon),
+          label: Text(label),
+          onPressed: onPressed,
+        ),
+      ],
+    ),
+  );
+
+  Widget _webArticleBody(
+    Article article,
+    Feed feed,
+    Uri initialUri,
+    PrivateFeedSecret? secret, {
+    required bool showFeed,
+    required AsyncValue<String?>? cached,
+  }) {
+    final showReaderOverlay =
+        !showFeed && _readerPreferred && _extracted != null;
     final showInitialLoader =
         _webError == null &&
         _readerPreferred &&
@@ -263,10 +416,12 @@ class _ArticlePageState extends ConsumerState<ArticlePage> {
         _extracted == null &&
         !_graceExpired;
     final showProgressBar =
-        _webError == null && (!_pageLoaded || _progress < 100);
-    final showWebBar = _canGoBack || _canGoForward || _webError != null;
+        !showFeed && _webError == null && (!_pageLoaded || _progress < 100);
+    final showWebBar =
+        !(showFeed && _viewingFeed) &&
+        (_canGoBack || _canGoForward || _webError != null);
     final webViewCovered =
-        showReaderOverlay || showInitialLoader || _webError != null;
+        showFeed || showReaderOverlay || showInitialLoader || _webError != null;
 
     return Column(
       children: [
@@ -299,8 +454,41 @@ class _ArticlePageState extends ConsumerState<ArticlePage> {
                     article: article,
                     feed: feed,
                     extracted: _extracted!,
-                    secret: secret,
-                    allowRemoteImages: allowRemoteImages,
+                  ),
+                )
+              else if (cached?.isLoading == true)
+                const ColoredBox(
+                  color: AppConstants.background,
+                  child: LoadingView(),
+                )
+              else if (!showFeed && cached?.asData?.value != null)
+                ColoredBox(
+                  color: AppConstants.background,
+                  child: _articleText(
+                    article,
+                    feed,
+                    null,
+                    cached!.requireValue!,
+                    storageKey: 'offline:${article.id}:${feed.credentialRef}',
+                    beforeContent: _retryCopy(
+                      () => _loadWebArticle(initialUri),
+                    ),
+                  ),
+                )
+              else if (showFeed)
+                ColoredBox(
+                  color: AppConstants.background,
+                  child: _localArticleBody(
+                    article,
+                    feed,
+                    secret,
+                    notice: _viewingFeed
+                        ? _returnToPage()
+                        : _articleNotice(
+                            label: 'Retry loading page',
+                            icon: Icons.refresh_rounded,
+                            onPressed: () => _loadWebArticle(initialUri),
+                          ),
                   ),
                 )
               else if (_webError != null)
@@ -309,9 +497,8 @@ class _ArticlePageState extends ConsumerState<ArticlePage> {
                   child: ErrorView(
                     _webError!,
                     title: 'Couldn’t load page',
-                    onRetry: () => unawaited(
-                      _loadWebArticle(_currentUri ?? initialUri, secret),
-                    ),
+                    onRetry: () =>
+                        unawaited(_loadWebArticle(_currentUri ?? initialUri)),
                   ),
                 )
               else if (showInitialLoader)
@@ -337,10 +524,8 @@ class _ArticlePageState extends ConsumerState<ArticlePage> {
 
   Widget _webReaderOverlay({
     required Article article,
-    required Feed? feed,
+    required Feed feed,
     required _WebReaderContent extracted,
-    required PrivateFeedSecret? secret,
-    required bool allowRemoteImages,
   }) {
     final isInitialPage = !_canGoBack;
     final displayTitle = isInitialPage && article.title.trim().isNotEmpty
@@ -350,7 +535,7 @@ class _ArticlePageState extends ConsumerState<ArticlePage> {
         : article.title;
     final displaySource = extracted.siteName.trim().isNotEmpty
         ? extracted.siteName.trim()
-        : feed?.title;
+        : feed.title;
     final displayAuthor = extracted.byline.trim().isNotEmpty
         ? extracted.byline.trim()
         : (isInitialPage ? article.author : null);
@@ -360,17 +545,20 @@ class _ArticlePageState extends ConsumerState<ArticlePage> {
       publishedAt: isInitialPage ? article.publishedAt : null,
       sourceTitle: displaySource,
       author: displayAuthor,
-      retainedFeed: feed != null && !feed.subscribed && isInitialPage
-          ? feed
-          : null,
+      retainedFeed: !feed.subscribed && isInitialPage ? feed : null,
       html: extracted.html,
-      secret: secret,
-      allowRemoteImages: allowRemoteImages,
+      secret: null,
+      allowRemoteImages: true,
       onTapUrl: _handleReaderLinkTap,
     );
   }
 
-  Widget _localArticleBody(Article article, Feed? feed) {
+  Widget _localArticleBody(
+    Article article,
+    Feed? feed,
+    PrivateFeedSecret? secret, {
+    Widget? notice,
+  }) {
     final warning = article.contentWarning?.trim();
     if (warning != null && warning.isNotEmpty) {
       final revision = (article.sourceEventId, warning);
@@ -406,27 +594,37 @@ class _ArticlePageState extends ConsumerState<ArticlePage> {
             }),
           );
         }
-        final extracted = snapshot.requireData;
-        final secret = feed?.isPrivate == true
-            ? ref.watch(privateFeedSecretProvider(article.feedId)).value
-            : null;
-        final allowRemoteImages =
-            feed != null && (!feed.isPrivate || secret != null);
-        return _readerScrollView(
+        return _articleText(
+          article,
+          feed,
+          secret,
+          snapshot.requireData.html,
           storageKey: article.id,
-          title: article.title,
-          publishedAt: article.publishedAt,
-          sourceTitle: feed?.title,
-          author: article.author,
-          retainedFeed: feed != null && !feed.subscribed ? feed : null,
-          beforeContent: ArticleAttachmentsView(article: article),
-          html: extracted.html,
-          secret: secret,
-          allowRemoteImages: allowRemoteImages,
+          beforeContent: notice ?? ArticleAttachmentsView(article: article),
         );
       },
     );
   }
+
+  Widget _articleText(
+    Article article,
+    Feed? feed,
+    PrivateFeedSecret? secret,
+    String html, {
+    required String storageKey,
+    Widget? beforeContent,
+  }) => _readerScrollView(
+    storageKey: storageKey,
+    title: article.title,
+    publishedAt: article.publishedAt,
+    sourceTitle: feed?.title,
+    author: article.author,
+    retainedFeed: feed != null && !feed.subscribed ? feed : null,
+    beforeContent: beforeContent,
+    html: html,
+    secret: secret,
+    allowRemoteImages: feed != null && (!feed.isPrivate || secret != null),
+  );
 
   Widget _readerScrollView({
     required String storageKey,
@@ -639,6 +837,10 @@ class _ArticlePageState extends ConsumerState<ArticlePage> {
           if (!_isCurrentController(controller)) return;
           setState(() {
             _currentUri = Uri.tryParse(url) ?? _currentUri;
+            // The first document may be the destination of an RSS redirect.
+            if (_webError == null) {
+              _initialDocument ??= _currentUri?.removeFragment();
+            }
             _pageLoaded = true;
             _progress = 100;
           });
@@ -657,7 +859,9 @@ class _ArticlePageState extends ConsumerState<ArticlePage> {
           }
           if (!request.isMainFrame) return NavigationDecision.navigate;
           final uri = Uri.tryParse(request.url);
-          if (uri == null) return NavigationDecision.prevent;
+          if (uri == null || uri.userInfo.isNotEmpty) {
+            return NavigationDecision.prevent;
+          }
           if (uri.scheme == 'about') return NavigationDecision.navigate;
           if ((uri.scheme != 'http' && uri.scheme != 'https') ||
               _externalPdf(uri)) {
@@ -694,7 +898,11 @@ class _ArticlePageState extends ConsumerState<ArticlePage> {
     });
   }
 
-  Future<void> _loadWebArticle(Uri uri, PrivateFeedSecret? secret) async {
+  Future<void> _loadWebArticle(Uri uri) async {
+    if (!mounted || _loadedWebTarget == null || uri.userInfo.isNotEmpty) {
+      return;
+    }
+    if (uri == Uri.parse(_loadedWebTarget!.url)) _initialDocument = null;
     _beginNavigation(uri);
     final generation = _navigationGeneration;
     late final WebViewController controller;
@@ -709,11 +917,8 @@ class _ArticlePageState extends ConsumerState<ArticlePage> {
     }
     if (!mounted || generation != _navigationGeneration) return;
     setState(() => _controller = controller);
-    final headers = secret != null && sameOrigin(uri, secret.url)
-        ? secret.headers
-        : const <String, String>{};
     try {
-      await controller.loadRequest(uri, headers: headers);
+      await controller.loadRequest(uri);
     } on Object {
       if (!_isCurrentController(controller) ||
           generation != _navigationGeneration) {
@@ -805,6 +1010,20 @@ class _ArticlePageState extends ConsumerState<ArticlePage> {
       // Keep the live page accessible if extraction or sanitizing fails.
     }
     if (!current()) return;
+    final source = _loadedWebTarget;
+    // Reading a link inside the browser must never replace the feed item.
+    final document = _initialDocument;
+    if (source != null &&
+        content != null &&
+        document != null &&
+        !_canGoBack &&
+        document.userInfo.isEmpty &&
+        !hasAccessParameters(document) &&
+        Uri.tryParse(content.url)?.removeFragment() == document) {
+      unawaited(
+        ref.read(articleRepositoryProvider).cache.store(source, content.html),
+      );
+    }
     _readerGraceTimer?.cancel();
     setState(() {
       _extracted = content;
@@ -814,12 +1033,15 @@ class _ArticlePageState extends ConsumerState<ArticlePage> {
 
   Future<bool> _handleReaderLinkTap(String url) async {
     if (url.startsWith('#')) return false;
+    if (!mounted || _controller == null) return true;
     final uri = Uri.tryParse(url);
     if (uri == null) return true;
-    if (_externalPdf(uri) || (uri.scheme != 'https' && uri.scheme != 'http')) {
+    if (_externalPdf(uri) ||
+        hasAccessParameters(uri) ||
+        (uri.scheme != 'https' && uri.scheme != 'http')) {
       await _openExternal(uri);
     } else if (uri.host.isNotEmpty) {
-      await _loadWebArticle(uri, _loadedWebTarget?.$2);
+      await _loadWebArticle(uri);
     }
     return true;
   }
@@ -853,6 +1075,7 @@ class _ArticlePageState extends ConsumerState<ArticlePage> {
   }
 
   Future<void> _openExternal(Uri uri) async {
+    if (uri.userInfo.isNotEmpty) return;
     var opened = false;
     try {
       opened = await launchUrl(uri, mode: LaunchMode.externalApplication);
@@ -912,7 +1135,7 @@ class _ArticlePageState extends ConsumerState<ArticlePage> {
         ? article.contentFormat
         : ArticleContentFormat.plainText.index;
     final content = hasBody ? article.contentHtml! : (article.summary ?? '');
-    final source = (article.id, format, content);
+    final source = (article.id, format, content, article.canonicalUrl);
     if (_localContent == null || _localSource != source) {
       _localSource = source;
       _localContent = compute(_renderStoredArticle, (
