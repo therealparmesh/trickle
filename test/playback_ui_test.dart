@@ -7,7 +7,6 @@ import 'package:drift/drift.dart' hide isNull;
 import 'package:drift/native.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
-import 'package:flutter_cache_manager/flutter_cache_manager.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter/services.dart';
@@ -838,15 +837,10 @@ void main() {
     final directory = await Directory.systemTemp.createTemp('trickle-player-');
     addTearDown(() => directory.delete(recursive: true));
     final native = MockNativeAudio(directory.path);
-    final cache = CacheManager(
-      Config('test-player', repo: NonStoringObjectProvider()),
-    );
-    addTearDown(cache.dispose);
     final resolvingSelected = Completer<void>();
     final finishResolving = Completer<void>();
     final harness = createPlaybackHarness(
       adapter: MockMediaAdapter(),
-      artworkCache: cache,
       addressValidator: (url) async {
         if (url.path == '/selected.mp3' && !resolvingSelected.isCompleted) {
           resolvingSelected.complete();

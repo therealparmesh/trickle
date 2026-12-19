@@ -2,7 +2,6 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:material_ui/material_ui.dart';
-import 'package:flutter_cache_manager/flutter_cache_manager.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:trickle/app/app_providers.dart';
@@ -140,14 +139,7 @@ void main() {
     final directory = await Directory.systemTemp.createTemp('trickle-preview-');
     addTearDown(() => directory.delete(recursive: true));
     final native = MockNativeAudio(directory.path);
-    final cache = CacheManager(
-      Config('test-preview', repo: NonStoringObjectProvider()),
-    );
-    addTearDown(cache.dispose);
-    final harness = createPlaybackHarness(
-      adapter: MockMediaAdapter(),
-      artworkCache: cache,
-    );
+    final harness = createPlaybackHarness(adapter: MockMediaAdapter());
     addTearDown(() => disposePlaybackHarness(harness));
     final handler = harness.handler;
     final (_, selected, other) = await seedPlaybackQueue(harness);

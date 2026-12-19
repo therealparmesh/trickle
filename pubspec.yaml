@@ -1,7 +1,7 @@
 name: trickle
 description: "A fast podcast player and feed reader that does not collect user information."
 publish_to: none
-version: 1.4.1+92
+version: 1.4.1+93
 
 environment:
   sdk: ^3.14.3
@@ -25,7 +25,6 @@ dependencies:
   drift: 2.34.2
   file_selector: 1.1.0
   flutter_local_notifications: 23.0.4
-  flutter_cache_manager: 3.4.1
   flutter_riverpod: 3.3.2
   flutter_secure_storage: 10.3.1
   flutter_widget_from_html_core: 0.18.0

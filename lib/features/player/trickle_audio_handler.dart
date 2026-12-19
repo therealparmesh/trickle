@@ -4,7 +4,6 @@ import 'dart:math' as math;
 import 'package:audio_service/audio_service.dart';
 import 'package:audio_session/audio_session.dart';
 import 'package:drift/drift.dart';
-import 'package:flutter_cache_manager/flutter_cache_manager.dart';
 import 'package:flutter/foundation.dart'
     show TargetPlatform, defaultTargetPlatform;
 import 'package:just_audio/just_audio.dart';
@@ -54,18 +53,18 @@ final class TrickleAudioHandler extends BaseAudioHandler with SeekHandler {
     required AppDatabase database,
     required SettingsRepository settings,
     required PlaybackSourceResolver sourceResolver,
-    BaseCacheManager? artworkCache,
+    ArtworkLoader? artworkLoader,
     Stream<AudioInterruptionEvent>? interruptionEvents,
   }) : _database = database,
        _settings = settings,
        _sourceResolver = sourceResolver,
-       _artworkCache = artworkCache,
+       _artworkLoader = artworkLoader,
        _interruptionEvents = interruptionEvents;
 
   final AppDatabase _database;
   final SettingsRepository _settings;
   final PlaybackSourceResolver _sourceResolver;
-  final BaseCacheManager? _artworkCache;
+  final ArtworkLoader? _artworkLoader;
   final Stream<AudioInterruptionEvent>? _interruptionEvents;
   AudioPlayer? _player;
   final List<StreamSubscription<Object?>> _subscriptions = [];
@@ -263,7 +262,7 @@ final class TrickleAudioHandler extends BaseAudioHandler with SeekHandler {
     if (!_audioServiceInitialized) {
       await AudioService.init(
         builder: () => this,
-        cacheManager: _artworkCache,
+        artworkLoader: _artworkLoader,
         config: const AudioServiceConfig(
           androidNotificationChannelId: 'com.parmscript.trickle.playback',
           androidNotificationChannelName: 'Playback',

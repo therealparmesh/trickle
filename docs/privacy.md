@@ -4,7 +4,7 @@ title: trickle Privacy Policy
 
 # trickle privacy policy
 
-Effective date: December 17, 2026
+Effective date: December 18, 2026
 
 ## Summary
 
@@ -14,7 +14,7 @@ trickle does not collect your information.
 
 Subscriptions, reading state, playback progress, queue entries, settings, bookmarks, feed items, and downloaded media are stored locally. Text shared to trickle is held briefly in app-private system storage until trickle opens the editable Add feed confirmation. Android backup and device transfer exclude trickle application data. On Apple platforms, trickle excludes its Application Support directory from iCloud backup.
 
-trickle can store a local copy of article text you open for offline reading. Temporary copies may be cleared to free space. Saving an article keeps its available copy on this device. Changing private feed access invalidates copies from the previous sign-in. Article text extracted from websites is excluded from trickle ZIP exports.
+trickle can store a local copy of article text you open for offline reading. Temporary copies may be cleared to free space. Saving an article keeps its available copy on this device. Changing private feed access discards copies from the previous sign-in. Article text extracted from websites is excluded from trickle ZIP exports.
 
 Private-feed URLs and authorization headers are stored using the operating system's Keychain or Keystore. Apple Keychain entries are restricted to the current device. An active authenticated media download may require the operating system's app-private download scheduler to retain its URL and request headers until that task ends.
 

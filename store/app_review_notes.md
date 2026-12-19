@@ -17,7 +17,7 @@ trickle is a podcast player and RSS reader. No account, login, purchase, subscri
 11. Settings contains playback speed, download cleanup, OPML import and export, and local backup controls.
 12. Share a feed or website URL to trickle from another app, then open trickle if it is not already visible. An editable Add feed confirmation appears before anything is subscribed.
 
-Save an article opened in reader view and reopen it offline to check Offline copy. Search, feed refresh, live pages and streaming need a connection.
+Save an article opened in reader view and reopen it offline to check Offline copy. Catalog search, feed refresh, live pages and streaming need a connection.
 
 ## Background audio and downloads
 

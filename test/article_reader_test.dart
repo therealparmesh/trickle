@@ -65,6 +65,7 @@ void main() {
                 database: database,
                 network: network,
                 privateFeeds: secrets,
+                articleCache: repository.cache,
               ),
             ),
             remoteImagesProvider.overrideWith((_) => Stream.value(false)),
@@ -240,6 +241,7 @@ void main() {
                 database: database,
                 network: network,
                 privateFeeds: secrets,
+                articleCache: repository.cache,
               ),
             ),
             remoteImagesProvider.overrideWith((_) => Stream.value(false)),
@@ -759,6 +761,14 @@ void main() {
       expect(await load(), isNull);
       adapter.status = 503;
       expect(await load(), isNull);
+      expect(
+        await database.customSelect('SELECT 1 FROM saved_article_copies').get(),
+        isEmpty,
+      );
+      expect(
+        files.data.values.any((html) => html.contains('Second account')),
+        isFalse,
+      );
     },
   );
 
@@ -1338,18 +1348,37 @@ Future<Article> _seed(
 }
 
 final class _MemoryFiles implements ArticleFiles {
-  final data = <String, String>{};
+  final data = <(String, String), String>{};
 
   @override
-  Future<String?> read(String key) async => data[key];
+  Future<String?> read(String scope, String key) async => data[(scope, key)];
 
   @override
-  Future<void> write(String key, Uint8List bytes) async {
-    data[key] = utf8.decode(bytes);
+  Future<void> write(String scope, String key, Uint8List bytes) async {
+    data[(scope, key)] = utf8.decode(bytes);
   }
 
   @override
-  Future<void> remove(String key) async => data.remove(key);
+  Future<void> remove(String scope, String key) async =>
+      data.remove((scope, key));
+
+  @override
+  Future<void> removeScope(String scope) async =>
+      data.removeWhere((entry, _) => entry.$1 == scope);
+
+  @override
+  Future<void> reconcile(
+    Set<String> validScopes, {
+    required Future<Set<String>> Function(String scope) validKeysForScope,
+  }) async {
+    data.removeWhere((entry, _) => !validScopes.contains(entry.$1));
+    for (final scope in validScopes) {
+      final validKeys = await validKeysForScope(scope);
+      data.removeWhere(
+        (entry, _) => entry.$1 == scope && !validKeys.contains(entry.$2),
+      );
+    }
+  }
 }
 
 final class _FakeWebPlatform extends WebViewPlatform {

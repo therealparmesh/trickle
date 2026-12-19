@@ -3,7 +3,6 @@ import 'dart:io';
 
 import 'package:audio_service/audio_service.dart';
 import 'package:flutter/services.dart';
-import 'package:flutter_cache_manager/flutter_cache_manager.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'support/playback_harness.dart';
@@ -25,14 +24,7 @@ void main() {
           if (attempt == 2) await secondPlay.future;
         },
       );
-      final cache = CacheManager(
-        Config('test-start', repo: NonStoringObjectProvider()),
-      );
-      addTearDown(cache.dispose);
-      final harness = createPlaybackHarness(
-        adapter: MockMediaAdapter(),
-        artworkCache: cache,
-      );
+      final harness = createPlaybackHarness(adapter: MockMediaAdapter());
       addTearDown(() => disposePlaybackHarness(harness));
       final handler = harness.handler;
       final (current, _, _) = await seedPlaybackQueue(harness);

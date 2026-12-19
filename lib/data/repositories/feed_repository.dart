@@ -20,6 +20,7 @@ import '../database/stored_item.dart';
 import '../network/safe_network_client.dart';
 import '../parsing/feed_parser.dart';
 import '../security/private_feed_store.dart';
+import 'article_cache.dart';
 import 'nostr_repository.dart';
 
 const _maxDiscoveredFeedCandidates = 5;
@@ -46,17 +47,21 @@ final class FeedRepository {
     required SafeNetworkClient network,
     required PrivateFeedStore privateFeeds,
     NostrRepository? nostr,
+    ArticleCache? articleCache,
   }) : _database = database,
        _network = network,
        _privateFeeds = privateFeeds,
-       _nostr = nostr ?? NostrRepository(database: database, network: network);
+       _nostr = nostr ?? NostrRepository(database: database, network: network),
+       _articleCache = articleCache;
 
   final AppDatabase _database;
   final SafeNetworkClient _network;
   final PrivateFeedStore _privateFeeds;
   final NostrRepository _nostr;
+  final ArticleCache? _articleCache;
   final Uuid _uuid = const Uuid();
-  final Map<String, Future<List<String>>> _feedDeletions = {};
+  final Map<String, ({Future<List<String>> future, bool unconditional})>
+  _feedDeletions = {};
   final Map<(String, DateTime), Future<bool>> _refreshes = {};
   final Map<String, Future<void>> _subscriptionWrites = {};
   Future<Map<String, Feed>>? _privateFeedsByIdentity;
@@ -196,6 +201,11 @@ final class FeedRepository {
       }
       final storedFeed = await _database.feedById(feedId);
       if (storedFeed == null) throw const _FeedNoLongerExists();
+      if (existing != null &&
+          (existing.credentialRef != storedFeed.credentialRef ||
+              existing.isPrivate != storedFeed.isPrivate)) {
+        await _articleCache?.purgeScope(feedId, existing.credentialRef);
+      }
       if (needsCredential && storedFeed.credentialRef == credentialRef) {
         (await _privateFeedIndex())[identity] = storedFeed;
       }
@@ -447,6 +457,11 @@ final class FeedRepository {
       if (feed.credentialRef case final oldRef?) {
         await _deleteCredential(oldRef);
       }
+      if (feed.credentialRef != credentialRef || feed.isPrivate != private) {
+        await _articleCache?.purgeScope(feed.id, feed.credentialRef);
+      } else {
+        await _articleCache?.reconcile();
+      }
     });
   }
 
@@ -652,26 +667,91 @@ final class FeedRepository {
     );
   }
 
-  Future<List<String>> deleteFeed(String feedId) async {
-    final activeDeletion = _feedDeletions[feedId];
-    if (activeDeletion != null) return activeDeletion;
-    final deletion = _deleteOrRetainFeed(feedId);
-    _feedDeletions[feedId] = deletion;
-    try {
-      return await deletion;
-    } finally {
-      unawaited(_feedDeletions.remove(feedId));
+  Future<List<String>> deleteFeed(String feedId) => _deleteFeed(feedId);
+
+  Future<List<String>> _deleteFeed(
+    String feedId, {
+    bool onlyIfUnsubscribed = false,
+  }) async {
+    final removed = <String>[];
+    while (true) {
+      final active = _feedDeletions[feedId];
+      if (active != null) {
+        if (onlyIfUnsubscribed || active.unconditional) {
+          return removed.isEmpty
+              ? active.future
+              : [...removed, ...await active.future];
+        }
+        try {
+          removed.addAll(await active.future);
+        } on Object {
+          // Proceed with the unconditional delete after a conditional prune.
+        }
+        continue;
+      }
+      final deletion = _deleteOrRetainFeed(
+        feedId,
+        onlyIfUnsubscribed: onlyIfUnsubscribed,
+      );
+      final entry = (future: deletion, unconditional: !onlyIfUnsubscribed);
+      _feedDeletions[feedId] = entry;
+      try {
+        final result = await deletion;
+        return removed.isEmpty ? result : [...removed, ...result];
+      } finally {
+        if (identical(_feedDeletions[feedId], entry)) {
+          _feedDeletions.remove(feedId);
+        }
+      }
     }
   }
 
-  Future<List<String>> _deleteOrRetainFeed(String feedId) async {
+  Future<void> pruneUnsubscribedFeeds() async {
+    final feeds = _database.feeds;
+    final articles = _database.articles;
+    final episodes = _database.episodes;
+    final stale =
+        await (_database.selectOnly(feeds)
+              ..addColumns([feeds.id])
+              ..where(
+                feeds.subscribed.equals(false) &
+                    existsQuery(
+                      _database.select(articles)..where(
+                        (a) =>
+                            a.feedId.equalsExp(feeds.id) &
+                            a.starred.equals(true),
+                      ),
+                    ).not() &
+                    existsQuery(
+                      _database.select(episodes)..where(
+                        (e) =>
+                            e.feedId.equalsExp(feeds.id) &
+                            _database.episodeHasLibraryState(e),
+                      ),
+                    ).not(),
+              ))
+            .map((row) => row.read(feeds.id)!)
+            .get();
+    for (final id in stale) {
+      await _deleteFeed(id, onlyIfUnsubscribed: true);
+    }
+  }
+
+  Future<List<String>> _deleteOrRetainFeed(
+    String feedId, {
+    bool onlyIfUnsubscribed = false,
+  }) async {
     var removedEpisodeIds = const <String>[];
     var isPrivate = false;
+    var deletedFeed = false;
+    var removedArticles = 0;
+    String? previousCredential;
     String? deletedCredential;
     await _database.transaction(() async {
       final feed = await _database.feedById(feedId);
-      if (feed == null) return;
+      if (feed == null || (onlyIfUnsubscribed && feed.subscribed)) return;
       isPrivate = feed.isPrivate;
+      previousCredential = feed.credentialRef;
       final episodes = _database.episodes;
       final articles = _database.articles;
       final feedEpisodes = episodes.feedId.equals(feedId);
@@ -695,7 +775,7 @@ final class FeedRepository {
           episodes,
         )..where((_) => removableEpisodes)).go();
       }
-      await (_database.delete(
+      removedArticles = await (_database.delete(
         articles,
       )..where((row) => feedArticles & row.starred.equals(false))).go();
       final hasEpisodes =
@@ -711,7 +791,9 @@ final class FeedRepository {
                 ..limit(1))
               .getSingleOrNull();
       final now = DateTime.now().toUtc();
-      final revision = feed.nextPreferenceRevision(now);
+      final revision = onlyIfUnsubscribed
+          ? feed.preferenceRevision
+          : feed.nextPreferenceRevision(now);
       if (hasEpisodes == null && hasArticles == null) {
         final links = _database.subscriptionLinks;
         await (_database.update(
@@ -734,9 +816,11 @@ final class FeedRepository {
         await (_database.delete(
           _database.feeds,
         )..where((row) => row.id.equals(feedId))).go();
+        deletedFeed = true;
         deletedCredential = feed.credentialRef;
         return;
       }
+      if (onlyIfUnsubscribed) return;
       await (_database.update(
         _database.feeds,
       )..where((row) => row.id.equals(feedId))).write(
@@ -762,6 +846,11 @@ final class FeedRepository {
         invalidatePrivateFeedIndex();
         await _deleteCredential(credential);
       }
+    }
+    if (deletedFeed) {
+      await _articleCache?.purgeScope(feedId, previousCredential);
+    } else if (removedArticles > 0) {
+      await _articleCache?.reconcile();
     }
     return removedEpisodeIds;
   }
@@ -1086,7 +1175,8 @@ final class FeedRepository {
   }) async {
     final parsed = prepared.feed;
     final now = DateTime.now().toUtc();
-    return _database.transaction(() async {
+    var pruneArticleCache = false;
+    final added = await _database.transaction(() async {
       final searchItems = <SearchIndexEntry>[
         SearchIndexEntry(
           entityId: feedId,
@@ -1201,9 +1291,10 @@ final class FeedRepository {
           'IN (SELECT id FROM articles WHERE feed_id = ?)',
           [feedId],
         );
-        await (_database.delete(
+        final removed = await (_database.delete(
           _database.articles,
         )..where((row) => row.feedId.equals(feedId))).go();
+        if (removed > 0) pruneArticleCache = true;
       } else {
         await _database.customStatement(
           "DELETE FROM search_documents WHERE kind = 'episode' AND entity_id "
@@ -1231,18 +1322,24 @@ final class FeedRepository {
                   effectiveFeed?.autoQueue == true),
         );
       } else {
-        added = await _storeArticles(
+        final stored = await _storeArticles(
           feedId,
           prepared,
           isPrivate,
           now,
           searchItems,
         );
+        added = stored.added;
+        if (stored.urlsChanged) pruneArticleCache = true;
       }
       await _database.indexSearchItems(searchItems);
       if (isPrivate) await _writePrivateMedia(feedId, privateMedia);
       return added;
     });
+    if (pruneArticleCache && operation != _FeedWrite.replaceSource) {
+      await _articleCache?.reconcile();
+    }
+    return added;
   }
 
   // Read only incoming IDs inside the write transaction. A direct match
@@ -1458,7 +1555,7 @@ final class FeedRepository {
     await staleTranscripts.go();
   }
 
-  Future<int> _storeArticles(
+  Future<({int added, bool urlsChanged})> _storeArticles(
     String feedId,
     _PreparedFeed prepared,
     bool isPrivate,
@@ -1466,6 +1563,7 @@ final class FeedRepository {
     List<SearchIndexEntry> searchItems,
   ) async {
     final added = <String>{};
+    var urlsChanged = false;
     final parsed = prepared.feed;
     final parsedArticles = parsed.articles;
     final keys = [
@@ -1545,6 +1643,10 @@ final class FeedRepository {
       );
       if (existing == null ||
           existing.copyWithCompanion(articleUpdate) != existing) {
+        if (existing != null &&
+            existing.canonicalUrl != parsedArticle.canonicalUrl?.toString()) {
+          urlsChanged = true;
+        }
         await _database
             .into(_database.articles)
             .insertOnConflictUpdate(articleUpdate);
@@ -1559,7 +1661,7 @@ final class FeedRepository {
         ),
       );
     }
-    return added.length;
+    return (added: added.length, urlsChanged: urlsChanged);
   }
 
   Future<void> _writePrivateMedia(String feedId, Map<String, Uri> media) async {

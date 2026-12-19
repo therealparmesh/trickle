@@ -173,6 +173,7 @@ final class ArticleRepository {
   ) async {
     final link = Uri.parse(source.url);
     if (articleAccess(link, secret) != ArticleAccess.signedIn) return null;
+    final generation = cache.generation;
     try {
       final page = await _network.get(
         link,
@@ -186,7 +187,7 @@ final class ArticleRepository {
       if (page.bytes.isEmpty || !sameOrigin(page.url, link)) return null;
       final html = await compute(_signedInHtml, page);
       if (html == null) return null;
-      unawaited(cache.store(source, html));
+      unawaited(cache.store(source, html, generation: generation));
       return (html: html, offline: false);
     } on NetworkException catch (error) {
       if (error.statusCode == 401 || error.statusCode == 403) {

@@ -2,7 +2,6 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:audio_service/audio_service.dart';
-import 'package:flutter_cache_manager/flutter_cache_manager.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:just_audio/just_audio.dart' show ProcessingState;
 
@@ -17,15 +16,10 @@ void main() {
       final directory = await Directory.systemTemp.createTemp('trickle-next-');
       addTearDown(() => directory.delete(recursive: true));
       final native = MockNativeAudio(directory.path);
-      final cache = CacheManager(
-        Config('test-next', repo: NonStoringObjectProvider()),
-      );
-      addTearDown(cache.dispose);
       final resolving = Completer<void>();
       final finishResolving = Completer<void>();
       final harness = createPlaybackHarness(
         adapter: MockMediaAdapter(),
-        artworkCache: cache,
         addressValidator: (url) async {
           if (url.path == '/selected.mp3' && !resolving.isCompleted) {
             resolving.complete();

@@ -4,7 +4,7 @@ title: trickle Support
 
 # trickle support
 
-_Last updated: December 13, 2026_
+_Last updated: December 18, 2026_
 
 ## Contact
 

@@ -4,7 +4,6 @@ import 'package:audio_service/audio_service.dart';
 import 'package:audio_session/audio_session.dart';
 import 'package:dio/dio.dart';
 import 'package:drift/native.dart';
-import 'package:flutter_cache_manager/flutter_cache_manager.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:just_audio/just_audio.dart' show ProcessingState;
@@ -24,7 +23,7 @@ typedef PlaybackHarness = ({
 PlaybackHarness createPlaybackHarness({
   AppDatabase? database,
   HttpClientAdapter? adapter,
-  BaseCacheManager? artworkCache,
+  ArtworkLoader? artworkLoader,
   Stream<AudioInterruptionEvent>? interruptionEvents,
   Future<void> Function(Uri)? addressValidator,
 }) {
@@ -41,7 +40,7 @@ PlaybackHarness createPlaybackHarness({
     handler: TrickleAudioHandler(
       database: database,
       settings: SettingsRepository(database),
-      artworkCache: artworkCache,
+      artworkLoader: artworkLoader,
       interruptionEvents: interruptionEvents,
       sourceResolver: PlaybackSourceResolver(
         database,

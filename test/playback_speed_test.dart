@@ -1,7 +1,6 @@
 import 'dart:async';
 import 'dart:io';
 
-import 'package:flutter_cache_manager/flutter_cache_manager.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:trickle/data/repositories/settings_repository.dart';
@@ -26,14 +25,7 @@ void main() {
         }
       },
     );
-    final cache = CacheManager(
-      Config('test-speed', repo: NonStoringObjectProvider()),
-    );
-    addTearDown(cache.dispose);
-    final harness = createPlaybackHarness(
-      adapter: MockMediaAdapter(),
-      artworkCache: cache,
-    );
+    final harness = createPlaybackHarness(adapter: MockMediaAdapter());
     addTearDown(() => disposePlaybackHarness(harness));
     final handler = harness.handler;
     final db = harness.database;

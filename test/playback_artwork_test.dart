@@ -1,9 +1,12 @@
+import 'dart:async';
 import 'dart:io';
 
+import 'package:dio/dio.dart';
 import 'package:drift/drift.dart' show Value;
-import 'package:flutter_cache_manager/flutter_cache_manager.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:trickle/data/database/app_database.dart';
+import 'package:trickle/data/repositories/image_cache.dart';
 import 'package:trickle/data/repositories/settings_repository.dart';
 
 import 'support/playback_harness.dart';
@@ -11,17 +14,50 @@ import 'support/playback_harness.dart';
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
-  test('a saved Remote images opt-out prevents native artwork requests from first playback', () async {
+  test('Remote images opt-out blocks native artwork requests and opt-in routes them through SafeImageCache', () async {
     final directory = await Directory.systemTemp.createTemp('trickle-artwork-');
     addTearDown(() => directory.delete(recursive: true));
     MockNativeAudio(directory.path);
-    final cache = _ArtworkCache();
+    final platformArtFiles = <String?>[];
+    const handlerChannel = MethodChannel(
+      'com.ryanheise.audio_service.handler.methods',
+    );
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(handlerChannel, (call) async {
+          if (call.method == 'setMediaItem') {
+            final item = (call.arguments as Map)['mediaItem'] as Map;
+            final extras = item['extras'] as Map?;
+            platformArtFiles.add(extras?['artCacheFile'] as String?);
+          }
+          return null;
+        });
+    addTearDown(
+      () => TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(handlerChannel, null),
+    );
+    final requests = <Uri>[];
+    var loadedPath = Completer<String?>();
+    late final SafeImageCache imageCache;
+    final adapter = _ArtworkMediaAdapter();
     final harness = createPlaybackHarness(
-      adapter: MockMediaAdapter(),
-      artworkCache: cache,
+      adapter: adapter,
+      artworkLoader: (uri, {headers}) async {
+        requests.add(uri);
+        final path = await imageCache.get(
+          uri.toString(),
+          headers: headers ?? const {},
+        );
+        if (!loadedPath.isCompleted) loadedPath.complete(path);
+        return path;
+      },
+    );
+    imageCache = SafeImageCache(
+      harness.network,
+      cacheDirectory: () async => directory,
     );
     addTearDown(() => disposePlaybackHarness(harness));
-    await SettingsRepository(harness.database).setRemoteImages(false);
+    final settings = SettingsRepository(harness.database);
+    await settings.setRemoteImages(false);
     await seedPlaybackQueue(harness);
     await harness.database
         .update(harness.database.feeds)
@@ -37,16 +73,70 @@ void main() {
       harness.handler.queue.value.every((item) => item.artUri == null),
       isTrue,
     );
-    expect(cache.requests, isEmpty);
+    expect(requests, isEmpty);
+
+    await settings.setRemoteImages(true);
+    final cachedPath = await loadedPath.future.timeout(
+      const Duration(seconds: 3),
+    );
+    expect(requests, [Uri.parse('https://example.test/cover.jpg')]);
+    expect(cachedPath, isNotNull);
+    expect(await File(cachedPath!).readAsBytes(), _ArtworkMediaAdapter.bytes);
+    expect(adapter.artworkRequests, 1);
+
+    // Re-emitting the current media item sends the cached artwork in a single
+    // platform update without clearing artwork first or re-invoking the loader.
+    await Future<void>.delayed(Duration.zero);
+    platformArtFiles.clear();
+    final current = harness.handler.mediaItem.value!;
+    harness.handler.mediaItem.add(
+      current.copyWith(duration: const Duration(minutes: 3)),
+    );
+    await Future<void>.delayed(Duration.zero);
+    expect(platformArtFiles, [cachedPath]);
+    expect(requests, hasLength(1));
+
+    // If the cached file is evicted on disk, the next emission reloads it.
+    await File(cachedPath).delete();
+    platformArtFiles.clear();
+    loadedPath = Completer<String?>();
+    harness.handler.mediaItem.add(
+      current.copyWith(duration: const Duration(minutes: 4)),
+    );
+    final reloadedPath = await loadedPath.future.timeout(
+      const Duration(seconds: 3),
+    );
+    expect(reloadedPath, cachedPath);
+    expect(requests, hasLength(2));
+    expect(adapter.artworkRequests, 2);
+    expect(File(cachedPath).existsSync(), isTrue);
   });
 }
 
-class _ArtworkCache extends Fake implements BaseCacheManager {
-  final requests = <String>[];
+final class _ArtworkMediaAdapter implements HttpClientAdapter {
+  static final bytes = Uint8List.fromList([0xFF, 0xD8, 0xFF, 0xD9]);
+  final _media = MockMediaAdapter();
+  int artworkRequests = 0;
 
   @override
-  Future<FileInfo?> getFileFromMemory(String key) async {
-    requests.add(key);
-    return null;
+  Future<ResponseBody> fetch(
+    RequestOptions options,
+    Stream<Uint8List>? requestStream,
+    Future<void>? cancelFuture,
+  ) async {
+    if (options.uri.path == '/cover.jpg') {
+      artworkRequests++;
+      return ResponseBody.fromBytes(
+        bytes,
+        HttpStatus.ok,
+        headers: {
+          Headers.contentTypeHeader: ['image/jpeg'],
+        },
+      );
+    }
+    return _media.fetch(options, requestStream, cancelFuture);
   }
+
+  @override
+  void close({bool force = false}) => _media.close(force: force);
 }

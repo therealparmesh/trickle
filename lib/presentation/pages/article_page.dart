@@ -972,6 +972,10 @@ class _ArticlePageState extends ConsumerState<ArticlePage> {
     }
     // A toggle can arrive while the original extraction is still pending.
     _readerGeneration = generation;
+    final cacheGeneration = ref
+        .read(articleRepositoryProvider)
+        .cache
+        .generation;
     bool current() =>
         _isCurrentController(controller) && generation == _navigationGeneration;
     _WebReaderContent? content;
@@ -1021,7 +1025,10 @@ class _ArticlePageState extends ConsumerState<ArticlePage> {
         !hasAccessParameters(document) &&
         Uri.tryParse(content.url)?.removeFragment() == document) {
       unawaited(
-        ref.read(articleRepositoryProvider).cache.store(source, content.html),
+        ref
+            .read(articleRepositoryProvider)
+            .cache
+            .store(source, content.html, generation: cacheGeneration),
       );
     }
     _readerGraceTimer?.cancel();

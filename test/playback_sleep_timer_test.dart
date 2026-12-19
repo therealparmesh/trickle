@@ -2,7 +2,6 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:audio_session/audio_session.dart';
-import 'package:flutter_cache_manager/flutter_cache_manager.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:trickle/core/constants.dart';
 import 'package:trickle/features/player/trickle_audio_handler.dart';
@@ -28,17 +27,12 @@ void main() {
           await releaseMute.future;
         },
       );
-      final cache = CacheManager(
-        Config('test-sleep', repo: NonStoringObjectProvider()),
-      );
-      addTearDown(cache.dispose);
       final events = StreamController<AudioInterruptionEvent>(sync: true);
       addTearDown(events.close);
       final resolving = Completer<void>();
       final releaseLoad = Completer<void>();
       final harness = createPlaybackHarness(
         adapter: MockMediaAdapter(),
-        artworkCache: cache,
         interruptionEvents: events.stream,
         addressValidator: (_) async {
           if (resolving.isCompleted) return;

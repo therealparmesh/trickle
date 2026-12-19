@@ -16,6 +16,7 @@ import 'data/network/safe_network_client.dart';
 import 'data/repositories/article_repository.dart';
 import 'data/repositories/episode_extras_repository.dart';
 import 'data/repositories/feed_repository.dart';
+import 'data/repositories/image_cache.dart';
 import 'data/repositories/nostr_repository.dart';
 import 'data/repositories/playback_source_resolver.dart';
 import 'data/repositories/podcast_search_repository.dart';
@@ -101,6 +102,7 @@ final class _TrickleRuntime {
   _TrickleRuntime({
     required this.database,
     required this.network,
+    required this.imageCache,
     required this.audio,
     required this.downloads,
     required this.completionSubscription,
@@ -119,6 +121,7 @@ final class _TrickleRuntime {
 
   final AppDatabase database;
   final SafeNetworkClient network;
+  final SafeImageCache imageCache;
   final TrickleAudioHandler audio;
   final DownloadCoordinator downloads;
   final StreamSubscription<Object?> completionSubscription;
@@ -140,6 +143,7 @@ final class _TrickleRuntime {
       overrides: [
         databaseProvider.overrideWithValue(database),
         networkProvider.overrideWithValue(network),
+        imageCacheProvider.overrideWithValue(imageCache),
         feedRepositoryProvider.overrideWithValue(feedRepository),
         nostrRepositoryProvider.overrideWithValue(nostr),
         privateFeedStoreProvider.overrideWithValue(privateFeeds),
@@ -187,17 +191,23 @@ Future<_TrickleRuntime> _createRuntime() async {
     }
     final settings = SettingsRepository(database);
     final nostr = NostrRepository(database: database, network: network);
+    final articles = ArticleRepository(database, network, privateFeeds);
     final feedRepository = FeedRepository(
       database: database,
       network: network,
       privateFeeds: privateFeeds,
       nostr: nostr,
+      articleCache: articles.cache,
     );
+    final imageCache = SafeImageCache(network);
     final sources = PlaybackSourceResolver(database, privateFeeds, network);
     final audioHandler = TrickleAudioHandler(
       database: database,
       settings: settings,
       sourceResolver: sources,
+      artworkLoader: (uri, {headers}) => imageCache
+          .get(uri.toString(), headers: headers ?? const {})
+          .catchError((Object _) => null),
     );
     audio = audioHandler;
     downloads = DownloadCoordinator(
@@ -214,13 +224,15 @@ Future<_TrickleRuntime> _createRuntime() async {
     });
     final notifications = NotificationService();
     final search = PodcastSearchRepository(database, network);
-    final articles = ArticleRepository(database, network, privateFeeds);
     final extras = EpisodeExtrasRepository(database, network, privateFeeds);
     final backup = BackupService(
       database,
       privateFeeds: privateFeeds,
       applyRestore: audioHandler.restoreLibrary,
-      onImported: () async => feedRepository.invalidatePrivateFeedIndex(),
+      onImported: () async {
+        feedRepository.invalidatePrivateFeedIndex();
+        await articles.cache.reconcile();
+      },
     );
     final opml = OpmlService(database, feedRepository, privateFeeds);
     final sync = SyncCoordinator(
@@ -230,6 +242,14 @@ Future<_TrickleRuntime> _createRuntime() async {
       audio: audio,
       notifications: notifications,
     );
+
+    unawaited(
+      feedRepository
+          .pruneUnsubscribedFeeds()
+          .catchError((Object _) {})
+          .whenComplete(() => articles.cache.reconcile()),
+    );
+    unawaited(imageCache.evict());
 
     unawaited(downloads.initialize().catchError((Object _) {}));
     unawaited(notifications.initialize().catchError((Object _) {}));
@@ -242,6 +262,7 @@ Future<_TrickleRuntime> _createRuntime() async {
     return _TrickleRuntime(
       database: database,
       network: network,
+      imageCache: imageCache,
       audio: audio,
       downloads: downloads,
       completionSubscription: completionSubscription,

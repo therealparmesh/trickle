@@ -3,7 +3,6 @@ import 'dart:io';
 
 import 'package:audio_session/audio_session.dart';
 import 'package:flutter/foundation.dart';
-import 'package:flutter_cache_manager/flutter_cache_manager.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:audio_service/audio_service.dart';
 import 'package:trickle/core/constants.dart';
@@ -48,17 +47,12 @@ Future<void> _exerciseInterruptions(
   final directory = await Directory.systemTemp.createTemp('trickle-focus-');
   addTearDown(() => directory.delete(recursive: true));
   final native = MockNativeAudio(directory.path);
-  final cache = CacheManager(
-    Config('test-focus', repo: NonStoringObjectProvider()),
-  );
-  addTearDown(cache.dispose);
   final events = StreamController<AudioInterruptionEvent>(sync: true);
   addTearDown(events.close);
   final resolving = Completer<void>();
   final finishResolving = Completer<void>();
   final harness = createPlaybackHarness(
     adapter: MockMediaAdapter(),
-    artworkCache: cache,
     interruptionEvents: events.stream,
     addressValidator: (url) async {
       if (url.path == '/selected.mp3' && !resolving.isCompleted) {

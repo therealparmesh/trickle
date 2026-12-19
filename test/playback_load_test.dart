@@ -2,7 +2,6 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:audio_service/audio_service.dart';
-import 'package:flutter_cache_manager/flutter_cache_manager.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:just_audio/just_audio.dart' show ProcessingState;
 import 'package:trickle/core/constants.dart';
@@ -29,14 +28,7 @@ void main() {
           }
         },
       );
-      final cache = CacheManager(
-        Config('test-load', repo: NonStoringObjectProvider()),
-      );
-      addTearDown(cache.dispose);
-      final harness = createPlaybackHarness(
-        adapter: MockMediaAdapter(),
-        artworkCache: cache,
-      );
+      final harness = createPlaybackHarness(adapter: MockMediaAdapter());
       addTearDown(() => disposePlaybackHarness(harness));
       final handler = harness.handler;
       final (_, selected, other) = await seedPlaybackQueue(harness);

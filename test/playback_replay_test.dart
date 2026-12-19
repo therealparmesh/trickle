@@ -1,7 +1,6 @@
 import 'dart:io';
 
 import 'package:drift/drift.dart' show Value;
-import 'package:flutter_cache_manager/flutter_cache_manager.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:just_audio/just_audio.dart' show ProcessingState;
@@ -31,14 +30,7 @@ void main() {
           if (rejectLoad) throw PlatformException(code: 'replay-load-failed');
         },
       );
-      final cache = CacheManager(
-        Config('test-replay', repo: NonStoringObjectProvider()),
-      );
-      addTearDown(cache.dispose);
-      final harness = createPlaybackHarness(
-        adapter: MockMediaAdapter(),
-        artworkCache: cache,
-      );
+      final harness = createPlaybackHarness(adapter: MockMediaAdapter());
       addTearDown(() => disposePlaybackHarness(harness));
       final handler = harness.handler;
       final database = harness.database;

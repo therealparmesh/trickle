@@ -1,6 +1,7 @@
 // ignore_for_file: close_sinks
 
 import 'dart:async';
+import 'dart:io';
 import 'dart:isolate';
 import 'dart:ui';
 
@@ -10,7 +11,6 @@ import 'package:clock/clock.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:flutter_cache_manager/flutter_cache_manager.dart';
 import 'package:rxdart/rxdart.dart';
 
 AudioServicePlatform _platform = AudioServicePlatform.instance;
@@ -951,14 +951,53 @@ class MediaControl {
       action == other.action;
 }
 
+/// Resolves a remote artwork URI to a local image file path.
+typedef ArtworkLoader = Future<String?> Function(
+  Uri artUri, {
+  Map<String, String>? headers,
+});
+
 /// Provides an API to manage the app's [AudioHandler]. An app must call [init]
 /// during initialisation to register the [AudioHandler] that will service all
 /// requests to play audio.
 class AudioService {
-  /// The cache to use when loading artwork.
-  /// Defaults to [DefaultCacheManager].
-  static BaseCacheManager get cacheManager => _cacheManager!;
-  static BaseCacheManager? _cacheManager;
+  static ArtworkLoader? _artworkLoader;
+  static bool _initialized = false;
+  static final _resolvedArtwork = <String, String>{};
+  static const _maxResolvedArtwork = 32;
+
+  static String _artworkCacheKey(Uri artUri, Map<String, String>? headers) {
+    if (headers == null || headers.isEmpty) return artUri.toString();
+    final entries = headers.entries.toList()
+      ..sort((a, b) => a.key.compareTo(b.key));
+    return '$artUri\n${entries.map((e) => '${e.key}:${e.value}').join('\n')}';
+  }
+
+  static String? _cachedArtworkPath(Uri artUri, Map<String, String>? headers) {
+    final key = _artworkCacheKey(artUri, headers);
+    final path = _resolvedArtwork[key];
+    if (path == null) return null;
+    if (File(path).existsSync()) {
+      _resolvedArtwork.remove(key);
+      _resolvedArtwork[key] = path;
+      return path;
+    }
+    _resolvedArtwork.remove(key);
+    return null;
+  }
+
+  static void _rememberArtworkPath(
+    Uri artUri,
+    Map<String, String>? headers,
+    String path,
+  ) {
+    final key = _artworkCacheKey(artUri, headers);
+    _resolvedArtwork.remove(key);
+    _resolvedArtwork[key] = path;
+    if (_resolvedArtwork.length > _maxResolvedArtwork) {
+      _resolvedArtwork.remove(_resolvedArtwork.keys.first);
+    }
+  }
 
   static late AudioServiceConfig _config;
   static late AudioHandler _handler;
@@ -992,9 +1031,8 @@ class AudioService {
   /// clicks on the play button in the media notification while your app is not
   /// running and your app needs to be woken up).
   ///
-  /// You may optionally specify a [cacheManager] to use when loading artwork to
-  /// display in the media notification and lock screen. This defaults to
-  /// [DefaultCacheManager].
+  /// You may optionally specify an [artworkLoader] to fetch and cache remote
+  /// artwork for the media notification and lock screen.
   ///
   /// This may throw a [PlatformException] on Android if you have not set the
   /// correct Service or Activity in your `AndroidManifest.xml` file or if your
@@ -1002,14 +1040,15 @@ class AudioService {
   static Future<T> init<T extends AudioHandler>({
     required T Function() builder,
     AudioServiceConfig? config,
-    BaseCacheManager? cacheManager,
+    ArtworkLoader? artworkLoader,
   }) async {
-    assert(_cacheManager == null);
+    assert(!_initialized);
     config ??= const AudioServiceConfig();
     assert(config.fastForwardInterval > Duration.zero);
     assert(config.rewindInterval > Duration.zero);
     WidgetsFlutterBinding.ensureInitialized();
-    _cacheManager = (cacheManager ??= DefaultCacheManager());
+    _initialized = true;
+    _artworkLoader = artworkLoader;
     final callbacks = _HandlerCallbacks();
     _platform.setHandlerCallbacks(callbacks);
     await _platform.configure(ConfigureRequest(config: config._toMessage()));
@@ -1057,21 +1096,17 @@ class AudioService {
 
         if (artUri.scheme == 'file') {
           sendToPlatform(artUri.toFilePath()).catchError(_asyncError.add);
+        } else if (_artworkLoader == null) {
+          _platform
+              .setMediaItem(
+                  SetMediaItemRequest(mediaItem: mediaItem._toMessage()))
+              .catchError(_asyncError.add);
         } else {
-          // Try to load a cached file from memory.
-          final fileInfo =
-              await cacheManager.getFileFromMemory(artUri.toString());
-          final filePath = fileInfo?.file.path;
-          if (operationId != artFetchOperationId) {
-            return;
-          }
-
-          if (filePath != null) {
-            // If we successfully downloaded the art call to platform.
-            sendToPlatform(filePath).catchError(_asyncError.add);
+          final cachedPath = _cachedArtworkPath(artUri, mediaItem.artHeaders);
+          if (cachedPath != null) {
+            sendToPlatform(cachedPath).catchError(_asyncError.add);
           } else {
-            // We haven't fetched the art yet, so show the metadata now, and again
-            // after we load the art.
+            // Show the metadata now, and update once artwork is loaded.
             try {
               await _platform.setMediaItem(
                   SetMediaItemRequest(mediaItem: mediaItem._toMessage()));
@@ -1082,12 +1117,10 @@ class AudioService {
             if (operationId != artFetchOperationId) {
               return;
             }
-            // Load the art.
             final loadedFilePath = await _loadArtwork(mediaItem);
             if (operationId != artFetchOperationId) {
               return;
             }
-            // If we successfully downloaded the art, call to platform.
             if (loadedFilePath != null) {
               sendToPlatform(loadedFilePath).catchError(_asyncError.add);
             }
@@ -1246,12 +1279,15 @@ class AudioService {
         if (artUri.scheme == 'file') {
           return artUri.toFilePath();
         } else {
-          final headers = mediaItem.artHeaders;
-          final file = headers != null
-              ? await cacheManager.getSingleFile(mediaItem.artUri!.toString(),
-                  headers: headers)
-              : await cacheManager.getSingleFile(mediaItem.artUri!.toString());
-          return file.path;
+          final path = await _artworkLoader?.call(
+            artUri,
+            headers: mediaItem.artHeaders,
+          );
+          if (path != null && File(path).existsSync()) {
+            _rememberArtworkPath(artUri, mediaItem.artHeaders, path);
+            return path;
+          }
+          return null;
         }
       }
     } catch (e, st) {
@@ -1358,7 +1394,7 @@ class AudioService {
       // ignore: avoid_print
       print('NOTE: androidEnableQueue is always true from 0.18.0 onwards.');
     }
-    if (_cacheManager != null && _handler.playbackState.hasValue) {
+    if (_initialized && _handler.playbackState.hasValue) {
       if (_handler.playbackState.nvalue!.processingState !=
           AudioProcessingState.idle) {
         return false;
@@ -1372,7 +1408,7 @@ class AudioService {
     task._handler._task = task;
     AudioServiceBackground._startCompleter = null;
 
-    if (_cacheManager == null) {
+    if (!_initialized) {
       _compatibilitySwitcher.inner = task._handler;
       await init(
         builder: () => _compatibilitySwitcher,

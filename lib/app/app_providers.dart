@@ -1,10 +1,7 @@
 import 'dart:convert';
-import 'dart:io';
 
 import 'package:audio_service/audio_service.dart';
 import 'package:connectivity_plus/connectivity_plus.dart';
-import 'package:crypto/crypto.dart';
-import 'package:flutter_cache_manager/flutter_cache_manager.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 
@@ -16,6 +13,7 @@ import '../data/network/safe_network_client.dart';
 import '../data/repositories/article_cache.dart';
 import '../data/repositories/article_repository.dart';
 import '../data/repositories/feed_repository.dart';
+import '../data/repositories/image_cache.dart';
 import '../data/repositories/nostr_repository.dart';
 import '../data/repositories/episode_extras_repository.dart';
 import '../data/repositories/podcast_search_repository.dart';
@@ -36,6 +34,9 @@ final databaseProvider = Provider<AppDatabase>(
 );
 final networkProvider = Provider<SafeNetworkClient>(
   (ref) => _uninitialized('network'),
+);
+final imageCacheProvider = Provider<SafeImageCache>(
+  (ref) => SafeImageCache(ref.watch(networkProvider)),
 );
 final feedRepositoryProvider = Provider<FeedRepository>(
   (ref) => _uninitialized('feedRepository'),
@@ -461,85 +462,11 @@ final _connectivityProvider =
 typedef SafeImageRequest = ({String url, Map<String, String> headers});
 
 final safeImageFileProvider = FutureProvider.autoDispose
-    .family<String?, SafeImageRequest>((ref, request) async {
-      // Fresh files render from cache. Expired files refresh through the safe
-      // client and remain available as an offline fallback. Cache keys include
-      // an auth fingerprint so private artwork cannot bleed across credentials.
+    .family<String?, SafeImageRequest>((ref, request) {
       ref.watch(_connectivityProvider);
-      final network = ref.watch(networkProvider);
-      final headerEntries =
-          [
-            for (final entry in request.headers.entries)
-              (key: entry.key.toLowerCase(), value: entry.value),
-          ]..sort((left, right) {
-            final keyOrder = left.key.compareTo(right.key);
-            return keyOrder != 0 ? keyOrder : left.value.compareTo(right.value);
-          });
-      final fingerprint = sha256.convert(
-        utf8.encode(
-          '${request.url}\n${headerEntries.map((entry) => '${entry.key}:${entry.value}').join('\n')}',
-        ),
-      );
-      final cacheKey = 'trickle-safe-image-$fingerprint';
-      final cache = DefaultCacheManager();
-      String? stalePath;
-      try {
-        final cached = await cache.getFileFromCache(cacheKey);
-        if (cached != null && await cached.file.exists()) {
-          if (cached.validTill.isAfter(DateTime.now())) {
-            return cached.file.path;
-          }
-          stalePath = cached.file.path;
-        }
-      } on Object {
-        // Cache failures fall through to a controlled fetch.
-      }
-      final uri = Uri.tryParse(request.url);
-      if (uri == null) return null;
-      try {
-        final document = await network.get(
-          uri,
-          headers: request.headers,
-          maxBytes: AppConstants.imageLimitBytes,
-          totalTimeout: AppConstants.contentRequestTimeout,
-        );
-        if (document.bytes.isEmpty) return stalePath;
-        final contentType = document
-            .header('content-type')
-            ?.split(';')
-            .first
-            .trim()
-            .toLowerCase();
-        // Some image CDNs use the generic binary type; decoding still verifies
-        // the bytes and the artwork widget handles invalid images.
-        if (contentType != null &&
-            contentType != 'application/octet-stream' &&
-            !contentType.startsWith('image/')) {
-          return stalePath;
-        }
-        final extension = switch (contentType) {
-          'image/jpeg' => 'jpg',
-          'image/png' => 'png',
-          'image/gif' => 'gif',
-          'image/webp' => 'webp',
-          'image/avif' => 'avif',
-          _ => 'img',
-        };
-        final file = await cache.putFile(
-          cacheKey,
-          document.bytes,
-          key: cacheKey,
-          eTag: document.header('etag'),
-          maxAge: const Duration(days: 30),
-          fileExtension: extension,
-        );
-        return file.path;
-      } on Object {
-        if (stalePath != null && await File(stalePath).exists()) {
-          return stalePath;
-        }
-        rethrow;
-      }
+      return ref
+          .watch(imageCacheProvider)
+          .get(request.url, headers: request.headers);
     });
 final packageInfoProvider = FutureProvider<PackageInfo>(
   (ref) => PackageInfo.fromPlatform(),
