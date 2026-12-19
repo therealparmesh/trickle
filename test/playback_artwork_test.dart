@@ -1,6 +1,8 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:audio_service_platform_interface/audio_service_platform_interface.dart';
+import 'package:audio_service_platform_interface/method_channel_audio_service.dart';
 import 'package:dio/dio.dart';
 import 'package:drift/drift.dart' show Value;
 import 'package:flutter/services.dart';
@@ -15,6 +17,9 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
   test('Remote images opt-out blocks native artwork requests and opt-in routes them through SafeImageCache', () async {
+    final previousPlatform = AudioServicePlatform.instance;
+    AudioServicePlatform.instance = MethodChannelAudioService();
+    addTearDown(() => AudioServicePlatform.instance = previousPlatform);
     final directory = await Directory.systemTemp.createTemp('trickle-artwork-');
     addTearDown(() => directory.delete(recursive: true));
     MockNativeAudio(directory.path);
