@@ -1,11 +1,11 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_widget_from_html_core/flutter_widget_from_html_core.dart';
 import 'package:html/dom.dart' as dom;
-import 'package:url_launcher/url_launcher.dart';
 
 import '../../app/theme.dart';
 import '../../core/constants.dart';
 import '../../data/security/private_feed_store.dart';
+import '../links.dart';
 import 'article_image.dart';
 import 'common.dart';
 
@@ -99,13 +99,7 @@ final class ArticleContent extends StatelessWidget {
     if (url.startsWith('#')) return false;
     final uri = Uri.tryParse(url);
     if (uri == null || uri.scheme != 'https' || uri.host.isEmpty) return true;
-    var opened = false;
-    try {
-      opened = await launchUrl(uri, mode: LaunchMode.externalApplication);
-    } on Object {
-      opened = false;
-    }
-    if (!opened && context.mounted) {
+    if (!await launchExternalLink(uri) && context.mounted) {
       showMessageSnackBar(context, 'Couldn’t open this link in your browser.');
     }
     return true;

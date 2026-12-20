@@ -528,9 +528,11 @@ void main() {
             ]),
           ),
           transcriptProvider.overrideWith(
-            (_, key) async => TranscriptDocument([
-              TranscriptSegment(text: key.$2 == 'fr' ? 'Bonjour' : 'Hello'),
-            ]),
+            (_, key) => Stream.value(
+              TranscriptDocument([
+                TranscriptSegment(text: key.$2 == 'fr' ? 'Bonjour' : 'Hello'),
+              ]),
+            ),
           ),
         ],
         child: MaterialApp(theme: TrickleTheme.dark, home: const PlayerPage()),
@@ -1983,6 +1985,63 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pump(const Duration(milliseconds: 1));
     await database.close();
+  });
+
+  testWidgets('feed details keep the extra episode behind Load more', (
+    tester,
+  ) async {
+    final db = AppDatabase.forTesting(NativeDatabase.memory());
+
+    await db.customStatement(
+      """
+      INSERT INTO feeds(id, title, feed_url, kind, created_at, updated_at)
+      VALUES ('feed', 'Podcast', 'https://example.test/feed', ?, 1, 1)
+    """,
+      [FeedKind.podcast.index],
+    );
+    await db.customStatement(
+      """
+      WITH RECURSIVE numbers(i) AS (
+        SELECT 0 UNION ALL SELECT i + 1 FROM numbers WHERE i < ?
+      )
+      INSERT INTO episodes(id, feed_id, title, enclosure_url, discovered_at)
+      SELECT 'e' || i, 'feed', 'Episode ' || i, 'https://example.test/' || i, 1000-i
+      FROM numbers
+    """,
+      [contentPageSize],
+    );
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          databaseProvider.overrideWithValue(db),
+          remoteImagesProvider.overrideWith((_) => Stream.value(false)),
+          playbackUiSnapshotProvider.overrideWith(
+            (_) => (mediaId: null, playing: false, processingState: null),
+          ),
+        ],
+        child: MaterialApp(
+          theme: TrickleTheme.dark,
+          home: const FeedDetailPage(feedId: 'feed'),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final load = find.text('Load more episodes');
+    await tester.scrollUntilVisible(
+      load,
+      520,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.pumpAndSettle();
+    final last = find.text('Episode $contentPageSize');
+    expect(last, findsNothing);
+    await tester.tap(load);
+    await tester.pumpAndSettle();
+    expect(last, findsOneWidget);
+    expect(load, findsNothing);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump(const Duration(milliseconds: 1));
+    await db.close();
   });
 
   testWidgets('podcast episode filters keep their empty states distinct', (
@@ -3686,99 +3745,108 @@ void main() {
     semantics.dispose();
   });
 
-  testWidgets('feed categories stay reader-only at large text', (tester) async {
-    await tester.binding.setSurfaceSize(const Size(320, 640));
-    addTearDown(() => tester.binding.setSurfaceSize(null));
-    final semantics = tester.ensureSemantics();
-    final reader = _privateFeed().copyWith(
-      id: 'reader',
-      feedUrl: 'https://example.test/reader.xml',
-      category: const Value('Technology'),
-      kind: FeedKind.reader.index,
-      isPrivate: false,
-      credentialRef: const Value(null),
-    );
-    final science = reader.copyWith(
-      id: 'science',
-      feedUrl: 'https://example.test/science.xml',
-      category: const Value('Science'),
-    );
-    final duplicateScience = reader.copyWith(
-      id: 'science-duplicate',
-      feedUrl: 'https://example.test/more-science.xml',
-      category: const Value('science'),
-    );
-    final categorizedPodcast = _privateFeed().copyWith(
-      category: const Value('Podcast category'),
-    );
+  testWidgets(
+    'large text settings show feed categories or restored podcast limits',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(320, 640));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final semantics = tester.ensureSemantics();
+      final reader = _privateFeed().copyWith(
+        id: 'reader',
+        feedUrl: 'https://example.test/reader.xml',
+        category: const Value('Technology'),
+        kind: FeedKind.reader.index,
+        isPrivate: false,
+        credentialRef: const Value(null),
+      );
+      final science = reader.copyWith(
+        id: 'science',
+        feedUrl: 'https://example.test/science.xml',
+        category: const Value('Science'),
+      );
+      final duplicateScience = reader.copyWith(
+        id: 'science-duplicate',
+        feedUrl: 'https://example.test/more-science.xml',
+        category: const Value('science'),
+      );
+      final categorizedPodcast = _privateFeed().copyWith(
+        category: const Value('Podcast category'),
+      );
 
-    Future<void> pumpSettings(Feed feed) async {
-      await tester.pumpWidget(
-        ProviderScope(
-          overrides: [
-            feedsProvider.overrideWith(
-              (_) => Stream.value([
-                reader,
-                science,
-                duplicateScience,
-                categorizedPodcast,
-              ]),
+      Future<void> pumpSettings(Feed feed) async {
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              feedsProvider.overrideWith(
+                (_) => Stream.value([
+                  reader,
+                  science,
+                  duplicateScience,
+                  categorizedPodcast,
+                ]),
+              ),
+            ],
+            child: MaterialApp(
+              theme: TrickleTheme.dark,
+              builder: (context, child) => MediaQuery(
+                data: MediaQuery.of(context)
+                    .copyWith(textScaler: const TextScaler.linear(2)),
+                child: child!,
+              ),
+              home: Scaffold(body: FeedSettingsSheet(feed: feed)),
             ),
-          ],
-          child: MaterialApp(
-            theme: TrickleTheme.dark,
-            builder: (context, child) => MediaQuery(
-              data: MediaQuery.of(context)
-                  .copyWith(textScaler: const TextScaler.linear(2)),
-              child: child!,
-            ),
-            home: Scaffold(body: FeedSettingsSheet(feed: feed)),
           ),
+        );
+        await tester.pumpAndSettle();
+      }
+
+      await pumpSettings(reader);
+      expect(find.text('Category'), findsOneWidget);
+      expect(find.text('Technology'), findsOneWidget);
+      expect(
+        find.text('Optional. Choose a category or enter a new one.'),
+        findsOneWidget,
+      );
+      expect(find.text('New feed item notifications'), findsOneWidget);
+      expect(
+        find.semantics.byLabel(
+          'New feed item notifications. '
+          'Alerts arrive when your device refreshes this feed.',
         ),
+        findsOne,
+      );
+      expect(find.byType(AdaptiveSwitchTile), findsOneWidget);
+      expect(find.byType(SwitchListTile), findsNothing);
+      expect(tester.takeException(), isNull);
+
+      await tester.tap(find.widgetWithText(TextField, 'Technology'));
+      await tester.pumpAndSettle();
+      expect(find.text('Science'), findsOneWidget);
+      expect(find.text('science'), findsNothing);
+      expect(find.text('Podcast category'), findsNothing);
+      await tester.enterText(
+        find.widgetWithText(TextField, 'Technology'),
+        'sci',
       );
       await tester.pumpAndSettle();
-    }
+      expect(find.text('Science'), findsOneWidget);
+      await tester.tap(find.text('Science'));
+      await tester.pumpAndSettle();
+      expect(find.widgetWithText(TextField, 'Science'), findsOneWidget);
 
-    await pumpSettings(reader);
-    expect(find.text('Category'), findsOneWidget);
-    expect(find.text('Technology'), findsOneWidget);
-    expect(
-      find.text('Optional. Choose a category or enter a new one.'),
-      findsOneWidget,
-    );
-    expect(find.text('New feed item notifications'), findsOneWidget);
-    expect(
-      find.semantics.byLabel(
-        'New feed item notifications. '
-        'Alerts arrive when your device refreshes this feed.',
-      ),
-      findsOne,
-    );
-    expect(find.byType(AdaptiveSwitchTile), findsOneWidget);
-    expect(find.byType(SwitchListTile), findsNothing);
-    expect(tester.takeException(), isNull);
+      await tester.enterText(find.byType(TextField).first, 'Culture');
+      expect(find.widgetWithText(TextField, 'Culture'), findsOneWidget);
 
-    await tester.tap(find.widgetWithText(TextField, 'Technology'));
-    await tester.pumpAndSettle();
-    expect(find.text('Science'), findsOneWidget);
-    expect(find.text('science'), findsNothing);
-    expect(find.text('Podcast category'), findsNothing);
-    await tester.enterText(find.widgetWithText(TextField, 'Technology'), 'sci');
-    await tester.pumpAndSettle();
-    expect(find.text('Science'), findsOneWidget);
-    await tester.tap(find.text('Science'));
-    await tester.pumpAndSettle();
-    expect(find.widgetWithText(TextField, 'Science'), findsOneWidget);
-
-    await tester.enterText(find.byType(TextField).first, 'Culture');
-    expect(find.widgetWithText(TextField, 'Culture'), findsOneWidget);
-
-    await pumpSettings(_privateFeed());
-    expect(find.text('Category'), findsNothing);
-    expect(find.text('Technology'), findsNothing);
-    expect(tester.takeException(), isNull);
-    semantics.dispose();
-  });
+      await pumpSettings(
+        _privateFeed().copyWith(autoDownload: true, autoDownloadLimit: 4),
+      );
+      expect(find.text('4 episodes'), findsOneWidget);
+      expect(find.text('Category'), findsNothing);
+      expect(find.text('Technology'), findsNothing);
+      expect(tester.takeException(), isNull);
+      semantics.dispose();
+    },
+  );
 
   testWidgets('busy feed settings remain dismissible', (tester) async {
     final secret = Completer<PrivateFeedSecret?>();

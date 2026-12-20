@@ -15,6 +15,28 @@ import 'package:webview_flutter_platform_interface/webview_flutter_platform_inte
 import 'support/playback_harness.dart';
 
 void main() {
+  testWidgets(
+    'a failing video stays retryable through late page and state events',
+    (tester) async {
+      await _withVideo(tester, (_, platform) async {
+        final web = platform.controller;
+        web.emit('video-state', playing: true);
+        await tester.pump();
+        web.emit('video-error');
+        web.emit('video-state');
+        web._navigation.finished(web._url);
+        await tester.pump();
+        expect(find.byTooltip('Try video again'), findsOneWidget);
+
+        await tester.tap(find.byTooltip('Try video again'));
+        await tester.pump();
+        web.emit('video-state', playing: true);
+        await tester.pump();
+        expect(find.text('Playing'), findsOneWidget);
+      });
+    },
+  );
+
   testWidgets('a late play event cannot keep inline video playing offscreen', (
     tester,
   ) async {

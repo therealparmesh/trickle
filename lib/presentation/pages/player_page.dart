@@ -15,7 +15,7 @@ import '../../data/database/app_database.dart';
 import '../../data/repositories/episode_extras_repository.dart';
 import '../../features/player/trickle_audio_handler.dart';
 import '../playback_presentation.dart';
-import '../sharing.dart';
+import '../links.dart';
 import '../widgets/common.dart';
 import '../widgets/design_system.dart';
 import '../widgets/episode_show_notes.dart';
@@ -762,14 +762,7 @@ class _ExtrasState extends ConsumerState<_Extras> {
                           ),
                         ),
                         title: Text(bookmark.note ?? 'Saved position'),
-                        onTap: () => runUiAction(
-                          context,
-                          () => ref
-                              .read(audioHandlerProvider)
-                              .seek(
-                                Duration(milliseconds: bookmark.positionMs),
-                              ),
-                        ),
+                        onTap: () => _seek(bookmark.positionMs),
                         trailing: IconButton(
                           tooltip: 'Delete bookmark',
                           icon: const Icon(Icons.delete_outline_rounded),
@@ -860,6 +853,13 @@ class _ExtrasState extends ConsumerState<_Extras> {
     );
   }
 
+  Future<void> _seek(int positionMs) => runUiAction(
+    context,
+    () => ref
+        .read(audioHandlerProvider)
+        .seekEpisode(widget.episodeId, Duration(milliseconds: positionMs)),
+  );
+
   Widget _chaptersBody(AsyncValue<List<Chapter>>? chapters) {
     if (chapters == null || chapters.isLoading) {
       return const InlineLoadingView(label: 'Loading chapters');
@@ -883,12 +883,7 @@ class _ExtrasState extends ConsumerState<_Extras> {
             leading: Text(
               formatDuration(Duration(milliseconds: chapter.startMs)),
             ),
-            onTap: () => runUiAction(
-              context,
-              () => ref
-                  .read(audioHandlerProvider)
-                  .seek(Duration(milliseconds: chapter.startMs)),
-            ),
+            onTap: () => _seek(chapter.startMs),
           ),
       ],
     );
@@ -970,12 +965,7 @@ class _ExtrasState extends ConsumerState<_Extras> {
                     : Text(segment.speaker!),
                 onTap: segment.startMs == null
                     ? null
-                    : () => runUiAction(
-                        context,
-                        () => ref
-                            .read(audioHandlerProvider)
-                            .seek(Duration(milliseconds: segment.startMs!)),
-                      ),
+                    : () => _seek(segment.startMs!),
               ),
           if (visible.length < matches.length)
             TextButton.icon(

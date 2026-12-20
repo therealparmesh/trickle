@@ -63,13 +63,15 @@ void main() {
         );
         expect(
           await database
-              .watchFilteredEpisodeCountForFeed(
+              .watchFilteredEpisodesForFeed(
                 feedId: 'feed',
+                limit: 10,
+                sort: ContentSort.newest,
                 filter: EpisodeFeedFilter.all,
                 query: query,
               )
               .first,
-          count,
+          hasLength(count),
         );
       }
     },
@@ -641,14 +643,6 @@ void main() {
       EpisodeFeedFilter.saved: <String>[],
       EpisodeFeedFilter.downloaded: ['download'],
     }.entries) {
-      final count = await database
-          .watchFilteredEpisodeCountForFeed(
-            feedId: 'podcast',
-            filter: entry.key,
-            query: 'signal',
-          )
-          .first;
-      expect(count, entry.value.length, reason: entry.key.name);
       for (final sort in ContentSort.values) {
         final rows = await database
             .watchFilteredEpisodesForFeed(
@@ -1003,15 +997,6 @@ void main() {
       'partial-newer',
       'partial-older',
     });
-    expect(
-      await database
-          .watchFilteredEpisodeCountForFeed(
-            feedId: 'podcast',
-            filter: EpisodeFeedFilter.unplayed,
-          )
-          .first,
-      unplayed.length,
-    );
     await database
         .into(database.playbackProgresses)
         .insert(

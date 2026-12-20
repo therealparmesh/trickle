@@ -1,13 +1,14 @@
-import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
 import 'package:crypto/crypto.dart';
-import 'package:flutter/foundation.dart' show Uint8List;
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
 import '../../core/constants.dart';
+import '../../core/errors.dart';
+import '../../core/serial_operations.dart';
+import '../cache_files.dart';
 import '../network/safe_network_client.dart';
 
 final class SafeImageCache {
@@ -15,32 +16,24 @@ final class SafeImageCache {
     this._network, {
     Future<Directory> Function()? cacheDirectory,
     DateTime Function()? now,
-    int maxFiles = defaultMaxFiles,
-    int maxBytes = defaultMaxBytes,
-    Duration maxAge = defaultMaxAge,
+    int maxFiles = 200,
+    int maxBytes = 64 * 1024 * 1024,
   }) : _cacheDirectory = cacheDirectory,
        _now = now ?? DateTime.now,
        _maxFiles = maxFiles,
-       _maxBytes = maxBytes,
-       _maxAge = maxAge;
+       _maxBytes = maxBytes;
 
-  static const defaultMaxFiles = 200;
-  static const defaultMaxBytes = 64 * 1024 * 1024;
-  static const defaultMaxAge = Duration(days: 30);
+  static const _maxAge = Duration(days: 30);
   static const _folder = 'image_cache';
-  static int _nonce = 0;
 
   final SafeNetworkClient _network;
   final Future<Directory> Function()? _cacheDirectory;
   final DateTime Function() _now;
   final int _maxFiles;
   final int _maxBytes;
-  final Duration _maxAge;
   final Map<String, Future<String?>> _inFlight = {};
-  final Set<String> _activeTemps = {};
-  Future<void> _eviction = Future<void>.value();
-  int? _cachedFiles;
-  int? _cachedBytes;
+  late final _writes = SerialOperations();
+  Map<String, int>? _sizes;
 
   Future<Directory> _root() async {
     final base = await (_cacheDirectory?.call() ?? getTemporaryDirectory());
@@ -124,104 +117,45 @@ final class SafeImageCache {
           !contentType.startsWith('image/')) {
         return await existingStale();
       }
-      await _write(target, document.bytes);
-      return target.path;
-    } on Object {
+      return await _writes.run(() async {
+        await writeCacheFile(target, document.bytes, timestamp: _now());
+        final sizes = _sizes;
+        if (sizes != null) sizes[key] = document.bytes.length;
+        if (sizes == null ||
+            sizes.length > _maxFiles ||
+            sizes.values.fold<int>(0, (a, b) => a + b) > _maxBytes) {
+          await _evictNow();
+        }
+        return await target.exists() ? target.path : null;
+      });
+    } on Object catch (error) {
+      if (error is NetworkException && error.accessDenied) {
+        await _writes.run(() async {
+          await tryDeleteCacheFile(target);
+          _sizes?.remove(key);
+        });
+        return null;
+      }
       final fallback = await existingStale();
       if (fallback != null) return fallback;
       rethrow;
     }
   }
 
-  Future<void> _write(File target, Uint8List bytes) async {
-    final existed = await target.exists();
-    await target.parent.create(recursive: true);
-    final temp = File('${target.path}.tmp.${++_nonce}');
-    _activeTemps.add(temp.path);
-    try {
-      await temp.writeAsBytes(bytes, flush: true);
-      final now = _now();
-      try {
-        await temp.setLastModified(now);
-        await temp.setLastAccessed(now);
-      } on Object {
-        // Ignore timestamp errors on restricted filesystems.
-      }
-      await temp.rename(target.path);
-    } on Object {
-      try {
-        if (await temp.exists()) await temp.delete();
-      } on Object {
-        // Ignore secondary cleanup failure for a failed temp write.
-      }
-      rethrow;
-    } finally {
-      _activeTemps.remove(temp.path);
-    }
-    if (_cachedFiles != null && _cachedBytes != null) {
-      if (!existed) _cachedFiles = _cachedFiles! + 1;
-      _cachedBytes = _cachedBytes! + bytes.length;
-    }
-    if (_cachedFiles == null ||
-        _cachedBytes == null ||
-        _cachedFiles! > _maxFiles ||
-        _cachedBytes! > _maxBytes) {
-      await evict();
-    }
-  }
-
-  Future<void> evict() =>
-      _eviction = _eviction.then((_) => _evictNow()).catchError((Object _) {});
+  Future<void> evict() => _writes.run(_evictNow);
 
   Future<void> _evictNow() async {
-    final root = await _root();
-    if (!await root.exists()) {
-      _cachedFiles = 0;
-      _cachedBytes = 0;
-      return;
-    }
-    final now = _now();
-    final entries = <({File file, DateTime lastUsed, int size})>[];
-    await for (final entity in root.list(followLinks: false)) {
-      if (_activeTemps.contains(entity.path)) continue;
-      if (entity is! File || !entity.path.endsWith('.img')) {
-        await _tryDelete(entity);
-        continue;
-      }
-      final stat = await entity.stat();
-      final lastUsed = stat.accessed.isAfter(stat.modified)
-          ? stat.accessed
-          : stat.modified;
-      if (stat.size <= 0 || now.difference(lastUsed) >= _maxAge) {
-        await _tryDelete(entity);
-        continue;
-      }
-      entries.add((file: entity, lastUsed: lastUsed, size: stat.size));
-    }
-    entries.sort((left, right) => right.lastUsed.compareTo(left.lastUsed));
-    var keptFiles = 0;
-    var keptBytes = 0;
-    var evicting = false;
-    for (final entry in entries) {
-      if (evicting ||
-          keptFiles >= _maxFiles ||
-          keptBytes + entry.size > _maxBytes) {
-        evicting = true;
-        await _tryDelete(entry.file);
-        continue;
-      }
-      keptFiles++;
-      keptBytes += entry.size;
-    }
-    _cachedFiles = keptFiles;
-    _cachedBytes = keptBytes;
-  }
-
-  Future<void> _tryDelete(FileSystemEntity entity) async {
     try {
-      if (await entity.exists()) await entity.delete(recursive: true);
+      _sizes = await trimCacheDirectory(
+        await _root(),
+        extension: '.img',
+        maxFiles: _maxFiles,
+        maxBytes: _maxBytes,
+        unusedSince: _now().subtract(_maxAge),
+      );
     } on Object {
-      // Best-effort eviction; retried on the next eviction pass.
+      // A failed scan should not break artwork. Retry on the next write.
+      _sizes = null;
     }
   }
 }

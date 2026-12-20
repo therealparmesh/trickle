@@ -9,6 +9,8 @@ sealed class TrickleException implements Exception {
 final class NetworkException extends TrickleException {
   const NetworkException(super.message, {this.statusCode});
   final int? statusCode;
+
+  bool get accessDenied => statusCode == 401 || statusCode == 403;
 }
 
 final class UnsafeAddressException extends TrickleException {

@@ -9,6 +9,7 @@ import 'package:dio/dio.dart';
 import 'package:drift/drift.dart' hide isNull, isNotNull;
 import 'package:drift/native.dart';
 import 'package:file_selector/file_selector.dart';
+import 'package:flutter/services.dart' show MethodChannel, PlatformException;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:trickle/core/constants.dart';
@@ -47,6 +48,36 @@ void main() {
   });
 
   tearDown(() => database.close());
+
+  test(
+    'backup sharing distinguishes dismissal and cleans up every outcome',
+    () async {
+      final messenger =
+          TestWidgetsFlutterBinding.ensureInitialized().defaultBinaryMessenger;
+      const share = MethodChannel('dev.fluttercommunity.plus/share');
+      late File shared;
+      var result = 'share-target';
+      messenger.setMockMethodCallHandler(share, (call) async {
+        shared = File((call.arguments['paths'] as List).single as String);
+        final zip = ZipDecoder().decodeBytes(await shared.readAsBytes());
+        expect(zip.findFile('manifest.json'), isNotNull);
+        if (result == 'error') throw PlatformException(code: 'failed');
+        return result;
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(share, null));
+      expect(await backups.exportAndShare(), isEmpty);
+      expect(await shared.exists(), isFalse);
+      result = '';
+      expect(await backups.exportAndShare(), isNull);
+      expect(await shared.exists(), isFalse);
+      result = 'error';
+      await expectLater(
+        backups.exportAndShare(),
+        throwsA(isA<PlatformException>()),
+      );
+      expect(await shared.exists(), isFalse);
+    },
+  );
 
   test('concurrent exports replace only their destination', () async {
     final dir = await Directory.systemTemp.createTemp('concurrent-exports-');
@@ -320,10 +351,10 @@ void main() {
         "INSERT INTO feeds(id,title,feed_url,created_at,updated_at) VALUES ('reader','Reader','https://example.test/reader',1,1)",
       );
       await database.customStatement('''
-      WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<9000)
+      WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<600)
       INSERT INTO articles(id,feed_id,title,content_html,canonical_url,discovered_at,read_at,starred)
-      SELECT 'a'||x,'reader','Article '||x,replace(hex(zeroblob(3000)),'0','x'),
-        'https://example.test/article/'||x,x,CASE WHEN x=9000 THEN x ELSE NULL END,x=9000 FROM n
+      SELECT 'a'||x,'reader','Article '||x,replace(hex(zeroblob(45000)),'0','x'),
+        'https://example.test/article/'||x,x,CASE WHEN x=600 THEN x ELSE NULL END,x=600 FROM n
     ''');
       await database
           .into(database.appSettings)
@@ -352,15 +383,14 @@ void main() {
       await database.close();
       database = AppDatabase.forTesting(NativeDatabase.memory());
       final result = await BackupService(database).importFile(file);
-      expect(result.articles, 9000);
+      expect(result.articles, 600);
       final last =
           await (database.select(database.articles)..where(
-                (row) => row.canonicalUrl.equals(
-                  'https://example.test/article/9000',
-                ),
+                (row) =>
+                    row.canonicalUrl.equals('https://example.test/article/600'),
               ))
               .getSingle();
-      expect(last.contentHtml, 'x' * 6000);
+      expect(last.contentHtml, 'x' * 90000);
       expect(last.starred, isTrue);
       expect(last.readAt, isNotNull);
       expect(
@@ -1699,6 +1729,14 @@ void main() {
           ),
         );
     await privateFeeds.saveMediaUrl(episodeId, mediaUrl);
+    await database.customStatement('''
+      INSERT INTO episodes(id,feed_id,title,enclosure_url,discovered_at)
+      VALUES ('offline','other-access','Offline episode','private-media://offline',1)
+    ''');
+    await database.customStatement('''
+      INSERT INTO transcripts(id,episode_id,url,content,fetched_at)
+      VALUES ('track','offline','https://example.com/transcript','offlinewords',1)
+    ''');
     await database
         .into(database.playbackProgresses)
         .insert(
@@ -1731,8 +1769,8 @@ void main() {
       otherCredentialRef,
     );
     expect(
-      (await database.select(database.episodes).getSingle()).id,
-      episodeId,
+      (await database.select(database.episodes).get()).map((e) => e.id),
+      unorderedEquals([episodeId, 'offline']),
     );
     expect(await privateFeeds.readMediaUrl(episodeId), currentMedia);
     expect(
@@ -1823,12 +1861,18 @@ void main() {
     expect(offline.credentialRef, isNull);
     expect(offline.refreshError, contains('Update private access'));
     expect(records.toString(), isNot(contains('Bearer separate')));
+    expect(await database.search('offlinewords'), hasLength(1));
     await repository.updatePrivateAccess(
       offline.id,
       feedUrl.toString(),
       bearerToken: 'new-access',
     );
     final connected = (await database.feedById(offline.id))!;
+    expect(await database.search('offlinewords'), isEmpty);
+    expect(
+      (await database.select(database.transcripts).getSingle()).content,
+      isNull,
+    );
     expect(
       (await deviceStore.read(connected.credentialRef!))
           ?.headers['Authorization'],

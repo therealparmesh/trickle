@@ -5,8 +5,6 @@ import 'dart:ui' show Rect;
 import 'package:drift/drift.dart';
 import 'package:file_selector/file_selector.dart';
 import 'package:path/path.dart' as p;
-import 'package:path_provider/path_provider.dart';
-import 'package:share_plus/share_plus.dart';
 
 import '../core/constants.dart';
 import '../core/errors.dart';
@@ -20,6 +18,7 @@ import '../data/database/stored_item.dart';
 import '../data/nostr/nostr_event.dart';
 import '../data/security/private_feed_store.dart';
 import 'backup_archive.dart';
+import 'share_export.dart';
 
 part 'backup_restore.dart';
 
@@ -209,19 +208,15 @@ final class BackupService {
     return needsAccess;
   }
 
-  Future<List<String>> exportAndShare({Rect? sharePositionOrigin}) async {
-    final temp = await getTemporaryDirectory();
+  Future<List<String>?> exportAndShare({Rect? sharePositionOrigin}) async {
     final date = DateTime.now().toUtc().toIso8601String().split('T').first;
-    final file = File(p.join(temp.path, 'trickle-$date.zip'));
-    final needsAccess = await exportToFile(file);
-    await SharePlus.instance.share(
-      ShareParams(
-        files: [XFile(file.path, mimeType: 'application/zip')],
-        subject: 'trickle backup',
-        sharePositionOrigin: sharePositionOrigin,
-      ),
+    return shareExport(
+      filename: 'trickle-$date.zip',
+      mimeType: 'application/zip',
+      subject: 'trickle backup',
+      sharePositionOrigin: sharePositionOrigin,
+      write: exportToFile,
     );
-    return needsAccess;
   }
 
   Future<BackupResult?> pickAndImport() => _activeImport ??= _pickAndImport()

@@ -530,8 +530,7 @@ final class TrickleAudioHandler extends BaseAudioHandler with SeekHandler {
     bool standalone = false,
   }) => _playAfterResolving(
     cacheEpisode,
-    (episodeId) =>
-        standalone ? _playStandaloneEpisode(episodeId) : playEpisode(episodeId),
+    (episodeId) => playEpisode(episodeId, standalone: standalone),
   );
 
   Future<void> playVideoAfterResolving(
@@ -571,49 +570,37 @@ final class TrickleAudioHandler extends BaseAudioHandler with SeekHandler {
     if (source != null && isCurrent()) await play(source);
   }
 
-  Future<void> playEpisode(String episodeId) async {
+  Future<void> playEpisode(String episodeId, {bool standalone = false}) async {
     final intent = _beginAudioPlaybackIntent();
     final generation = ++_episodeSelectionGeneration;
     _pendingEpisodeSelectionId = episodeId;
     bool isCurrent() =>
         generation == _episodeSelectionGeneration &&
         _isAudioPlaybackIntentCurrent(intent);
+
+    Future<MediaItem?> prepare() async {
+      if (!isCurrent()) return null;
+      await _persistProgress();
+      final item = await _mediaItemForEpisode(
+        episodeId,
+        standalone: standalone,
+      );
+      if (item == null || !isCurrent()) return null;
+      if (standalone) return item;
+      final items = [...queue.value]
+        ..removeWhere((candidate) => candidate.id == episodeId);
+      items.insert(math.max(_currentQueueIndex(items), 0), item);
+      await _writeQueue(items);
+      return item;
+    }
+
     try {
-      final item = await _queueOperations.run(() async {
-        if (!isCurrent()) return null;
-        await _persistProgress();
-        final item = await _mediaItemForEpisode(episodeId);
-        if (item == null || !isCurrent()) return null;
-        final items = [...queue.value]
-          ..removeWhere((candidate) => candidate.id == episodeId);
-        final currentIndex = _currentQueueIndex(items);
-        items.insert(math.max(currentIndex, 0), item);
-        await _writeQueue(items);
-        return item;
-      });
+      final item = standalone
+          ? await prepare()
+          : await _queueOperations.run(prepare);
       if (item == null ||
           !isCurrent() ||
-          !_queueIndexes.containsKey(episodeId)) {
-        return;
-      }
-      await _load(item, autoPlay: true);
-    } finally {
-      if (generation == _episodeSelectionGeneration) {
-        _pendingEpisodeSelectionId = null;
-      }
-    }
-  }
-
-  Future<void> _playStandaloneEpisode(String episodeId) async {
-    final intent = _beginAudioPlaybackIntent();
-    final generation = ++_episodeSelectionGeneration;
-    _pendingEpisodeSelectionId = episodeId;
-    try {
-      await _persistProgress();
-      final item = await _mediaItemForEpisode(episodeId, standalone: true);
-      if (item == null ||
-          generation != _episodeSelectionGeneration ||
-          !_isAudioPlaybackIntentCurrent(intent)) {
+          (!standalone && !_queueIndexes.containsKey(episodeId))) {
         return;
       }
       await _load(item, autoPlay: true);
@@ -628,7 +615,11 @@ final class TrickleAudioHandler extends BaseAudioHandler with SeekHandler {
     _requireLibraryReady();
     await _queueOperations.run(() async {
       final item = await _mediaItemForEpisode(episodeId);
-      if (item == null) return;
+      if (item == null ||
+          (mediaItem.value?.id == episodeId &&
+              _queueIndexes.containsKey(episodeId))) {
+        return;
+      }
       final items = [...queue.value]
         ..removeWhere((entry) => entry.id == episodeId);
       items.insert(_currentQueueIndex(items) + 1, item);
@@ -1555,7 +1546,6 @@ final class TrickleAudioHandler extends BaseAudioHandler with SeekHandler {
             artworkUri?.scheme == 'https' && artworkUri?.host.isNotEmpty == true
             ? artworkUri
             : null,
-        displayDescription: episode.description,
         playable: true,
         extras: {
           'feedId': episode.feedId,

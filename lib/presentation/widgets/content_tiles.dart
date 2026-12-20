@@ -37,7 +37,6 @@ final class EpisodeTile extends ConsumerWidget {
             DownloadState.values.length - 1,
           )];
     final metadata = metadataLine([
-      listeningState.label,
       itemTimestamp(episode.publishedAt),
       compactDuration(episode.durationMs),
       sourceTitle,
@@ -59,7 +58,6 @@ final class EpisodeTile extends ConsumerWidget {
                 '${listeningState.label} episode ${episode.title}',
                 if (episode.explicit) 'Explicit',
                 if (episode.starred) 'Saved',
-                if (downloadState == DownloadState.complete) 'Downloaded',
                 if (metadata.isNotEmpty) metadata,
               ].join('. '),
               child: InkWell(
@@ -109,7 +107,10 @@ final class EpisodeTile extends ConsumerWidget {
                                 ],
                                 Expanded(
                                   child: Text(
-                                    metadata,
+                                    metadataLine([
+                                      listeningState.label,
+                                      metadata,
+                                    ]),
                                     style: TextStyle(
                                       color:
                                           download?.status ==
@@ -184,97 +185,88 @@ final class _PodcastPreviewEpisodeTileState
       compactDuration(episode.duration?.inMilliseconds),
     ]);
     return _InsetListFrame(
-      child: Semantics(
-        container: true,
-        label: [
-          'Episode ${episode.title}',
-          if (episode.explicit) 'Explicit',
-          if (metadata.isNotEmpty) metadata,
-          if (description.isNotEmpty) description,
-        ].join('. '),
-        excludeSemantics: true,
-        child: Padding(
-          padding: const EdgeInsets.all(AppSpacing.sm),
-          child: Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Artwork(
-                url: (episode.imageUrl ?? widget.fallbackArtworkUrl)
-                    ?.toString(),
-                size: AppSizes.artwork,
-                radius: AppSpacing.xs,
-                fallback:
-                    episode.imageUrl != null &&
-                        widget.fallbackArtworkUrl != null &&
-                        episode.imageUrl != widget.fallbackArtworkUrl
-                    ? Artwork(
-                        url: widget.fallbackArtworkUrl.toString(),
-                        size: AppSizes.artwork,
-                        radius: AppSpacing.xs,
-                      )
-                    : null,
-              ),
-              const SizedBox(width: AppSpacing.md),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    EpisodeTitle(
-                      title: episode.title,
-                      explicit: episode.explicit,
-                      maxLines: 2,
-                      style: Theme.of(context).textTheme.titleMedium?.copyWith(
-                        color: AppConstants.primaryText,
-                        fontWeight: FontWeight.w700,
+      child: Padding(
+        padding: const EdgeInsets.all(AppSpacing.sm),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Artwork(
+              url: (episode.imageUrl ?? widget.fallbackArtworkUrl)?.toString(),
+              size: AppSizes.artwork,
+              radius: AppSpacing.xs,
+              fallback:
+                  episode.imageUrl != null &&
+                      widget.fallbackArtworkUrl != null &&
+                      episode.imageUrl != widget.fallbackArtworkUrl
+                  ? Artwork(
+                      url: widget.fallbackArtworkUrl.toString(),
+                      size: AppSizes.artwork,
+                      radius: AppSpacing.xs,
+                    )
+                  : null,
+            ),
+            const SizedBox(width: AppSpacing.md),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  EpisodeTitle(
+                    title: episode.title,
+                    explicit: episode.explicit,
+                    maxLines: 2,
+                    style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                      color: AppConstants.primaryText,
+                      fontWeight: FontWeight.w700,
+                      height: 1.25,
+                    ),
+                  ),
+                  if (metadata.isNotEmpty) ...[
+                    const SizedBox(height: AppSpacing.sm),
+                    Text(
+                      metadata,
+                      style: const TextStyle(
+                        color: AppConstants.secondaryText,
+                        fontSize: 12,
                         height: 1.25,
                       ),
                     ),
-                    if (metadata.isNotEmpty) ...[
-                      const SizedBox(height: AppSpacing.sm),
-                      Text(
-                        metadata,
-                        style: const TextStyle(
-                          color: AppConstants.secondaryText,
-                          fontSize: 12,
-                          height: 1.25,
-                        ),
-                      ),
-                    ],
-                    if (description.isNotEmpty) ...[
-                      const SizedBox(height: AppSpacing.sm),
-                      Text(
-                        description,
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
-                          color: AppConstants.secondaryText,
-                          fontSize: 14,
-                          height: 1.5,
-                        ),
-                      ),
-                    ],
                   ],
-                ),
+                  if (description.isNotEmpty) ...[
+                    const SizedBox(height: AppSpacing.sm),
+                    Text(
+                      description,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        color: AppConstants.secondaryText,
+                        fontSize: 14,
+                        height: 1.5,
+                      ),
+                    ),
+                  ],
+                ],
               ),
-              const SizedBox(width: AppSpacing.sm),
-              Semantics(
-                button: true,
-                enabled: !_playing,
-                label: 'Play ${episode.title}',
-                excludeSemantics: true,
-                child: IconButton.filledTonal(
-                  tooltip: 'Play episode',
-                  onPressed: _playing ? null : _play,
-                  icon: _playing
-                      ? const SizedBox.square(
-                          dimension: AppSizes.progressIndicator,
-                          child: CircularProgressIndicator(strokeWidth: 2),
-                        )
-                      : const Icon(Icons.play_arrow_rounded),
-                ),
+            ),
+            const SizedBox(width: AppSpacing.sm),
+            Semantics(
+              container: true,
+              button: true,
+              enabled: !_playing,
+              label: 'Play ${episode.title}',
+              excludeSemantics: true,
+              onTap: _playing ? null : _play,
+              child: IconButton.filledTonal(
+                tooltip: 'Play episode',
+                onPressed: _playing ? null : _play,
+                icon: _playing
+                    ? const SizedBox.square(
+                        dimension: AppSizes.progressIndicator,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : const Icon(Icons.play_arrow_rounded),
               ),
-            ],
-          ),
+            ),
+          ],
         ),
       ),
     );

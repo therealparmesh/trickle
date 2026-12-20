@@ -63,7 +63,7 @@ final class LaunchView extends StatelessWidget {
                     mainAxisSize: MainAxisSize.min,
                     children: [
                       const Text(
-                        'Initialization failed. Your local data was not changed.',
+                        'Couldn’t open your library.',
                         textAlign: TextAlign.center,
                       ),
                       const SizedBox(height: 20),

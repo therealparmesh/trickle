@@ -4,6 +4,7 @@ import 'dart:typed_data';
 import 'package:dio/dio.dart';
 import 'package:drift/drift.dart' show Value;
 import 'package:drift/native.dart';
+import 'package:flutter/rendering.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
@@ -27,6 +28,7 @@ import 'package:trickle/presentation/pages/feed_detail_page.dart';
 import 'package:trickle/presentation/pages/search_page.dart';
 import 'package:trickle/services/opml_service.dart';
 
+import 'support/pump_until.dart';
 import 'support/unused_downloader.dart';
 
 void main() {
@@ -127,19 +129,9 @@ void main() {
     await tester.tap(
       find.descendant(of: importedRow, matching: find.text('Subscribe')),
     );
-    for (
-      var attempt = 0;
-      attempt < 30 && find.text('Subscribed').evaluate().isEmpty;
-      attempt++
-    ) {
-      await tester.pump(const Duration(milliseconds: 20));
-      await tester.runAsync(
-        () => Future<void>.delayed(const Duration(milliseconds: 10)),
-      );
-    }
-    expect(
+    await pumpUntil(
+      tester,
       find.descendant(of: importedRow, matching: find.text('Subscribed')),
-      findsOneWidget,
     );
     expect(tester.takeException(), isNull);
 
@@ -285,24 +277,9 @@ void main() {
       );
 
       feedAdapter.release.complete();
-      for (
-        var attempt = 0;
-        attempt < 30 &&
-            find
-                .descendant(of: firstRow, matching: find.text('Subscribed'))
-                .evaluate()
-                .isEmpty;
-        attempt++
-      ) {
-        await tester.pump(const Duration(milliseconds: 50));
-        await tester.runAsync(
-          () => Future<void>.delayed(const Duration(milliseconds: 10)),
-        );
-      }
-
-      expect(
+      await pumpUntil(
+        tester,
         find.descendant(of: firstRow, matching: find.text('Subscribed')),
-        findsOneWidget,
       );
       expect(find.text('Add podcast'), findsOneWidget);
       expect(tester.takeException(), isNull);
@@ -350,17 +327,7 @@ void main() {
 
     await tester.enterText(find.byType(EditableText), 'joe');
     await tester.pump(const Duration(milliseconds: 500));
-    for (
-      var attempt = 0;
-      attempt < 30 && find.text('Explicit Signal').evaluate().isEmpty;
-      attempt++
-    ) {
-      await tester.runAsync(
-        () => Future<void>.delayed(const Duration(milliseconds: 10)),
-      );
-      await tester.pump(const Duration(milliseconds: 20));
-    }
-    expect(find.text('Explicit Signal'), findsOneWidget);
+    await pumpUntil(tester, find.text('Explicit Signal'));
     expect(adapter.requests, 1);
 
     await tester.enterText(find.byType(EditableText), 'Joe');
@@ -537,26 +504,8 @@ void main() {
     expect(find.text('Stored episode notes.'), findsOneWidget);
 
     await tester.tap(find.text('Subscribe'));
-    for (
-      var attempt = 0;
-      attempt < 30 && find.byTooltip('Podcast settings').evaluate().isEmpty;
-      attempt++
-    ) {
-      await tester.runAsync(
-        () => Future<void>.delayed(const Duration(milliseconds: 10)),
-      );
-      await tester.pump(const Duration(milliseconds: 20));
-    }
-
-    expect(find.byTooltip('Podcast settings'), findsOneWidget);
-    for (
-      var attempt = 0;
-      attempt < 10 && find.text('First episode').evaluate().isEmpty;
-      attempt++
-    ) {
-      await tester.pump(const Duration(milliseconds: 20));
-    }
-    expect(find.text('First episode'), findsOneWidget);
+    await pumpUntil(tester, find.byTooltip('Podcast settings'));
+    await pumpUntil(tester, find.text('First episode'));
     expect(tester.takeException(), isNull);
 
     await tester.pumpWidget(const SizedBox.shrink());
@@ -695,22 +644,17 @@ void main() {
       ),
     );
 
-    for (
-      var attempt = 0;
-      attempt < 30 && find.text('First episode').evaluate().isEmpty;
-      attempt++
-    ) {
-      await tester.runAsync(
-        () => Future<void>.delayed(const Duration(milliseconds: 10)),
-      );
-      await tester.pump(const Duration(milliseconds: 20));
-    }
-
+    await pumpUntil(tester, find.text('First episode'));
     expect(find.text('Signal Podcast'), findsWidgets);
     expect(find.text('Actual show description'), findsOneWidget);
-    expect(find.text('First episode'), findsOneWidget);
     expect(find.text('Episode preview notes.'), findsOneWidget);
     expect(find.text('Subscribe'), findsOneWidget);
+    await tester.ensureVisible(find.byTooltip('Play episode'));
+    await tester.pumpAndSettle();
+    final play = tester.getSemantics(
+      find.bySemanticsLabel('Play First episode'),
+    );
+    expect(play.getSemanticsData().hasAction(SemanticsAction.tap), isTrue);
     expect(await database.select(database.feeds).get(), isEmpty);
     expect(await database.select(database.episodes).get(), isEmpty);
     expect(tester.takeException(), isNull);
@@ -781,16 +725,10 @@ void main() {
               : 'https://example.test/feed.xml',
         );
         await tester.tap(find.text('Subscribe'));
-        for (
-          var attempt = 0;
-          attempt < 40 && find.byType(AddFeedDialog).evaluate().isNotEmpty;
-          attempt++
-        ) {
-          await tester.pump(const Duration(milliseconds: 20));
-          await tester.runAsync(
-            () => Future<void>.delayed(const Duration(milliseconds: 10)),
-          );
-        }
+        await pumpUntilCondition(
+          tester,
+          () => find.byType(AddFeedDialog).evaluate().isEmpty,
+        );
         await tester.pump(const Duration(milliseconds: 300));
         final feed = (await database.select(database.feeds).get()).single;
         expect(
@@ -958,18 +896,10 @@ void main() {
     expect(find.byType(AddFeedDialog), findsNothing);
 
     adapter.release.complete();
-    for (var attempt = 0; attempt < 30; attempt++) {
-      await tester.runAsync(
-        () => Future<void>.delayed(const Duration(milliseconds: 10)),
-      );
-      await tester.pump(const Duration(milliseconds: 10));
-      final subscribed = await tester.runAsync(
-        () => database.select(database.feeds).get(),
-      );
-      if (subscribed?.isNotEmpty == true) break;
-    }
-    final subscribed = await database.select(database.feeds).get();
-    expect(subscribed, isNotEmpty);
+    await pumpUntilCondition(
+      tester,
+      () async => (await database.select(database.feeds).get()).isNotEmpty,
+    );
     expect(tester.takeException(), isNull);
 
     await tester.pumpWidget(const SizedBox.shrink());

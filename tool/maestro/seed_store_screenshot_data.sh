@@ -2,7 +2,7 @@
 set -euo pipefail
 
 readonly bundle_id="com.parmscript.trickle"
-readonly script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+script_dir="$(CDPATH='' cd -- "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$script_dir/simulator.sh"
 simulator_id="$(screenshot_simulator "${1:-}")"
 readonly calm_web_url="${2:-https://example.com/field-notes/calm-web}"
@@ -16,7 +16,8 @@ if [[ ! -f "$database" ]]; then
   exit 1
 fi
 
-sqlite3 -bail "$database" >/dev/null <<SQL
+# Android's platform-tools can shadow macOS SQLite and lack FTS5.
+/usr/bin/sqlite3 -bail "$database" >/dev/null <<SQL
 PRAGMA foreign_keys = ON;
 BEGIN IMMEDIATE;
 

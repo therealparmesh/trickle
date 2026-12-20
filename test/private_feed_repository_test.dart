@@ -20,27 +20,32 @@ import 'package:trickle/domain/feed_models.dart';
 
 void main() {
   late AppDatabase database;
-  late SafeNetworkClient network;
   late PrivateFeedStore privateFeeds;
   late FeedRepository repository;
 
-  setUp(() {
-    FlutterSecureStorage.setMockInitialValues({});
-    database = AppDatabase.forTesting(NativeDatabase.memory());
-    final dio = Dio()..httpClientAdapter = _FeedAdapter();
-    network = SafeNetworkClient.forTesting(dio, addressValidator: (_) async {});
-    privateFeeds = PrivateFeedStore(storage: const FlutterSecureStorage());
+  Dio useAdapter(HttpClientAdapter adapter) {
+    final dio = Dio()..httpClientAdapter = adapter;
+    final network = SafeNetworkClient.forTesting(
+      dio,
+      addressValidator: (_) async {},
+    );
+    addTearDown(network.close);
     repository = FeedRepository(
       database: database,
       network: network,
       privateFeeds: privateFeeds,
     );
+    return dio;
+  }
+
+  setUp(() {
+    FlutterSecureStorage.setMockInitialValues({});
+    database = AppDatabase.forTesting(NativeDatabase.memory());
+    privateFeeds = PrivateFeedStore(storage: const FlutterSecureStorage());
+    useAdapter(_FeedAdapter());
   });
 
-  tearDown(() async {
-    network.close();
-    await database.close();
-  });
+  tearDown(() => database.close());
 
   test(
     'refresh preserves transcript search and updates episode sharing links',
@@ -57,6 +62,31 @@ void main() {
   );
 
   test(
+    'non-UTF-8 query bytes keep distinct GUID-less articles on refresh',
+    () async {
+      final adapter = _ReaderFeedAdapter(includeGuid: false);
+      List<String> links(String token) => [
+        for (final value in ['%FF', '%FE', 'normal'])
+          'https://example.test/item?id=$value&amp;token=$token',
+      ];
+      adapter.links = links('old');
+      useAdapter(adapter);
+      final feed = await repository.subscribe(
+        'https://example.test/reader.xml',
+      );
+      adapter.links = links('new');
+      expect(await repository.refreshFeed(feed), isTrue);
+      final items = await database.select(database.articles).get();
+      expect(
+        items.map((item) => item.canonicalUrl),
+        unorderedEquals(
+          links('new').map((url) => url.replaceAll('&amp;', '&')),
+        ),
+      );
+    },
+  );
+
+  test(
     'refresh reads only incoming articles and leaves unchanged history alone',
     () async {
       await database.close();
@@ -64,16 +94,7 @@ void main() {
       database = AppDatabase.forTesting(
         NativeDatabase.memory().interceptWith(reads),
       );
-      network.close();
-      network = SafeNetworkClient.forTesting(
-        Dio()..httpClientAdapter = _ReaderFeedAdapter(),
-        addressValidator: (_) async {},
-      );
-      repository = FeedRepository(
-        database: database,
-        network: network,
-        privateFeeds: privateFeeds,
-      );
+      useAdapter(_ReaderFeedAdapter());
       final feed = await repository.subscribe(
         'https://example.test/reader.xml',
       );
@@ -122,16 +143,7 @@ void main() {
   );
 
   test('podcast preview rejects a non-podcast feed', () async {
-    network.close();
-    network = SafeNetworkClient.forTesting(
-      Dio()..httpClientAdapter = _ReaderFeedAdapter(),
-      addressValidator: (_) async {},
-    );
-    repository = FeedRepository(
-      database: database,
-      network: network,
-      privateFeeds: privateFeeds,
-    );
+    useAdapter(_ReaderFeedAdapter());
 
     await expectLater(
       repository.loadPodcastPreview('https://example.test/articles.xml'),
@@ -143,16 +155,7 @@ void main() {
   test(
     'podcast-only subscription rejects a reader feed before storage',
     () async {
-      network.close();
-      network = SafeNetworkClient.forTesting(
-        Dio()..httpClientAdapter = _ReaderFeedAdapter(),
-        addressValidator: (_) async {},
-      );
-      repository = FeedRepository(
-        database: database,
-        network: network,
-        privateFeeds: privateFeeds,
-      );
+      useAdapter(_ReaderFeedAdapter());
 
       await expectLater(
         repository.subscribe(
@@ -219,7 +222,6 @@ void main() {
 
       await watchOnce(feedsProvider);
       const query = (
-        feedId: null,
         category: 'Économie locale',
         filter: ArticleFeedFilter.unread,
         query: '',
@@ -227,7 +229,7 @@ void main() {
       expect(await watchOnce(filteredArticleCountProvider(query)), 2);
       final items = await watchOnce(
         filteredArticlesProvider((
-          feedId: query.feedId,
+          feedId: null,
           category: query.category,
           filter: query.filter,
           query: query.query,
@@ -335,16 +337,7 @@ void main() {
     () async {
       const url = 'https://example.test/podcast';
       const discovered = 'https://example.test/feed.xml';
-      network.close();
-      network = SafeNetworkClient.forTesting(
-        Dio()..httpClientAdapter = _FeedAdapter(feedPage: Uri.parse(url).path),
-        addressValidator: (_) async {},
-      );
-      repository = FeedRepository(
-        database: database,
-        network: network,
-        privateFeeds: privateFeeds,
-      );
+      useAdapter(_FeedAdapter(feedPage: Uri.parse(url).path));
       final preview = await repository.loadPodcastPreview(url);
       final podcast = PodcastSearchResult(
         name: preview.feed.title,
@@ -433,16 +426,7 @@ void main() {
   );
 
   test('reader categories normalize, move, rename, survive refresh, and stay reader-only', () async {
-    network.close();
-    network = SafeNetworkClient.forTesting(
-      Dio()..httpClientAdapter = _ReaderFeedAdapter(),
-      addressValidator: (_) async {},
-    );
-    repository = FeedRepository(
-      database: database,
-      network: network,
-      privateFeeds: privateFeeds,
-    );
+    useAdapter(_ReaderFeedAdapter());
     final reader = await repository.subscribe(
       'https://example.test/articles.xml',
       category: '  Science   & Tech  ',
@@ -486,16 +470,7 @@ void main() {
     await repository.updateFeedCategories([reader.id], '   ');
     expect((await database.feedById(reader.id))?.category, isNull);
 
-    network.close();
-    network = SafeNetworkClient.forTesting(
-      Dio()..httpClientAdapter = _FeedAdapter(),
-      addressValidator: (_) async {},
-    );
-    repository = FeedRepository(
-      database: database,
-      network: network,
-      privateFeeds: privateFeeds,
-    );
+    useAdapter(_FeedAdapter());
     final podcast = await repository.subscribe(
       'https://example.test/podcast.xml',
     );
@@ -632,16 +607,7 @@ void main() {
   test(
     'making a restored podcast private preserves its episode history',
     () async {
-      network.close();
-      network = SafeNetworkClient.forTesting(
-        Dio()..httpClientAdapter = _RotatingFeedAdapter(),
-        addressValidator: (_) async {},
-      );
-      repository = FeedRepository(
-        database: database,
-        network: network,
-        privateFeeds: privateFeeds,
-      );
+      useAdapter(_RotatingFeedAdapter());
       const feedId = 'restored-podcast';
       const address = 'https://example.test/podcast.xml?token=private';
       final now = DateTime.utc(2026, 10, 2);
@@ -726,22 +692,14 @@ void main() {
   );
 
   test('making a restored reader feed private preserves a saved article without merging another link', () async {
-    network.close();
-    network = SafeNetworkClient.forTesting(
-      Dio()
-        ..httpClientAdapter = _ReaderFeedAdapter(
-          includeGuid: false,
-          links: [
-            'https://example.test/other-notes',
-            'https://example.test/field-notes?token=new',
-          ],
-        ),
-      addressValidator: (_) async {},
-    );
-    repository = FeedRepository(
-      database: database,
-      network: network,
-      privateFeeds: privateFeeds,
+    useAdapter(
+      _ReaderFeedAdapter(
+        includeGuid: false,
+        links: [
+          'https://example.test/other-notes',
+          'https://example.test/field-notes?token=new',
+        ],
+      ),
     );
     const feedId = 'restored-reader';
     const address = 'https://example.test/reader.xml?token=private';
@@ -790,17 +748,8 @@ void main() {
   test(
     'private refresh matches a legacy saved article only by its stored link',
     () async {
-      network.close();
       final adapter = _ReaderFeedAdapter(includeGuid: false);
-      network = SafeNetworkClient.forTesting(
-        Dio()..httpClientAdapter = adapter,
-        addressValidator: (_) async {},
-      );
-      repository = FeedRepository(
-        database: database,
-        network: network,
-        privateFeeds: privateFeeds,
-      );
+      useAdapter(adapter);
       final feed = await repository.subscribe(
         'https://example.test/reader.xml?token=private',
       );
@@ -887,9 +836,7 @@ void main() {
       final slowStarted = Completer<void>();
       final releaseSlow = Completer<void>();
       final healthyStarted = Completer<void>();
-      network.close();
-      final dio = Dio()
-        ..httpClientAdapter = _FeedTitleAdapter('Updated podcast');
+      final dio = useAdapter(_FeedTitleAdapter('Updated podcast'));
       dio.interceptors.add(
         InterceptorsWrapper(
           onRequest: (options, handler) async {
@@ -907,15 +854,6 @@ void main() {
             handler.next(options);
           },
         ),
-      );
-      network = SafeNetworkClient.forTesting(
-        dio,
-        addressValidator: (_) async {},
-      );
-      repository = FeedRepository(
-        database: database,
-        network: network,
-        privateFeeds: privateFeeds,
       );
       final failedFeed = (await database.feedByUrl(
         'https://example.test/b-failed.xml',
@@ -986,16 +924,7 @@ void main() {
     const oldUrl = 'https://example.test/old.xml';
     const newUrl = 'https://example.test/new.xml';
     final adapter = _MovedFeedAdapter();
-    network.close();
-    network = SafeNetworkClient.forTesting(
-      Dio()..httpClientAdapter = adapter,
-      addressValidator: (_) async {},
-    );
-    repository = FeedRepository(
-      database: database,
-      network: network,
-      privateFeeds: privateFeeds,
-    );
+    useAdapter(adapter);
     final original = await repository.subscribe(oldUrl);
     final episode = await database.select(database.episodes).getSingle();
     await repository.starEpisode(episode.id, starred: true);
@@ -1019,20 +948,8 @@ void main() {
   });
 
   test('a signed redirect is not persisted as the refresh address', () async {
-    network.close();
-    await database.close();
-    database = AppDatabase.forTesting(NativeDatabase.memory());
     final adapter = _SignedRedirectAdapter();
-    network = SafeNetworkClient.forTesting(
-      Dio()..httpClientAdapter = adapter,
-      addressValidator: (_) async {},
-    );
-    privateFeeds = PrivateFeedStore(storage: const FlutterSecureStorage());
-    repository = FeedRepository(
-      database: database,
-      network: network,
-      privateFeeds: privateFeeds,
-    );
+    useAdapter(adapter);
 
     final feed = await repository.subscribe(
       'https://example.test/discover.xml',
@@ -1062,19 +979,7 @@ void main() {
   test(
     'podcast subscriptions are stored only in the podcast library',
     () async {
-      network.close();
-      await database.close();
-      database = AppDatabase.forTesting(NativeDatabase.memory());
-      network = SafeNetworkClient.forTesting(
-        Dio()..httpClientAdapter = _PodcastWithTextItemAdapter(),
-        addressValidator: (_) async {},
-      );
-      privateFeeds = PrivateFeedStore(storage: const FlutterSecureStorage());
-      repository = FeedRepository(
-        database: database,
-        network: network,
-        privateFeeds: privateFeeds,
-      );
+      useAdapter(_PodcastWithTextItemAdapter());
 
       final feed = await repository.subscribe(
         'https://example.test/show.xml',
@@ -1096,22 +1001,11 @@ void main() {
     },
   );
 
-  test(
-    'empty subscriptions keep their type as the entry mix changes',
-    () async {
-      for (final kind in FeedKind.values) {
-        network.close();
-        await database.close();
-        database = AppDatabase.forTesting(NativeDatabase.memory());
-        network = SafeNetworkClient.forTesting(
-          Dio()..httpClientAdapter = _ChangingFeedAdapter(),
-          addressValidator: (_) async {},
-        );
-        repository = FeedRepository(
-          database: database,
-          network: network,
-          privateFeeds: privateFeeds,
-        );
+  for (final kind in FeedKind.values) {
+    test(
+      'empty ${kind.name} subscriptions keep their type as the entry mix changes',
+      () async {
+        useAdapter(_ChangingFeedAdapter());
         final subscribed = await repository.subscribe(
           'https://example.test/show.xml',
           expectedKind: kind,
@@ -1131,27 +1025,15 @@ void main() {
             hasLength(kind == FeedKind.reader ? counts.$2 : 0),
           );
         }
-      }
-    },
-  );
+      },
+    );
+  }
 
   test(
     'not-modified refresh preserves content and coalesces duplicate requests',
     () async {
-      network.close();
-      await database.close();
-      database = AppDatabase.forTesting(NativeDatabase.memory());
       final adapter = _NotModifiedFeedAdapter();
-      network = SafeNetworkClient.forTesting(
-        Dio()..httpClientAdapter = adapter,
-        addressValidator: (_) async {},
-      );
-      privateFeeds = PrivateFeedStore(storage: const FlutterSecureStorage());
-      repository = FeedRepository(
-        database: database,
-        network: network,
-        privateFeeds: privateFeeds,
-      );
+      useAdapter(adapter);
 
       final subscribed = await repository.subscribe(
         'https://example.test/mixed.xml',
@@ -1428,16 +1310,7 @@ void main() {
           imageUrl: Value('https://example.test/current-artwork.png'),
         ),
       );
-      network.close();
-      network = SafeNetworkClient.forTesting(
-        Dio()..httpClientAdapter = _FeedTitleAdapter('Current response'),
-        addressValidator: (_) async {},
-      );
-      repository = FeedRepository(
-        database: database,
-        network: network,
-        privateFeeds: privateFeeds,
-      );
+      useAdapter(_FeedTitleAdapter('Current response'));
 
       expect(await repository.refreshFeed(subscribed), isTrue);
 
@@ -1456,20 +1329,8 @@ void main() {
   test(
     'rotating private media tokens keep stable identities and subscriptions',
     () async {
-      network.close();
-      await database.close();
-      database = AppDatabase.forTesting(NativeDatabase.memory());
       final adapter = _RotatingFeedAdapter();
-      network = SafeNetworkClient.forTesting(
-        Dio()..httpClientAdapter = adapter,
-        addressValidator: (_) async {},
-      );
-      privateFeeds = PrivateFeedStore(storage: const FlutterSecureStorage());
-      repository = FeedRepository(
-        database: database,
-        network: network,
-        privateFeeds: privateFeeds,
-      );
+      useAdapter(adapter);
       const feedUrl =
           'https://example.test/private/feed.xml?token=SUBSCRIPTION_SECRET';
 
@@ -1503,17 +1364,8 @@ void main() {
   );
 
   test('private refresh preserves the original episode and separates media selectors', () async {
-    network.close();
     final adapter = _RotatingFeedAdapter(episodeNumbers: [41, 42]);
-    network = SafeNetworkClient.forTesting(
-      Dio()..httpClientAdapter = adapter,
-      addressValidator: (_) async {},
-    );
-    repository = FeedRepository(
-      database: database,
-      network: network,
-      privateFeeds: privateFeeds,
-    );
+    useAdapter(adapter);
     final now = DateTime.utc(2026, 10, 2);
     const feedId = 'private-podcast';
     const feedUrl = 'https://example.test/feed.xml?token=private';
@@ -1607,17 +1459,8 @@ void main() {
   test(
     'changing a podcast URL skips automation for the back catalog only',
     () async {
-      network.close();
       final adapter = _RotatingFeedAdapter();
-      network = SafeNetworkClient.forTesting(
-        Dio()..httpClientAdapter = adapter,
-        addressValidator: (_) async {},
-      );
-      repository = FeedRepository(
-        database: database,
-        network: network,
-        privateFeeds: privateFeeds,
-      );
+      useAdapter(adapter);
       final feed = await repository.subscribe(
         'https://example.test/original.xml',
       );
@@ -1745,18 +1588,7 @@ void main() {
     () async {
       final feed = await repository.subscribe('https://example.test/old.xml');
       final other = await repository.subscribe('https://example.test/feed.xml');
-      final dio = Dio()
-        ..httpClientAdapter = _FeedAdapter(feedPage: '/discover');
-      network.close();
-      network = SafeNetworkClient.forTesting(
-        dio,
-        addressValidator: (_) async {},
-      );
-      repository = FeedRepository(
-        database: database,
-        network: network,
-        privateFeeds: privateFeeds,
-      );
+      useAdapter(_FeedAdapter(feedPage: '/discover'));
       await expectLater(
         changeAddress(feed, 'https://example.test/discover'),
         throwsA(isA<FeedParseException>()),
@@ -1785,6 +1617,29 @@ void main() {
       const EpisodesCompanion(played: Value(true), starred: Value(true)),
     );
 
+    await database
+        .update(database.transcripts)
+        .write(const TranscriptsCompanion(content: Value('prioraccount')));
+    await database.indexEpisodeTranscript(episode.id);
+    await database
+        .into(database.chapters)
+        .insert(
+          Chapter(
+            id: 'chapter',
+            episodeId: episode.id,
+            startMs: 0,
+            title: 'Old chapter',
+          ),
+        );
+    await database
+        .update(database.feeds)
+        .write(
+          const FeedsCompanion(
+            imageUrl: Value('https://example.test/cover?token=old'),
+          ),
+        );
+    expect(await database.search('prioraccount'), hasLength(1));
+
     await repository.updatePrivateAccess(
       feed.id,
       'https://example.test/feed.xml?access_token=REPLACEMENT',
@@ -1797,6 +1652,13 @@ void main() {
     expect(updatedFeed.id, feed.id);
     expect(updatedEpisode?.played, isTrue);
     expect(updatedEpisode?.starred, isTrue);
+    expect(updatedFeed.imageUrl, isNull);
+    expect(
+      (await database.select(database.transcripts).getSingle()).content,
+      isNull,
+    );
+    expect(await database.search('prioraccount'), isEmpty);
+    expect(await database.select(database.chapters).get(), isEmpty);
     expect(secret?.url.queryParameters['access_token'], 'REPLACEMENT');
     expect(await privateFeeds.read(feed.credentialRef!), isNull);
   });
@@ -1847,20 +1709,8 @@ void main() {
   });
 
   test('private access update cannot recreate a deleted secret', () async {
-    network.close();
-    await database.close();
-    database = AppDatabase.forTesting(NativeDatabase.memory());
     final adapter = _BlockingRefreshAdapter();
-    network = SafeNetworkClient.forTesting(
-      Dio()..httpClientAdapter = adapter,
-      addressValidator: (_) async {},
-    );
-    privateFeeds = PrivateFeedStore(storage: const FlutterSecureStorage());
-    repository = FeedRepository(
-      database: database,
-      network: network,
-      privateFeeds: privateFeeds,
-    );
+    useAdapter(adapter);
     final feed = await repository.subscribe(
       'https://example.test/feed.xml?access_token=ORIGINAL',
     );
@@ -1933,16 +1783,7 @@ void main() {
 
   test('a stale credential update cannot restore an older media URL', () async {
     final adapter = _CredentialRaceAdapter();
-    network.close();
-    network = SafeNetworkClient.forTesting(
-      Dio()..httpClientAdapter = adapter,
-      addressValidator: (_) async {},
-    );
-    repository = FeedRepository(
-      database: database,
-      network: network,
-      privateFeeds: privateFeeds,
-    );
+    useAdapter(adapter);
     final feed = await repository.subscribe(
       'https://example.test/feed.xml?access_token=ORIGINAL',
     );
@@ -1979,20 +1820,8 @@ void main() {
   });
 
   test('failed racing deletion restores previous private media URLs', () async {
-    network.close();
-    await database.close();
-    database = AppDatabase.forTesting(NativeDatabase.memory());
-    network = SafeNetworkClient.forTesting(
-      Dio()..httpClientAdapter = _RotatingFeedAdapter(),
-      addressValidator: (_) async {},
-    );
+    useAdapter(_RotatingFeedAdapter());
     const storage = FlutterSecureStorage();
-    privateFeeds = PrivateFeedStore(storage: storage);
-    repository = FeedRepository(
-      database: database,
-      network: network,
-      privateFeeds: privateFeeds,
-    );
     final feed = await repository.subscribe(
       'https://example.test/feed.xml?access_token=PRIVATE',
     );
@@ -2029,20 +1858,8 @@ void main() {
   });
 
   test('an in-flight refresh cannot recreate a deleted feed', () async {
-    network.close();
-    await database.close();
-    database = AppDatabase.forTesting(NativeDatabase.memory());
     final adapter = _BlockingRefreshAdapter();
-    network = SafeNetworkClient.forTesting(
-      Dio()..httpClientAdapter = adapter,
-      addressValidator: (_) async {},
-    );
-    privateFeeds = PrivateFeedStore(storage: const FlutterSecureStorage());
-    repository = FeedRepository(
-      database: database,
-      network: network,
-      privateFeeds: privateFeeds,
-    );
+    useAdapter(adapter);
     final feed = await repository.subscribe(
       'https://example.test/feed.xml?token=PRIVATE',
     );
@@ -2063,20 +1880,8 @@ void main() {
   test(
     'YouTube channel and playlist URLs resolve to public Atom feeds',
     () async {
-      network.close();
-      await database.close();
-      database = AppDatabase.forTesting(NativeDatabase.memory());
       final adapter = _YouTubeFeedAdapter();
-      network = SafeNetworkClient.forTesting(
-        Dio()..httpClientAdapter = adapter,
-        addressValidator: (_) async {},
-      );
-      privateFeeds = PrivateFeedStore(storage: const FlutterSecureStorage());
-      repository = FeedRepository(
-        database: database,
-        network: network,
-        privateFeeds: privateFeeds,
-      );
+      useAdapter(adapter);
 
       final channel = await repository.subscribe(
         'https://www.youtube.com/@GoogleDevelopers',
@@ -2127,9 +1932,10 @@ final class _FeedAdapter implements HttpClientAdapter {
     if (options.uri.path == feedPage) {
       return ResponseBody.fromString(
         '<html><head>'
+        '<link rel="alternate" type="application/rss+xml" href="https://[broken">'
         '<link rel="alternate" type="application/rss+xml" href="/retired.xml">'
         '<link rel="alternate" type="application/rss+xml" href="/articles.xml">'
-        '<link rel="alternate" type="application/rss+xml" href="/feed.xml">'
+        '<link rel="Alternate" type="application/rss+xml; charset=utf-8" href="/feed.xml">'
         '</head></html>',
         200,
         headers: {

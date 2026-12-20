@@ -69,6 +69,8 @@ final class NostrAttachmentData {
   final int? height;
   final int? durationMs;
   final List<String> fallbackUrls;
+
+  ArticleMediaKind get kind => ArticleMediaKind.attachment(url, mimeType);
 }
 
 final class NostrPostData {
@@ -279,11 +281,12 @@ NostrProfileData? _profile(String content) {
   try {
     final json = jsonDecode(content);
     if (json is! Map) return null;
-    final map = json.cast<Object?, Object?>();
     return NostrProfileData(
-      name: _shortText(map['display_name'] ?? map['name'], 120),
-      about: _shortText(map['about'], 4000),
-      picture: _publicMediaUrl(map['picture'] as String?),
+      name:
+          _shortText(json['display_name'], 120) ??
+          _shortText(json['name'], 120),
+      about: _shortText(json['about'], 4000),
+      picture: _publicMediaUrl(json['picture']),
     );
   } on Object {
     return null;
@@ -325,21 +328,8 @@ NostrPostData _post(NostrEvent event) {
 }
 
 ArticleMediaKind _mediaKind(List<NostrAttachmentData> attachments) {
-  final kinds = <ArticleMediaKind>{};
-  for (final attachment in attachments) {
-    final mime = attachment.mimeType?.toLowerCase();
-    final path = Uri.tryParse(attachment.url)?.path.toLowerCase() ?? '';
-    if (mime?.startsWith('image/') == true ||
-        RegExp(r'\.(avif|gif|jpe?g|png|webp)$').hasMatch(path)) {
-      kinds.add(ArticleMediaKind.image);
-    } else if (mime?.startsWith('audio/') == true ||
-        RegExp(r'\.(aac|flac|m4a|mp3|ogg|opus|wav)$').hasMatch(path)) {
-      kinds.add(ArticleMediaKind.audio);
-    } else if (mime?.startsWith('video/') == true ||
-        RegExp(r'\.(m3u8|m4v|mov|mp4|webm)$').hasMatch(path)) {
-      kinds.add(ArticleMediaKind.video);
-    }
-  }
+  final kinds = attachments.map((item) => item.kind).toSet()
+    ..remove(ArticleMediaKind.none);
   return kinds.isEmpty
       ? ArticleMediaKind.none
       : kinds.length == 1
@@ -413,7 +403,9 @@ String _postTitle(String source, int kind) {
       _ => 'Post',
     };
   }
-  return compact.length <= 120 ? compact : '${compact.substring(0, 119)}…';
+  return compact.runes.length <= 120
+      ? compact
+      : '${String.fromCharCodes(compact.runes.take(119))}…';
 }
 
 String _withoutAttachmentUrls(String content, Iterable<String> urls) {
@@ -424,8 +416,9 @@ String _withoutAttachmentUrls(String content, Iterable<String> urls) {
   return value;
 }
 
-String? _publicMediaUrl(String? raw) {
-  final uri = Uri.tryParse(raw?.trim() ?? '');
+String? _publicMediaUrl(Object? raw) {
+  if (raw is! String) return null;
+  final uri = Uri.tryParse(raw.trim());
   if (uri == null ||
       uri.scheme.toLowerCase() != 'https' ||
       uri.host.isEmpty ||
@@ -439,7 +432,9 @@ String? _shortText(Object? value, int limit) {
   if (value is! String) return null;
   final text = value.trim();
   if (text.isEmpty) return null;
-  return text.length <= limit ? text : text.substring(0, limit);
+  return text.length <= limit
+      ? text
+      : String.fromCharCodes(text.runes.take(limit));
 }
 
 int? _positiveInt(String? raw) {
@@ -449,11 +444,13 @@ int? _positiveInt(String? raw) {
 
 int? _durationMs(String? raw) {
   final seconds = double.tryParse(raw ?? '');
-  if (seconds == null || !seconds.isFinite || seconds <= 0) return null;
-  final milliseconds = (seconds * 1000).round();
-  return milliseconds <= const Duration(days: 7).inMilliseconds
-      ? milliseconds
-      : null;
+  if (seconds == null ||
+      !seconds.isFinite ||
+      seconds <= 0 ||
+      seconds > const Duration(days: 7).inSeconds) {
+    return null;
+  }
+  return (seconds * 1000).round();
 }
 
 bool _isHex(String value, int length) =>

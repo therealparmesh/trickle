@@ -14,38 +14,67 @@ void main() {
 
   tearDown(() => database.close());
 
+  final now = DateTime.utc(2026, 7, 16);
+  Future<void> seed(
+    int count, {
+    int limit = 1,
+    bool autoDownload = true,
+    bool autoQueue = false,
+    bool applied = false,
+  }) async {
+    await database
+        .into(database.feeds)
+        .insert(
+          FeedsCompanion.insert(
+            id: 'feed',
+            title: 'Feed',
+            feedUrl: 'https://example.com/feed',
+            autoDownload: Value(autoDownload),
+            autoQueue: Value(autoQueue),
+            autoDownloadLimit: Value(limit),
+            createdAt: now,
+            updatedAt: now,
+          ),
+        );
+    for (var index = 0; index < count; index++) {
+      await database
+          .into(database.episodes)
+          .insert(
+            EpisodesCompanion.insert(
+              id: 'episode-$index',
+              feedId: 'feed',
+              title: 'Episode $index',
+              enclosureUrl: 'https://example.com/$index.mp3',
+              publishedAt: Value(now.add(Duration(hours: index))),
+              discoveredAt: now,
+              automationApplied: Value(applied),
+            ),
+          );
+    }
+  }
+
+  Future<void> addTransfer(
+    int index,
+    DownloadState status, {
+    bool automatic = true,
+  }) async {
+    await database
+        .into(database.mediaDownloads)
+        .insert(
+          MediaDownloadsCompanion.insert(
+            episodeId: 'episode-$index',
+            taskId: 'task-$index',
+            automatic: Value(automatic),
+            status: Value(status.index),
+            updatedAt: now,
+          ),
+        );
+  }
+
   test(
     'download retries respect the limit and do not restore a cleared queue',
     () async {
-      final now = DateTime.utc(2026, 7, 16);
-      await database
-          .into(database.feeds)
-          .insert(
-            FeedsCompanion.insert(
-              id: 'feed',
-              title: 'Feed',
-              feedUrl: 'https://example.com/feed',
-              autoDownload: const Value(true),
-              autoQueue: const Value(true),
-              autoDownloadLimit: const Value(2),
-              createdAt: now,
-              updatedAt: now,
-            ),
-          );
-      for (var index = 0; index < 4; index++) {
-        await database
-            .into(database.episodes)
-            .insert(
-              EpisodesCompanion.insert(
-                id: 'episode-$index',
-                feedId: 'feed',
-                title: 'Episode $index',
-                enclosureUrl: 'https://example.com/$index.mp3',
-                publishedAt: Value(now.add(Duration(hours: index))),
-                discoveredAt: now,
-              ),
-            );
-      }
+      await seed(4, limit: 2, autoQueue: true);
       final downloaded = <String>[];
       Future<void> run({required bool canDownload}) => applyPodcastAutomation(
         database: database,
@@ -81,35 +110,7 @@ void main() {
   );
 
   test('failed queue staging rolls back its batch and can retry', () async {
-    final now = DateTime.utc(2026, 7, 16);
-    await database
-        .into(database.feeds)
-        .insert(
-          FeedsCompanion.insert(
-            id: 'feed',
-            title: 'Feed',
-            feedUrl: 'https://example.com/feed',
-            autoQueue: const Value(true),
-            autoDownloadLimit: const Value(1),
-            createdAt: now,
-            updatedAt: now,
-          ),
-        );
-    for (var index = 0; index < 2; index++) {
-      await database
-          .into(database.episodes)
-          .insert(
-            EpisodesCompanion.insert(
-              id: 'episode-$index',
-              feedId: 'feed',
-              title: 'Episode $index',
-              enclosureUrl: 'https://example.com/$index.mp3',
-              publishedAt: Value(now.add(Duration(hours: index))),
-              discoveredAt: now,
-            ),
-          );
-    }
-
+    await seed(2, autoQueue: true, autoDownload: false);
     await database.customStatement('''
         CREATE TRIGGER reject_queue_stage BEFORE INSERT ON pending_queue_adds
         WHEN NEW.episode_id = 'episode-0'
@@ -138,53 +139,10 @@ void main() {
     );
   });
 
-  test('failed and canceled automatic downloads are retried', () async {
-    final now = DateTime.utc(2026, 7, 17);
-    await database
-        .into(database.feeds)
-        .insert(
-          FeedsCompanion.insert(
-            id: 'feed',
-            title: 'Feed',
-            feedUrl: 'https://example.com/feed',
-            autoDownload: const Value(true),
-            autoDownloadLimit: const Value(1),
-            createdAt: now,
-            updatedAt: now,
-          ),
-        );
-    for (var index = 0; index < 3; index++) {
-      final episodeId = 'episode-$index';
-      await database
-          .into(database.episodes)
-          .insert(
-            EpisodesCompanion.insert(
-              id: episodeId,
-              feedId: 'feed',
-              title: 'Episode $index',
-              enclosureUrl: 'https://example.com/$index.mp3',
-              publishedAt: Value(now.add(Duration(hours: index))),
-              discoveredAt: now,
-            ),
-          );
-      if (index < 2) {
-        await database
-            .into(database.mediaDownloads)
-            .insert(
-              MediaDownloadsCompanion.insert(
-                episodeId: episodeId,
-                taskId: 'task-$index',
-                automatic: const Value(true),
-                status: Value(
-                  index == 0
-                      ? DownloadState.failed.index
-                      : DownloadState.canceled.index,
-                ),
-                updatedAt: now,
-              ),
-            );
-      }
-    }
+  test('pending automation retries failed and canceled transfers beyond the new item limit', () async {
+    await seed(3);
+    await addTransfer(0, DownloadState.failed);
+    await addTransfer(1, DownloadState.canceled);
     final retried = <String>[];
 
     await applyPodcastAutomation(
@@ -201,82 +159,35 @@ void main() {
     );
   });
 
-  test(
-    'only failed automatic transfers retry and never restage queue entries',
-    () async {
-      await database.customStatement(
-        "INSERT INTO feeds(id,title,feed_url,created_at,updated_at,auto_download,auto_queue) VALUES ('feed','Feed','https://example.test',1,1,1,1)",
-      );
-      for (final id in ['manual', 'auto', 'canceled']) {
-        await database.customStatement(
-          "INSERT INTO episodes(id,feed_id,title,enclosure_url,discovered_at,automation_applied) VALUES (?,'feed','Episode','https://example.test/audio',1,1)",
-          [id],
-        );
-        await database.customStatement(
-          "INSERT INTO media_downloads(episode_id,task_id,automatic,status,updated_at) VALUES (?,?,?,?,1)",
-          [
-            id,
-            id,
-            id == 'manual' ? 0 : 1,
-            id == 'canceled'
-                ? DownloadState.canceled.index
-                : DownloadState.failed.index,
-          ],
-        );
-      }
-      final retried = <String>[];
-      await applyPodcastAutomation(
-        database: database,
-        downloadEpisode: (id) async => retried.add(id),
-      );
-      expect(retried, ['auto']);
-      expect(await database.select(database.pendingQueueAdds).get(), isEmpty);
-    },
-  );
-
-  test('retryable automatic download failure stays pending', () async {
-    final now = DateTime.utc(2026, 7, 17);
-    await database
-        .into(database.feeds)
-        .insert(
-          FeedsCompanion.insert(
-            id: 'feed',
-            title: 'Feed',
-            feedUrl: 'https://example.com/feed',
-            autoDownload: const Value(true),
-            autoDownloadLimit: const Value(1),
-            createdAt: now,
-            updatedAt: now,
-          ),
-        );
-    await database
-        .into(database.episodes)
-        .insert(
-          EpisodesCompanion.insert(
-            id: 'episode',
-            feedId: 'feed',
-            title: 'Episode',
-            enclosureUrl: 'https://example.com/episode.mp3',
-            discoveredAt: now,
-          ),
-        );
-    await database
-        .into(database.mediaDownloads)
-        .insert(
-          MediaDownloadsCompanion.insert(
-            episodeId: 'episode',
-            taskId: 'failed-task',
-            automatic: const Value(true),
-            status: Value(DownloadState.failed.index),
-            updatedAt: now,
-          ),
-        );
-
+  test('after automation only failed automatic transfers retry without restaging the queue', () async {
+    await seed(3, autoQueue: true, applied: true);
+    await addTransfer(0, DownloadState.failed, automatic: false);
+    await addTransfer(1, DownloadState.failed);
+    await addTransfer(2, DownloadState.canceled);
+    final retried = <String>[];
     await applyPodcastAutomation(
       database: database,
-      downloadEpisode: (_) => throw StateError('enqueue failed'),
+      downloadEpisode: (id) async => retried.add(id),
     );
+    expect(retried, ['episode-1']);
+    expect(await database.select(database.pendingQueueAdds).get(), isEmpty);
+  });
 
-    expect((await database.episodeById('episode'))!.automationApplied, isFalse);
+  test('retryable automatic download failure stays pending', () async {
+    await seed(1);
+    await addTransfer(0, DownloadState.failed);
+    final attempts = <String>[];
+    await applyPodcastAutomation(
+      database: database,
+      downloadEpisode: (id) async {
+        attempts.add(id);
+        throw StateError('enqueue failed');
+      },
+    );
+    expect(attempts, ['episode-0']);
+    expect(
+      (await database.episodeById('episode-0'))!.automationApplied,
+      isFalse,
+    );
   });
 }

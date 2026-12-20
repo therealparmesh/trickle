@@ -29,7 +29,7 @@ dart format --output=none --set-exit-if-changed lib test
 flutter analyze
 flutter test
 flutter build appbundle --release
-(cd android && ./gradlew :app:lintRelease)
+(cd android && ./gradlew :app:lintRelease :app:testDebugUnitTest :workmanager_android:testDebugUnitTest --warning-mode fail)
 flutter build ios --release --no-codesign
 ```
 
@@ -41,7 +41,7 @@ xcodebuild test -workspace ios/Runner.xcworkspace -scheme Runner \
   -destination "platform=iOS Simulator,id=$SIMULATOR_UDID" -only-testing:RunnerTests
 ```
 
-The Android bundle and iOS build commands prove both release targets compile without requiring publisher credentials. They do not produce store-uploadable signed artifacts.
+Neither release build requires publisher credentials. The iOS command skips signing. Gradle signs the Android bundle only when `android/key.properties` is present.
 
 Use JDK 17 or 21 for Android builds and lint. JDK 26 is not supported by the current Android toolchain; GitHub Actions pins JDK 17, and local release verification uses JDK 21.
 
@@ -58,8 +58,8 @@ The `Android APK` workflow builds a universal APK with trickle's permanent app-s
 ```sh
 gh workflow run android-apk.yml \
   --ref main \
-  -f source_ref=<commit-or-tag> \
-  -f release_tag=<release-tag>
+  -f source_ref="<commit-or-tag>" \
+  -f release_tag="<release-tag>"
 ```
 
 The repository secrets are `ANDROID_KEYSTORE_BASE64` and `ANDROID_KEYSTORE_PASSWORD`. The original keystore remains outside Git and must be retained for every direct APK and Zapstore update.
@@ -88,11 +88,11 @@ tool/release_ios.sh upload
 
 The upload uses App Store Connect key `DC6F5JMNM3` and issuer `19bebb70-4123-40d3-9379-1476fcc51b60` by default, with the private key kept outside the repository at `~/.appstoreconnect/private_keys/AuthKey_DC6F5JMNM3.p8`. Set `APP_STORE_CONNECT_KEY_ID`, `APP_STORE_CONNECT_ISSUER_ID`, or `API_PRIVATE_KEYS_DIR` to override them.
 
-Apple has required [Xcode 26 or later with the iOS 26 SDK or later since April 28, 2026](https://developer.apple.com/news/upcoming-requirements/?id=02032026a). The local release environment uses Xcode 27.2 and the iOS 27.2 SDK.
+Apple has required [Xcode 26 or later with the iOS 26 SDK or later since April 28, 2026](https://developer.apple.com/news/upcoming-requirements/?id=02032026a). Check the selected toolchain with `xcodebuild -version` and `xcrun --sdk iphoneos --show-sdk-version`.
 
 The main app and share extension include privacy manifests. Their App Group `UserDefaults` access declares Apple reason `1C8F.1`; the shared text stays on-device. The application also includes background-audio configuration, its background-refresh identifier, the encryption declaration, and a 1024-pixel icon. The local downloader package’s privacy manifest reflects Trickle’s use of app-private audio storage.
 
-The application targets iOS 17 or later, exceeding Apple's announced iOS 15 minimum for App Store Connect uploads and distribution submissions beginning in Spring 2027. Test fresh installs and upgrades on iOS 17 before every release.
+The app targets iOS 17 or later. Check [Apple’s upcoming requirements](https://developer.apple.com/news/upcoming-requirements/) before each submission. Test fresh installs and upgrades on iOS 17 before every release.
 
 The iOS target is iPhone-only. The five 1320×2868 images in `store/apple/screenshots/` show the fictional podcast and feed from `store/apple/fixtures/`; all copy and artwork are original. To replace the complete set after a visual change, build and launch trickle once on a booted iPhone Pro Max simulator with that resolution, then run:
 
@@ -100,13 +100,13 @@ The iOS target is iPhone-only. The five 1320×2868 images in `store/apple/screen
 tool/maestro/capture_store_screenshots.sh [simulator-udid]
 ```
 
-Pass a simulator UDID when more than one iOS simulator is running. The command seeds only the selected simulator's app data, fixes the capture environment, verifies every image is 1320×2868, and replaces all five checked-in files only after the Maestro flow passes. Fixture logic and artwork are not bundled into the released app.
+Pass a simulator UDID when more than one iOS simulator is running. Use a dedicated simulator. The command replaces the selected simulator’s trickle library, fixes the capture environment, verifies every image is 1320×2868, and replaces all five checked-in files only after the Maestro flow passes. Fixture logic and artwork are not bundled into the released app.
 
 In App Store Connect, use `store/metadata.md` and `store/app_review_notes.md`, answer App Privacy as no data collected by the developer, and publish that response before submitting a version. Provide the verified hosted privacy and support URLs, complete age-rating and content-rights answers, attach the current screenshots, provide review contact details, and test the uploaded build using `store/testflight_notes.md`.
 
 ## Acceptance checklist
 
-- Installation: fresh install, upgrade, relaunch, offline launch, low storage, and database migration. Verify upgrades preserve saved items and queued or staged episodes with downloads pending. Search should match feed text after the legacy reader cache and text-size setting are removed
+- Installation: fresh install, upgrade, relaunch, offline launch, low storage, and database migration. Verify upgrades preserve saved items and queued or staged episodes with downloads pending. Verify that search matches feed text, previously saved reader copies still open offline, and untracked temporary files are cleared
 - Playback: stream, seek, pause, resume, previous/next, resume the selected episode after opening a video during podcast loading, and seek after clearing Up next. Check system interruptions with and without permission to resume, explicit pause during an interruption, unplugged headphones, lock screen, background audio, one recovery attempt after an unexpected stop, and every global speed
 - Android playback: lock the screen during a transient audio interruption and verify the same episode resumes when focus returns. With the screen off, let an episode finish and verify that the next queued episode starts. Verify that explicit pause, permanent focus loss, or 10 minutes without focus returning leave the episode paused and release the foreground service.
 - Playback failures and handoff: Retry reloads the current episode at its saved position. A failure from an older Play request must not stop a newer request. A stalled native audio load must time out after 30 seconds without blocking Stop or a new selection. If saving an episode's completion fails, playback must stop with Retry available; the episode must not be marked played or removed from Up next. Pause at the end of an episode must prevent autoplay without leaving the finished episode in Now playing.
@@ -123,8 +123,8 @@ In App Store Connect, use `store/metadata.md` and `store/app_review_notes.md`, a
 - Replay: start a played episode, pause after listening partway, and reopen the app. The replay should appear in In progress and return paused at its saved position. A failed attempt to replay it must not clear Played.
 - Subscriptions: complete catalog previews before subscription and after unsubscribing in podcast settings, concurrent row-level catalog subscriptions, catalog recognition of public podcasts imported through OPML, capitalization-stable search, automatic podcast/feed classification with mismatch feedback, public/private direct URLs, query/path credentials, website discovery with multiple advertised feeds, system share-in with editable confirmation, Nostr `npub`/`nprofile`, malformed feeds, redirects, UTF-8/UTF-16 OPML import, reader-category OPML folder round-trips, one OPML scope chooser for podcasts, feeds, or all compatible subscriptions, versioned local backup/restore with duplicate-picker protection and actionable picker/read failures, and unsubscribe cleanup with retained saved or in-progress items
 - Reader: RSS, Atom, JSON Feed, YouTube channel and playlist discovery, verified Nostr root posts without replies or reposts, relay timeouts, early closure, conflicting duplicate IDs, stale-response rejection, category assignment while subscribing and from source details, bulk category moves, confirmed category merges, category unread counts, category timelines and bulk-read actions, per-source search/filter/sort, embedded web view with default-on reader view toggle, contextual web navigation bar on link follow, consistent headers across feed items and episodes, URL-only sharing (disabled on private feeds), Markdown, content warnings, post attachments, native post audio, direct post video, unread/read/saved state, preview images, local search, and remote-image toggle
-- Offline reading: save a readable article from its list and from reader view. Reopen offline after a restart. Check **Offline copy**, **Retry loading page**, feed fallback, unsaving, account changes and sign-in denial. Following a link must never replace the original copy.
-- Reader layout: readable web pages open in reader view and switch instantly to the live web page without reloading; non-article pages stay on the live web view with the reader toggle disabled; tapping Back always returns directly to the feed list; tables, nested lists, linked images, code blocks, large text, and long articles scroll smoothly. Private image headers must not reach unrelated hosts
+- Offline reading: open a readable article online and save it from reader view. Also try saving from a list before opening the article online. Reopen both offline after a restart. Saving alone should not fetch the page. Check **Offline copy**, **Retry loading page**, feed fallback, unsaving, account changes and sign-in denial. Following a link must never replace the original copy.
+- Reader layout: readable web pages open in reader view and switch instantly to the live web page without reloading; non-article pages stay on the live web view with the reader toggle disabled; tapping Back returns directly to the screen that opened the item; tables, nested lists, linked images, code blocks, large text, and long articles scroll smoothly. Private image headers must not reach unrelated hosts
 - Feed addresses: edit a public URL and verify the same saved items and queue entries remain. Check duplicate, wrong-type, and failed addresses leave the existing URL and settings untouched. Check that private access stays separate and Nostr profiles are read-only.
 - Resubscription: unsubscribe from a public feed, a retained private podcast, or a Nostr profile during a slow refresh, then add it again. The new refresh must not wait for the old response. Saved items must remain, and the old response must not overwrite the new subscription.
 - Nostr video: play an attachment through a redirected or fallback URL. Open video player should return to that session. If a refreshed post removes the attachment, the player must close even when the post stays in the feed.

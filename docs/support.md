@@ -4,7 +4,7 @@ title: trickle Support
 
 # trickle support
 
-_Last updated: December 18, 2026_
+_Last updated: December 19, 2026_
 
 ## Contact
 
@@ -35,7 +35,7 @@ Library sits between the two lists, with six shortcuts in two columns. Cyan iden
 
 Podcasts has a badge for new episodes you have not started. Feeds has a badge for unread feed items. Both show the full count and disappear at zero. In-progress and completed episodes are not included in the Podcasts badge.
 
-Article thumbnails come from the feed's image, an image in its content, or the linked webpage. Some publishers provide no usable picture or block previews. In those cases, trickle shows source artwork or a placeholder. Turn on Remote images in Settings to load pictures.
+Article thumbnails come from the feed's image, an image in its content, or the linked webpage. Some publishers provide no usable picture or block previews. In those cases, trickle shows source artwork or a placeholder. Turn on Remote images in Settings to load pictures in lists and reader view.
 
 ### Change a feed address
 
@@ -75,7 +75,7 @@ After a system interruption, audio can resume if the system allows it and you ha
 
 Open Podcasts, choose Episodes, then In progress to find unfinished episodes, including those kept after unsubscribing. Removing an unsaved video item also closes its player; saved items remain available after unsubscribing.
 
-If a completed download is missing or unusable, trickle tries the publisher's stream. Use Retry download to get a new offline copy.
+If a completed download is missing or unusable, trickle tries the publisher’s stream. Use Retry download to get a new offline copy. Streaming playlists require a connection and can’t be downloaded.
 
 If the operating system stops an episode that was still playing, trickle tries once to restore the audio session and continue. If it still cannot play, the player leaves the loading state and shows Retry.
 
@@ -89,11 +89,11 @@ If a page asks you to sign in, open the article menu and choose **View feed cont
 
 If the original page fails to load, trickle shows an **Offline copy** when available. Otherwise it shows any text or summary from the feed. Tap **Retry loading page** or **Try again** to reload the page. You can also choose **Open in browser**.
 
-To keep an article for offline reading, open it in reader view while online and tap **Save**. You can also save it first and open it later while connected. Saving alone does not download the page. Some pages can’t be copied, and images may need a connection. Unsaved copies can be cleared to free space. Offline copies stay on this device and aren’t included in ZIP backups.
+To keep an article for offline reading, open it in reader view while online and tap **Save**. You can also save it first and open it later while connected. Saving alone does not download the page. Some pages can’t be copied, and images may need a connection. Unsaving releases the saved copy. A temporary copy may still be available until the cache is cleared. If the article link or private access changes, open the article online again to refresh the copy. Offline copies stay on this device and aren’t included in ZIP backups.
 
 If a feed uses a saved password or bearer token, trickle tries that sign-in for articles on the same secure site. If the site denies access or trickle recognizes a private access link, it shows any available feed text and offers **Open in browser**. The website may ask you to sign in separately. To reconnect a feed after a restore, choose **Update private access** in feed settings.
 
-Sharing is disabled for private feeds, recognized access links and items without a public link. Nostr posts and items without a web link use stored content.
+Article and episode sharing is disabled for private feeds, recognized access links and items without a public link. Nostr posts and items without a web link use stored content.
 
 ### Video feeds
 
@@ -115,6 +115,8 @@ Posts can contain text, Markdown articles, content warnings, images, audio, and 
 
 Allow background activity for trickle in system settings. The selected interval applies to each subscription from its last refresh. Work is time-bounded; subscriptions that do not fit remain eligible for the next opportunity. Android battery restrictions and iOS Low Power Mode can delay operating-system scheduled work.
 
+If you update a private podcast’s sign-in while a download is paused, **Resume download** starts it again with the new sign-in. If an interrupted download can’t resume after an app update, use **Retry download**. Completed downloads stay available.
+
 ### Notifications
 
 Enable notifications for trickle in system settings, then enable notifications for the individual feed inside trickle.
@@ -122,6 +124,8 @@ Enable notifications for trickle in system settings, then enable notifications f
 ### Transcripts
 
 Open Transcript in Now playing. When several transcripts are available, Automatic tries another source if the first fails. You can also choose a language and format, then search that transcript. Timed VTT, SRT, and Podcasting 2.0 JSON segments can be tapped to seek; plain-text transcripts remain selectable but cannot seek without publisher timing.
+
+Updating a podcast’s private access clears cached transcripts and chapters. Reopen them while connected to fetch fresh copies. Downloaded episodes stay on your device.
 
 ### Storage
 

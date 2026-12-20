@@ -39,19 +39,13 @@ final class AddFeedDialog extends ConsumerStatefulWidget {
 }
 
 class _AddFeedDialogState extends ConsumerState<AddFeedDialog> {
-  late final TextEditingController _url;
+  late final _url = TextEditingController(text: widget.initialInput);
   final _credentials = FeedCredentials();
   final _category = TextEditingController();
   final _categoryFocus = FocusNode();
   bool _private = false;
   bool _busy = false;
   String? _error;
-
-  @override
-  void initState() {
-    super.initState();
-    _url = TextEditingController(text: widget.initialInput);
-  }
 
   @override
   void dispose() {
@@ -97,6 +91,7 @@ class _AddFeedDialogState extends ConsumerState<AddFeedDialog> {
                 onChanged: (_) => _clearError(),
                 autofocus: true,
                 keyboardType: TextInputType.url,
+                enableSuggestions: false,
                 autocorrect: false,
                 decoration: InputDecoration(
                   labelText: widget.youtubeOnly

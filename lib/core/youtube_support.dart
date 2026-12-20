@@ -18,6 +18,26 @@ const _youtubePlaybackHosts = {
 final _videoIdPattern = RegExp(r'^[A-Za-z0-9_-]{11}$');
 final _channelIdPattern = RegExp(r'^UC[A-Za-z0-9_-]{20,}$');
 
+// Uri.parse accepts arbitrary escaped bytes. The decoded getters require
+// UTF-8, which a publisher-supplied link may not use.
+extension on Uri {
+  Map<String, String> get _parameters {
+    try {
+      return queryParameters;
+    } on FormatException {
+      return const {};
+    }
+  }
+
+  List<String> get _segments {
+    try {
+      return pathSegments;
+    } on FormatException {
+      return const [];
+    }
+  }
+}
+
 enum YouTubeFeedKind { channel, playlist }
 
 bool isYouTubeAddress(Uri uri) =>
@@ -27,15 +47,13 @@ bool isYouTubeAddress(Uri uri) =>
 YouTubeFeedKind? youtubeFeedKind(Uri? uri) {
   if (uri == null || !isYouTubeAddress(uri)) return null;
   final canonical = directYouTubeFeedUri(uri) ?? uri;
-  if (_validPlaylistId(canonical.queryParameters['playlist_id'])) {
+  if (_validPlaylistId(canonical._parameters['playlist_id'])) {
     return YouTubeFeedKind.playlist;
   }
-  if (_channelIdPattern.hasMatch(
-    canonical.queryParameters['channel_id'] ?? '',
-  )) {
+  if (_channelIdPattern.hasMatch(canonical._parameters['channel_id'] ?? '')) {
     return YouTubeFeedKind.channel;
   }
-  final firstSegment = uri.pathSegments.firstOrNull?.toLowerCase();
+  final firstSegment = uri._segments.firstOrNull?.toLowerCase();
   if (firstSegment?.startsWith('@') == true ||
       const {'channel', 'c', 'user'}.contains(firstSegment)) {
     return YouTubeFeedKind.channel;
@@ -50,11 +68,11 @@ Uri? directYouTubeFeedUri(Uri uri) {
   if (!isYouTubeAddress(uri)) return null;
 
   if (uri.path == '/feeds/videos.xml') {
-    final channelId = uri.queryParameters['channel_id']?.trim();
+    final channelId = uri._parameters['channel_id']?.trim();
     if (channelId != null && _channelIdPattern.hasMatch(channelId)) {
       return _youtubeFeedUri('channel_id', channelId);
     }
-    final playlistId = uri.queryParameters['playlist_id']?.trim();
+    final playlistId = uri._parameters['playlist_id']?.trim();
     if (_validPlaylistId(playlistId)) {
       return _youtubeFeedUri('playlist_id', playlistId!);
     }
@@ -64,12 +82,12 @@ Uri? directYouTubeFeedUri(Uri uri) {
   // Playlist share links can point at the playlist itself or at a video
   // currently being watched inside it. In both cases the explicit list is the
   // subscription the user pasted.
-  final playlistId = uri.queryParameters['list']?.trim();
+  final playlistId = uri._parameters['list']?.trim();
   if (_validPlaylistId(playlistId)) {
     return _youtubeFeedUri('playlist_id', playlistId!);
   }
 
-  final segments = uri.pathSegments.where((part) => part.isNotEmpty).toList();
+  final segments = uri._segments.where((part) => part.isNotEmpty).toList();
   if (segments.length >= 2 &&
       segments.first.toLowerCase() == 'channel' &&
       _channelIdPattern.hasMatch(segments[1])) {
@@ -113,11 +131,11 @@ String? youtubeVideoId(Uri? uri) {
 
   String? candidate;
   if (host == 'youtu.be' || host == 'www.youtu.be') {
-    candidate = uri.pathSegments.firstOrNull;
+    candidate = uri._segments.firstOrNull;
   } else if (uri.path == '/watch') {
-    candidate = uri.queryParameters['v'];
+    candidate = uri._parameters['v'];
   } else {
-    final segments = uri.pathSegments.where((part) => part.isNotEmpty).toList();
+    final segments = uri._segments.where((part) => part.isNotEmpty).toList();
     if (segments.length >= 2 &&
         const {
           'embed',

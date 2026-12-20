@@ -54,9 +54,9 @@ final class SettingsRepository {
     return _write(_refreshKey, value.name);
   }
 
-  Future<bool> remoteImages() async =>
-      _parseBool(await _read(_remoteImagesKey), true);
-  Stream<bool> watchRemoteImages() => _watchBool(_remoteImagesKey, true);
+  Future<bool> remoteImages() async => await _read(_remoteImagesKey) != 'false';
+  Stream<bool> watchRemoteImages() =>
+      _watch(_remoteImagesKey).map((value) => value != 'false');
   Future<void> setRemoteImages(bool value) =>
       _write(_remoteImagesKey, '$value');
 
@@ -74,11 +74,8 @@ final class SettingsRepository {
     return (_database.select(_database.appSettings)
           ..where((row) => row.key.equals(key)))
         .watchSingleOrNull()
-        .map((row) => row?.value);
-  }
-
-  Stream<bool> _watchBool(String key, bool fallback) {
-    return _watch(key).map((value) => _parseBool(value, fallback));
+        .map((row) => row?.value)
+        .distinct();
   }
 
   Future<String?> _read(String key) async {
@@ -86,14 +83,6 @@ final class SettingsRepository {
       _database.appSettings,
     )..where((candidate) => candidate.key.equals(key))).getSingleOrNull();
     return row?.value;
-  }
-
-  bool _parseBool(String? value, bool fallback) {
-    return switch (value) {
-      'true' => true,
-      'false' => false,
-      _ => fallback,
-    };
   }
 
   Future<void> _write(String key, String value) {

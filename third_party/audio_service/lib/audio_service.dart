@@ -674,7 +674,12 @@ class MediaItem {
         artist: artist,
         genre: genre,
         duration: duration,
-        artUri: artUri,
+        // A remote artwork URL may itself grant access. With an app loader
+        // only its local result belongs in queue and media-session metadata.
+        artUri: AudioService._artworkLoader != null &&
+                (artUri?.scheme == 'https' || artUri?.scheme == 'http')
+            ? null
+            : artUri,
         playable: playable,
         displayTitle: displayTitle,
         displaySubtitle: displaySubtitle,
@@ -1048,10 +1053,15 @@ class AudioService {
     assert(config.rewindInterval > Duration.zero);
     WidgetsFlutterBinding.ensureInitialized();
     _initialized = true;
-    _artworkLoader = artworkLoader;
     final callbacks = _HandlerCallbacks();
-    _platform.setHandlerCallbacks(callbacks);
-    await _platform.configure(ConfigureRequest(config: config._toMessage()));
+    try {
+      _platform.setHandlerCallbacks(callbacks);
+      await _platform.configure(ConfigureRequest(config: config._toMessage()));
+    } catch (_) {
+      _initialized = false;
+      rethrow;
+    }
+    _artworkLoader = artworkLoader;
     _config = config;
     final handler = builder();
     _handler = handler;
@@ -1068,11 +1078,9 @@ class AudioService {
   static Future<void> _observeMediaItem() async {
     Object? artFetchOperationId;
     _handler.mediaItem.listen((mediaItem) async {
-      if (mediaItem == null) {
-        return;
-      }
       final operationId = Object();
       artFetchOperationId = operationId;
+      if (mediaItem == null) return;
       final artUri = mediaItem.artUri;
       if (artUri == null || artUri.scheme == 'content') {
         _platform
@@ -1080,11 +1088,10 @@ class AudioService {
                 SetMediaItemRequest(mediaItem: mediaItem._toMessage()))
             .catchError(_asyncError.add);
       } else {
-        /// Sends media item to the platform.
-        /// We potentially need to fetch the art before that.
-        Future<void> sendToPlatform(String? filePath) async {
+        Future<void> sendToPlatform(String filePath) async {
           final extras = mediaItem.extras;
           final platformMediaItem = mediaItem.copyWith(
+            artUri: Uri.file(filePath),
             extras: <String, dynamic>{
               if (extras != null) ...extras,
               'artCacheFile': filePath,

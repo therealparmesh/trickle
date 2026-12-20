@@ -42,6 +42,26 @@ void main() {
     },
   );
 
+  test('RSS resolves links and enclosures against their own XML bases', () {
+    final feed = parser.parse('''
+      <rss xmlns:atom="http://www.w3.org/2005/Atom" xml:base="/show/">
+        <channel>
+          <link xmlns="http://www.w3.org/2005/Atom" rel="self" href="feed.xml" />
+          <link>home</link>
+          <item xml:base="season/">
+            <atom:link rel="replies" href="comments" />
+            <link>episode</link>
+            <enclosure url="episode.mp3" xml:base="../audio/" />
+          </item>
+        </channel>
+      </rss>
+    ''', Uri.parse('https://example.com/feed.xml'));
+
+    expect(feed.siteUrl?.path, '/show/home');
+    expect(feed.episodes.single.webpageUrl?.path, '/show/season/episode');
+    expect(feed.episodes.single.enclosureUrl.path, '/show/audio/episode.mp3');
+  });
+
   test('respects declared media types before audio URL extensions', () {
     for (final attributes in [
       'type="video/mp2t"',
@@ -68,7 +88,7 @@ void main() {
     expect(audio.episodes.single.enclosureUrl.path, '/stream');
   });
 
-  test('keeps non-audio announcements inside a podcast subscription', () {
+  test('podcast metadata keeps the feed in Podcasts despite announcements', () {
     final parsed = parser.parse('''
       <rss version="2.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd">
         <channel>
@@ -252,6 +272,8 @@ void main() {
         "title": "JSON",
         "items": [
           {"id": "bad", "title": 42, "attachments": "invalid"},
+          {"id": "broken", "content_text": "Notes", "summary": 42,
+            "attachments": [{"url": "broken.mp3"}]},
           {
             "id": "episode",
             "title": "Valid episode",
@@ -465,17 +487,22 @@ void main() {
     );
   });
 
-  test('uses Atom entry media and image enclosures for reading artwork', () {
+  test('keeps Atom fields separate from entry media and enclosures', () {
     final parsed = parser.parse('''
       <feed xmlns="http://www.w3.org/2005/Atom"
         xmlns:media="http://search.yahoo.com/mrss/">
         <title>Atom artwork</title>
         <entry>
           <id>article</id>
+          <media:title>Thumbnail</media:title>
           <title>Article</title>
+          <author><name>Guest</name></author>
+          <link rel="alternate" href="mailto:editor@example.com" />
+          <link href="article" />
           <media:content
             url="https://images.example.com/article.png"
             type="image/png" />
+          <content>Article body</content>
         </entry>
         <entry>
           <id>episode</id>
@@ -493,6 +520,11 @@ void main() {
     expect(parsed.kind, FeedKind.reader);
     expect(parsed.episodes, isEmpty);
     expect(parsed.articles, hasLength(2));
+    expect(parsed.author, isNull);
+    expect(parsed.articles.first.author, 'Guest');
+    expect(parsed.articles.first.title, 'Article');
+    expect(parsed.articles.first.contentHtml, 'Article body');
+    expect(parsed.articles.first.canonicalUrl?.path, '/article');
     expect(
       parsed.articles.first.imageUrl.toString(),
       'https://images.example.com/article.png',

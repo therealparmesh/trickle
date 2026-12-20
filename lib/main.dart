@@ -59,37 +59,29 @@ final class _TrickleBootstrap extends StatefulWidget {
 }
 
 final class _TrickleBootstrapState extends State<_TrickleBootstrap> {
-  late Future<_TrickleRuntime> _runtime;
+  late Future<Widget> _app;
 
   @override
   void initState() {
     super.initState();
-    final firstFrame = Completer<_TrickleRuntime>();
-    _runtime = firstFrame.future;
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      unawaited(
-        Future<_TrickleRuntime>(_createRuntime)
-            .then(firstFrame.complete, onError: firstFrame.completeError),
-      );
-    });
+    _app = WidgetsBinding.instance.endOfFrame.then((_) => _createApp());
   }
 
   @override
   Widget build(BuildContext context) {
-    return FutureBuilder<_TrickleRuntime>(
-      future: _runtime,
+    return FutureBuilder<Widget>(
+      future: _app,
       builder: (context, snapshot) {
-        final runtime = snapshot.data;
-        if (runtime != null) return runtime.buildApp();
+        if (snapshot.hasData) return snapshot.requireData;
         return MaterialApp(
           title: 'trickle',
           debugShowCheckedModeBanner: false,
           theme: TrickleTheme.dark,
           home: LaunchView(
             onRetry: snapshot.hasError
-                ? () => setState(
-                    () => _runtime = Future<_TrickleRuntime>(_createRuntime),
-                  )
+                ? () => setState(() {
+                    _app = _createApp();
+                  })
                 : null,
           ),
         );
@@ -98,87 +90,20 @@ final class _TrickleBootstrapState extends State<_TrickleBootstrap> {
   }
 }
 
-final class _TrickleRuntime {
-  _TrickleRuntime({
-    required this.database,
-    required this.network,
-    required this.imageCache,
-    required this.audio,
-    required this.downloads,
-    required this.completionSubscription,
-    required this.feedRepository,
-    required this.nostr,
-    required this.privateFeeds,
-    required this.search,
-    required this.articles,
-    required this.extras,
-    required this.settings,
-    required this.backup,
-    required this.notifications,
-    required this.opml,
-    required this.sync,
-  });
-
-  final AppDatabase database;
-  final SafeNetworkClient network;
-  final SafeImageCache imageCache;
-  final TrickleAudioHandler audio;
-  final DownloadCoordinator downloads;
-  final StreamSubscription<Object?> completionSubscription;
-  final FeedRepository feedRepository;
-  final NostrRepository nostr;
-  final PrivateFeedStore privateFeeds;
-  final PodcastSearchRepository search;
-  final ArticleRepository articles;
-  final EpisodeExtrasRepository extras;
-  final SettingsRepository settings;
-  final BackupService backup;
-  final NotificationService notifications;
-  final OpmlService opml;
-  final SyncCoordinator sync;
-  bool _disposed = false;
-
-  Widget buildApp() {
-    return ProviderScope(
-      overrides: [
-        databaseProvider.overrideWithValue(database),
-        networkProvider.overrideWithValue(network),
-        imageCacheProvider.overrideWithValue(imageCache),
-        feedRepositoryProvider.overrideWithValue(feedRepository),
-        nostrRepositoryProvider.overrideWithValue(nostr),
-        privateFeedStoreProvider.overrideWithValue(privateFeeds),
-        podcastSearchProvider.overrideWithValue(search),
-        articleRepositoryProvider.overrideWithValue(articles),
-        episodeExtrasProvider.overrideWithValue(extras),
-        settingsRepositoryProvider.overrideWithValue(settings),
-        audioHandlerProvider.overrideWithValue(audio),
-        downloadCoordinatorProvider.overrideWithValue(downloads),
-        backupServiceProvider.overrideWithValue(backup),
-        notificationServiceProvider.overrideWithValue(notifications),
-        opmlServiceProvider.overrideWithValue(opml),
-        syncCoordinatorProvider.overrideWithValue(sync),
-      ],
-      child: TrickleApp(sync: sync, onDispose: dispose),
-    );
-  }
-
-  Future<void> dispose() async {
-    if (_disposed) return;
-    _disposed = true;
-    await completionSubscription.cancel();
-    await downloads.dispose();
-    await audio.disposeHandler();
-    network.close();
-    await database.close();
-  }
-}
-
-Future<_TrickleRuntime> _createRuntime() async {
+Future<Widget> _createApp() async {
   final database = AppDatabase();
   SafeNetworkClient? network;
   TrickleAudioHandler? audio;
   DownloadCoordinator? downloads;
   StreamSubscription<Object?>? completionSubscription;
+  Future<void> dispose() async {
+    await completionSubscription?.cancel();
+    await downloads?.dispose();
+    await audio?.disposeHandler();
+    network?.close();
+    await database.close();
+  }
+
   try {
     network = await SafeNetworkClient.create();
     final privateFeeds = PrivateFeedStore();
@@ -216,10 +141,8 @@ Future<_TrickleRuntime> _createRuntime() async {
       settings: settings,
     );
     completionSubscription = audioHandler.customEvent.listen((event) {
-      if (event is Map && event['type'] == 'completed') {
-        if (event['episodeId'] != null) {
-          unawaited(downloads!.cleanupPlayed().catchError((Object _) {}));
-        }
+      if (event case {'type': 'completed', 'episodeId': String()}) {
+        unawaited(downloads!.cleanupPlayed().catchError((Object _) {}));
       }
     });
     final notifications = NotificationService();
@@ -244,10 +167,7 @@ Future<_TrickleRuntime> _createRuntime() async {
     );
 
     unawaited(
-      feedRepository
-          .pruneUnsubscribedFeeds()
-          .catchError((Object _) {})
-          .whenComplete(() => articles.cache.reconcile()),
+      feedRepository.pruneUnsubscribedFeeds().catchError((Object _) {}),
     );
     unawaited(imageCache.evict());
 
@@ -257,33 +177,36 @@ Future<_TrickleRuntime> _createRuntime() async {
       BackgroundRefreshService().initialize().catchError((Object _) {}),
     );
     await audio.reloadQueueFromDatabase();
-    await audio.initialize();
     await audio.restoreLastPlayback();
-    return _TrickleRuntime(
-      database: database,
-      network: network,
-      imageCache: imageCache,
-      audio: audio,
-      downloads: downloads,
-      completionSubscription: completionSubscription,
-      feedRepository: feedRepository,
-      nostr: nostr,
-      privateFeeds: privateFeeds,
-      search: search,
-      articles: articles,
-      extras: extras,
-      settings: settings,
-      backup: backup,
-      notifications: notifications,
-      opml: opml,
-      sync: sync,
+    try {
+      await audio.initialize();
+    } on Object {
+      // Keep the library usable. Play retries native audio setup.
+      debugPrint('Audio setup deferred until playback.');
+    }
+    return ProviderScope(
+      overrides: [
+        databaseProvider.overrideWithValue(database),
+        networkProvider.overrideWithValue(network),
+        imageCacheProvider.overrideWithValue(imageCache),
+        feedRepositoryProvider.overrideWithValue(feedRepository),
+        nostrRepositoryProvider.overrideWithValue(nostr),
+        privateFeedStoreProvider.overrideWithValue(privateFeeds),
+        podcastSearchProvider.overrideWithValue(search),
+        articleRepositoryProvider.overrideWithValue(articles),
+        episodeExtrasProvider.overrideWithValue(extras),
+        settingsRepositoryProvider.overrideWithValue(settings),
+        audioHandlerProvider.overrideWithValue(audio),
+        downloadCoordinatorProvider.overrideWithValue(downloads),
+        backupServiceProvider.overrideWithValue(backup),
+        notificationServiceProvider.overrideWithValue(notifications),
+        opmlServiceProvider.overrideWithValue(opml),
+        syncCoordinatorProvider.overrideWithValue(sync),
+      ],
+      child: TrickleApp(sync: sync, onDispose: dispose),
     );
   } on Object {
-    await completionSubscription?.cancel();
-    await downloads?.dispose();
-    await audio?.disposeHandler();
-    network?.close();
-    await database.close();
+    await dispose();
     rethrow;
   }
 }

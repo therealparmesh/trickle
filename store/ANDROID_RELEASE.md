@@ -169,8 +169,8 @@ For a historical release, create the release first and then run the current work
 ```sh
 gh workflow run android-apk.yml \
   --ref main \
-  -f source_ref=<commit-or-tag> \
-  -f release_tag=<release-tag>
+  -f source_ref="<commit-or-tag>" \
+  -f release_tag="<release-tag>"
 ```
 
 Publishing a future GitHub Release whose tag already contains the workflow triggers the build automatically. A release tag pointing to an older commit cannot discover a workflow that did not exist in that commit, so historical releases use the manual command above.
@@ -219,13 +219,13 @@ Flutter writes unsigned verification bundles to `build/app/outputs/bundle/releas
 9. Write concise alt text of 140 characters or fewer for every graphic and screenshot, record it beside the declarations, and add it in Play Console where the Publishing API cannot.
 10. Keep the feature graphic recognizably cyberpunk with trickle's cyan/magenta geometry and a centered focal point; avoid pure black edges that disappear into Play surfaces, tiny copy, device frames, or duplicated icon art.
 
-Use a dedicated API 36 Android Virtual Device with a native 1080×1920 phone profile. Launch a debuggable build once, seed only that emulator, and capture through Maestro:
+The Android seed script and Maestro flow below still need to be created. Once available, use a dedicated Android Virtual Device with a native 1080×1920 phone profile. Set `SERIAL` to that emulator’s ID from `adb devices`.
 
 ```sh
 export ANDROID_SDK_ROOT="$HOME/Library/Android/sdk"
 export PATH="$ANDROID_SDK_ROOT/platform-tools:$PATH"
-SERIAL="$(adb devices | awk 'NR > 1 && $2 == "device" {print $1; exit}')"
-test -n "$SERIAL"
+test -n "${SERIAL:-}" || exit 1
+test "$(adb -s "$SERIAL" shell getprop ro.kernel.qemu)" = 1 || exit 1
 flutter build apk --debug
 adb -s "$SERIAL" install -r build/app/outputs/flutter-apk/app-debug.apk
 tool/maestro/seed_store_screenshot_data_android.sh "$SERIAL"
@@ -287,7 +287,7 @@ dart format --output=none --set-exit-if-changed lib test
 flutter analyze
 flutter test
 flutter build appbundle --release
-(cd android && ./gradlew :app:lintRelease)
+(cd android && ./gradlew :app:lintRelease :app:testDebugUnitTest :workmanager_android:testDebugUnitTest --warning-mode fail)
 gh workflow run android-apk.yml --ref main -f source_ref="$(git rev-parse HEAD)"
 ```
 

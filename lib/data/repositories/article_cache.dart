@@ -7,6 +7,8 @@ import 'package:path_provider/path_provider.dart';
 
 import '../../core/constants.dart';
 import '../../core/feed_identity.dart';
+import '../../core/serial_operations.dart';
+import '../cache_files.dart';
 import '../database/app_database.dart';
 
 typedef ArticleSource = ({
@@ -30,7 +32,6 @@ class ArticleFiles {
   static const _folder = 'article_cache';
   static const _maxTempFiles = 200;
   static const _maxTempBytes = 50 * 1024 * 1024;
-  static int _nonce = 0;
 
   final Future<Directory> Function()? _cacheDirectory;
 
@@ -41,91 +42,28 @@ class ArticleFiles {
     ),
   );
 
-  Future<File> _file(String scope, String key) async =>
-      File(p.join((await _root()).path, scope, '$key.html'));
+  Future<File> _file(String key) async =>
+      File(p.join((await _root()).path, '$key.html'));
 
-  Future<String?> read(String scope, String key) async {
-    final file = await _file(scope, key);
+  Future<String?> read(String key) async {
+    final file = await _file(key);
     return await file.exists() ? file.readAsString() : null;
   }
 
-  Future<void> write(String scope, String key, Uint8List bytes) async {
-    final target = await _file(scope, key);
-    await target.parent.create(recursive: true);
-    final temp = File('${target.path}.tmp.${++_nonce}');
-    try {
-      await temp.writeAsBytes(bytes, flush: true);
-      await temp.rename(target.path);
-    } on Object {
-      await _tryDelete(temp);
-      rethrow;
-    }
-  }
+  Future<void> write(String key, Uint8List bytes) async =>
+      writeCacheFile(await _file(key), bytes);
 
-  Future<void> remove(String scope, String key) async {
-    final file = await _file(scope, key);
-    if (await file.exists()) await file.delete();
-  }
+  Future<void> remove(String key) async => tryDeleteCacheFile(await _file(key));
 
-  Future<void> removeScope(String scope) async {
-    final directory = Directory(p.join((await _root()).path, scope));
-    if (await directory.exists()) await directory.delete(recursive: true);
-  }
-
-  Future<void> reconcile(
-    Set<String> validScopes, {
-    required Future<Set<String>> Function(String scope) validKeysForScope,
-  }) async {
-    final root = await _root();
-    if (!await root.exists()) return;
-    final entries = <({File file, DateTime modified, int size})>[];
-    await for (final entity in root.list(followLinks: false)) {
-      final scope = p.basename(entity.path);
-      if (entity is! Directory || !validScopes.contains(scope)) {
-        await _tryDelete(entity);
-        continue;
-      }
-      final files = <File>[];
-      await for (final child in entity.list(followLinks: false)) {
-        if (child is File && child.path.endsWith('.html')) {
-          files.add(child);
-        } else {
-          await _tryDelete(child);
-        }
-      }
-      if (files.isEmpty) {
-        await _tryDelete(entity);
-        continue;
-      }
-      final validKeys = await validKeysForScope(scope);
-      var remaining = 0;
-      for (final file in files) {
-        if (!validKeys.contains(p.basenameWithoutExtension(file.path))) {
-          await _tryDelete(file);
-          continue;
-        }
-        final stat = await file.stat();
-        entries.add((file: file, modified: stat.modified, size: stat.size));
-        remaining++;
-      }
-      if (remaining == 0) await _tryDelete(entity);
-    }
-    entries.sort((left, right) => right.modified.compareTo(left.modified));
-    var totalBytes = 0;
-    for (var i = 0; i < entries.length; i++) {
-      totalBytes += entries[i].size;
-      if (i >= _maxTempFiles || totalBytes > _maxTempBytes) {
-        await _tryDelete(entries[i].file);
-      }
-    }
-  }
-
-  Future<void> _tryDelete(FileSystemEntity entity) async {
-    try {
-      if (await entity.exists()) await entity.delete(recursive: true);
-    } on Object {
-      // Best-effort orphan cleanup; retried on the next reconciliation.
-    }
+  Future<Set<String>> reconcile(Set<String> validKeys) async {
+    final kept = await trimCacheDirectory(
+      await _root(),
+      extension: '.html',
+      maxFiles: _maxTempFiles,
+      maxBytes: _maxTempBytes,
+      validKeys: validKeys,
+    );
+    return kept.keys.toSet();
   }
 }
 
@@ -137,253 +75,169 @@ final class ArticleCache {
 
   final AppDatabase _db;
   final ArticleFiles _files;
-  late Future<void> _pending = Future.value();
-  int _generation = 0;
+  late final _operations = SerialOperations();
+  final _revoked = <String>{};
   int _writesSinceReconcile = 0;
-  final Set<(String, String?)> _failedDeletes = {};
 
-  int get generation => _generation;
-
-  // Keep credentials and publisher URLs out of the file cache's paths.
+  // Keep URLs and credentials out of file names and SQLite metadata.
   String _key(ArticleSource source) => stableContentId(
     'reader',
     jsonEncode([source.id, source.feedId, source.url, source.credentialRef]),
   );
 
-  String _scope(String feedId, String? credentialRef) =>
-      stableContentId('reader-scope', jsonEncode([feedId, credentialRef]));
-
-  bool _isBlocked(String scope, String key) =>
-      _failedDeletes.contains((scope, null)) ||
-      _failedDeletes.contains((scope, key));
-
-  // Serialize file replacements with promotion from a list or the reader.
-  Future<void> _write(Future<void> Function() action) =>
-      _pending = _pending.then((_) => action()).catchError((Object _) {
-        // A full disk or an evicted file must not interrupt reading or saving.
-      });
-
-  Future<void> _retryFailedDeletes() async {
-    for (final entry in _failedDeletes.toList()) {
-      final (scope, key) = entry;
-      try {
-        if (key == null) {
-          await _files.removeScope(scope);
-          _failedDeletes.removeWhere((item) => item.$1 == scope);
-        } else {
-          await _db.customStatement(
-            'DELETE FROM saved_article_copies WHERE cache_key = ?',
-            [key],
-          );
-          await _files.remove(scope, key);
-          _failedDeletes.remove(entry);
-        }
-      } on Object {
-        // Keep queued for a later write or reconciliation.
-      }
-    }
+  // A feed can change while a page loads or while the file is being written.
+  Future<bool> isCurrent(ArticleSource source) async {
+    final row = await _db
+        .customSelect(
+          '''
+      SELECT 1 FROM articles a JOIN feeds f ON f.id = a.feed_id
+      WHERE a.id = ? AND a.feed_id = ? AND a.canonical_url = ?
+        AND f.credential_ref IS ? AND (NOT f.is_private OR f.credential_ref IS NOT NULL)
+    ''',
+          variables: [
+            Variable(source.id),
+            Variable(source.feedId),
+            Variable(source.url),
+            Variable<String>(source.credentialRef),
+          ],
+        )
+        .getSingleOrNull();
+    return row != null;
   }
 
-  Future<String?> read(ArticleSource source) async {
-    await _pending;
+  Future<String?> read(ArticleSource source) => _operations.run(() async {
     try {
-      final generation = _generation;
       final key = _key(source);
-      final scope = _scope(source.feedId, source.credentialRef);
-      if (_isBlocked(scope, key)) return null;
       final row = await _db
           .customSelect(
             '''
-        SELECT copy.html FROM articles a JOIN feeds f ON f.id = a.feed_id
-        LEFT JOIN saved_article_copies copy ON copy.article_id = a.id AND copy.cache_key = ?
-        WHERE a.id = ? AND a.feed_id = ? AND a.canonical_url = ?
-          AND f.credential_ref IS ? AND (NOT f.is_private OR f.credential_ref IS NOT NULL)
+        SELECT html FROM saved_article_copies WHERE article_id = ? AND cache_key = ?
+        UNION ALL SELECT NULL FROM article_cache_files WHERE article_id = ? AND cache_key = ?
+        LIMIT 1
       ''',
             variables: [
+              Variable(source.id),
               Variable(key),
               Variable(source.id),
-              Variable(source.feedId),
-              Variable(source.url),
-              Variable<String>(source.credentialRef),
+              Variable(key),
             ],
           )
           .getSingleOrNull();
-      if (row == null) return null;
-      final html =
-          row.readNullable<String>('html') ?? await _files.read(scope, key);
-      if (_generation != generation || _isBlocked(scope, key)) return null;
-      return html;
+      if (row == null || _revoked.contains(key)) return null;
+      final html = row.readNullable<String>('html') ?? await _files.read(key);
+      return await isCurrent(source) && !_revoked.contains(key) ? html : null;
     } on Object {
       return null;
     }
-  }
-
-  Future<void> store(ArticleSource source, String html, {int? generation}) {
-    final expected = generation ?? _generation;
-    return _write(() async {
-      await _retryFailedDeletes();
-      if (_generation != expected) return;
-      final bytes = utf8.encode(html);
-      if (bytes.length > AppConstants.discoveryLimitBytes) return;
-      final row = await _db
-          .customSelect(
-            '''
-        SELECT a.starred FROM articles a JOIN feeds f ON f.id = a.feed_id
-        WHERE a.id = ? AND a.feed_id = ? AND a.canonical_url = ?
-          AND f.credential_ref IS ? AND (NOT f.is_private OR f.credential_ref IS NOT NULL)
-      ''',
-            variables: [
-              Variable(source.id),
-              Variable(source.feedId),
-              Variable(source.url),
-              Variable<String>(source.credentialRef),
-            ],
-          )
-          .getSingleOrNull();
-      if (row == null || _generation != expected) return;
-      final key = _key(source);
-      final scope = _scope(source.feedId, source.credentialRef);
-      if (row.read<bool>('starred')) await _retain(source, html);
-      if (_generation != expected) return;
-      await _files.write(scope, key, bytes);
-      if (_generation == expected) _failedDeletes.remove((scope, key));
-      if (++_writesSinceReconcile >= _evictEveryWrites) await _reconcile();
-    });
-  }
-
-  Future<void> retainSaved(String id) => _write(() async {
-    await _retryFailedDeletes();
-    final generation = _generation;
-    final article = await _db.articleById(id);
-    if (article == null || article.canonicalUrl == null || !article.starred) {
-      return;
-    }
-    final uri = Uri.tryParse(article.canonicalUrl!);
-    if (uri == null || !(uri.isScheme('http') || uri.isScheme('https'))) return;
-    final feed = await _db.feedById(article.feedId);
-    if (feed == null || (feed.isPrivate && feed.credentialRef == null)) return;
-    final source = articleSource(article, feed);
-    final scope = _scope(source.feedId, source.credentialRef);
-    final key = _key(source);
-    if (_isBlocked(scope, key)) return;
-    final html = await _files.read(scope, key);
-    if (html != null && _generation == generation) await _retain(source, html);
   });
 
-  // Recheck both the bookmark and its source at the instant of the write.
-  Future<void> _retain(ArticleSource source, String html) =>
-      _db.customStatement(
+  Future<void> _write(Future<void> Function() action) =>
+      _operations.run(action).catchError((Object _) {
+        // Cache failures must not interrupt reading or changing a bookmark.
+      });
+
+  Future<void> store(ArticleSource source, String html) => _write(() async {
+    final bytes = utf8.encode(html);
+    if (bytes.length > AppConstants.discoveryLimitBytes ||
+        !await isCurrent(source)) {
+      return;
+    }
+    final key = _key(source);
+    var written = false;
+    try {
+      await _files.write(key, bytes);
+      written = true;
+    } on Object {
+      // Saved articles can still use SQLite when temporary storage fails.
+    }
+    await _db.transaction(() async {
+      if (!await isCurrent(source)) return;
+      if (written) {
+        await _db.customStatement(
+          'INSERT OR REPLACE INTO article_cache_files(article_id, cache_key) VALUES (?, ?)',
+          [source.id, key],
+        );
+      }
+      await _db.customStatement(
         '''
-    INSERT OR REPLACE INTO saved_article_copies(article_id, cache_key, html)
-    SELECT articles.id, ?, ? FROM articles JOIN feeds ON feeds.id = articles.feed_id
-    WHERE articles.id = ? AND articles.starred AND articles.feed_id = ?
-      AND articles.canonical_url = ? AND feeds.credential_ref IS ?
-      AND (NOT feeds.is_private OR feeds.credential_ref IS NOT NULL)
-  ''',
-        [
-          _key(source),
-          html,
-          source.id,
-          source.feedId,
-          source.url,
-          source.credentialRef,
-        ],
+        INSERT OR REPLACE INTO saved_article_copies(article_id, cache_key, html)
+        SELECT id, ?, ? FROM articles WHERE id = ? AND starred
+        ''',
+        [key, html, source.id],
       );
+    });
+    if (written && ++_writesSinceReconcile >= _evictEveryWrites) {
+      await _reconcile();
+    }
+  });
+
+  Future<void> retainSaved(String id) => _write(() async {
+    final row = await _db
+        .customSelect(
+          '''
+      SELECT cache_key FROM article_cache_files WHERE article_id = ?
+    ''',
+          variables: [Variable(id)],
+        )
+        .getSingleOrNull();
+    if (row == null) return;
+    final key = row.read<String>('cache_key');
+    if (_revoked.contains(key)) return;
+    final html = await _files.read(key);
+    if (html == null) return;
+    await _db.customStatement(
+      '''
+      INSERT OR IGNORE INTO saved_article_copies(article_id, cache_key, html)
+      SELECT a.id, c.cache_key, ? FROM article_cache_files c JOIN articles a ON a.id = c.article_id
+      WHERE a.id = ? AND a.starred AND c.cache_key = ?
+    ''',
+      [html, id, key],
+    );
+  });
 
   Future<void> forget(ArticleSource source) {
     final key = _key(source);
-    final scope = _scope(source.feedId, source.credentialRef);
-    _generation++;
+    _revoked.add(key);
     return _write(() async {
-      var ok = true;
       try {
-        await _db.customStatement(
-          'DELETE FROM saved_article_copies WHERE article_id = ? AND cache_key = ?',
-          [source.id, key],
-        );
-      } on Object {
-        ok = false;
-      }
-      try {
-        await _files.remove(scope, key);
-      } on Object {
-        ok = false;
-      }
-      if (ok) {
-        _failedDeletes.remove((scope, key));
-      } else {
-        _failedDeletes.add((scope, key));
+        await _discard(key);
+      } finally {
+        await _files.remove(key);
       }
     });
   }
 
-  Future<void> purgeScope(String feedId, String? credentialRef) {
-    final scope = _scope(feedId, credentialRef);
-    _generation++;
-    return _write(() async {
-      try {
-        await _files.removeScope(scope);
-        _failedDeletes.removeWhere((entry) => entry.$1 == scope);
-      } on Object {
-        _failedDeletes.add((scope, null));
-      }
+  Future<void> _discard(String key) async {
+    await _db.transaction(() async {
+      await _db.customStatement(
+        'DELETE FROM saved_article_copies WHERE cache_key = ?',
+        [key],
+      );
+      await _db.customStatement(
+        'DELETE FROM article_cache_files WHERE cache_key = ?',
+        [key],
+      );
     });
+    _revoked.remove(key);
   }
 
   Future<void> reconcile() => _write(_reconcile);
 
   Future<void> _reconcile() async {
     _writesSinceReconcile = 0;
-    await _retryFailedDeletes();
+    for (final key in _revoked.toList()) {
+      await _discard(key);
+    }
     final rows = await _db
-        .customSelect(
-          'SELECT id, credential_ref FROM feeds '
-          'WHERE NOT is_private OR credential_ref IS NOT NULL',
-        )
+        .customSelect('SELECT cache_key FROM article_cache_files')
         .get();
-    final scopes = <String, (String, String?)>{
-      for (final row in rows)
-        _scope(
-          row.read<String>('id'),
-          row.readNullable<String>('credential_ref'),
-        ): (
-          row.read<String>('id'),
-          row.readNullable<String>('credential_ref'),
-        ),
-    };
-    await _files.reconcile(
-      scopes.keys.toSet(),
-      validKeysForScope: (scope) {
-        final target = scopes[scope];
-        if (target == null) return Future.value(const <String>{});
-        return _validKeysForFeed(target.$1, target.$2);
-      },
-    );
-  }
-
-  Future<Set<String>> _validKeysForFeed(
-    String feedId,
-    String? credentialRef,
-  ) async {
-    final rows = await _db
-        .customSelect(
-          '''
-      SELECT a.id, a.canonical_url FROM articles a
-      JOIN feeds f ON f.id = a.feed_id
-      WHERE a.feed_id = ? AND a.canonical_url IS NOT NULL
-        AND f.credential_ref IS ? AND (NOT f.is_private OR f.credential_ref IS NOT NULL)
-    ''',
-          variables: [Variable(feedId), Variable<String>(credentialRef)],
-        )
-        .get();
-    return {
-      for (final row in rows)
-        _key((
-          id: row.read<String>('id'),
-          feedId: feedId,
-          url: row.read<String>('canonical_url'),
-          credentialRef: credentialRef,
-        )),
-    };
+    final validKeys = rows.map((row) => row.read<String>('cache_key')).toSet();
+    final kept = await _files.reconcile(validKeys);
+    if (kept.length != validKeys.length) {
+      await _db.customStatement(
+        'DELETE FROM article_cache_files WHERE cache_key NOT IN (SELECT value FROM json_each(?))',
+        [jsonEncode(kept.toList())],
+      );
+    }
   }
 }

@@ -40,6 +40,7 @@ final class ArticleRepository {
   final AppDatabase _database;
   final SafeNetworkClient _network;
   final PrivateFeedStore _privateFeeds;
+  final _signedInLoads = <ArticleSource, Object>{};
   final Set<(String, String?)> _previewMisses = {};
   final Queue<Completer<void>> _previewWaiters = Queue();
   int _activePreviewLoads = 0;
@@ -173,7 +174,9 @@ final class ArticleRepository {
   ) async {
     final link = Uri.parse(source.url);
     if (articleAccess(link, secret) != ArticleAccess.signedIn) return null;
-    final generation = cache.generation;
+    // A late response must not undo a newer denial for the same article.
+    final request = _signedInLoads[source] = Object();
+    bool current() => identical(_signedInLoads[source], request);
     try {
       final page = await _network.get(
         link,
@@ -186,18 +189,23 @@ final class ArticleRepository {
       );
       if (page.bytes.isEmpty || !sameOrigin(page.url, link)) return null;
       final html = await compute(_signedInHtml, page);
-      if (html == null) return null;
-      unawaited(cache.store(source, html, generation: generation));
+      if (html == null || !await cache.isCurrent(source) || !current()) {
+        return null;
+      }
+      unawaited(cache.store(source, html));
       return (html: html, offline: false);
     } on NetworkException catch (error) {
-      if (error.statusCode == 401 || error.statusCode == 403) {
+      if (!current()) return null;
+      if (error.accessDenied) {
         await cache.forget(source);
         return null;
       }
       final html = await cache.read(source);
-      return html == null ? null : (html: html, offline: true);
+      return html == null || !current() ? null : (html: html, offline: true);
     } on Object {
       return null;
+    } finally {
+      if (current()) _signedInLoads.remove(source);
     }
   }
 
@@ -358,7 +366,7 @@ ExtractedArticle sanitizeArticleHtml(String source, [String? baseUrl]) {
     if (tag == 'a') {
       final href = element.attributes['href'];
       if (href != null && !href.startsWith('#')) {
-        final resolved = _safeWebUri(href, base);
+        final resolved = resolveWebUri(href, base);
         if (resolved == null) {
           element.attributes.remove('href');
         } else if (resolved.hasFragment &&
@@ -397,7 +405,7 @@ bool _isHtmlContentType(String? header) {
 
 Uri? _resolvedImageUri(Element image, Uri? base) {
   for (final candidate in _imageCandidates(image)) {
-    final resolved = _safeWebUri(candidate, base);
+    final resolved = resolveWebUri(candidate, base);
     if (resolved != null) return resolved;
   }
   return null;
@@ -455,21 +463,9 @@ void _unwrap(Element element) {
   element.remove();
 }
 
-Uri? _safeWebUri(String raw, Uri? base) {
-  try {
-    var uri = base?.resolve(raw) ?? Uri.parse(raw);
-    if (uri.scheme == 'http') uri = uri.replace(scheme: 'https');
-    return uri.scheme == 'https' && uri.host.isNotEmpty && uri.userInfo.isEmpty
-        ? uri
-        : null;
-  } on FormatException {
-    return null;
-  }
-}
-
 Uri _documentBase(Document document, Uri page) {
   final href = document.querySelector('base')?.attributes['href'];
-  return href == null ? page : _safeWebUri(href, page) ?? page;
+  return href == null ? page : resolveWebUri(href, page) ?? page;
 }
 
 String? _extractPreviewImage((String, String) input) {
@@ -524,8 +520,7 @@ String? _extractPreviewImage((String, String) input) {
 }
 
 Uri? _safePreviewUri(String? raw, Uri base) {
-  if (raw == null || raw.trim().isEmpty) return null;
-  final uri = _safeWebUri(raw.trim(), base);
+  final uri = resolveWebUri(raw, base);
   if (uri == null || uri.path.toLowerCase().endsWith('.svg')) return null;
   return uri;
 }

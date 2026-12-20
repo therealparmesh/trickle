@@ -146,6 +146,17 @@ void main() {
     });
   });
 
+  test('ill-encoded links cannot break YouTube detection', () {
+    for (final raw in [
+      'https://youtu.be/%ff',
+      'https://www.youtube.com/watch?v=%ff',
+    ]) {
+      final link = Uri.parse(raw);
+      expect(youtubeFeedKind(link), isNull);
+      expect(youtubeVideoId(link), isNull);
+    }
+  });
+
   test('maps supported video links to one playback address', () {
     for (final source in [
       'https://www.youtube.com/watch?v=dQw4w9WgXcQ',

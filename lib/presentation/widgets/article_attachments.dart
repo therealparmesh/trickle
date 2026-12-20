@@ -2,13 +2,13 @@ import 'dart:convert';
 
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:url_launcher/url_launcher.dart';
 
 import '../../app/app_providers.dart';
 import '../../core/constants.dart';
 import '../../core/errors.dart';
 import '../../data/database/app_database.dart';
 import '../../features/video/video_session.dart';
+import '../links.dart';
 import 'article_image.dart';
 import 'common.dart';
 
@@ -67,7 +67,11 @@ final class _AttachmentState extends ConsumerState<_Attachment> {
   @override
   Widget build(BuildContext context) {
     final attachment = widget.attachment;
-    if (_isImage(attachment)) {
+    final kind = ArticleMediaKind.attachment(
+      attachment.url,
+      attachment.mimeType,
+    );
+    if (kind == ArticleMediaKind.image) {
       return ArticleImage(
         source: attachment.url,
         allowed: true,
@@ -76,8 +80,8 @@ final class _AttachmentState extends ConsumerState<_Attachment> {
         declaredHeight: attachment.height?.toDouble(),
       );
     }
-    if (_isAudio(attachment)) return _audio(context);
-    if (_isVideo(attachment)) return _video(context);
+    if (kind == ArticleMediaKind.audio) return _audio();
+    if (kind == ArticleMediaKind.video) return _video();
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: AppSpacing.sm),
       child: OutlinedButton.icon(
@@ -88,7 +92,7 @@ final class _AttachmentState extends ConsumerState<_Attachment> {
     );
   }
 
-  Widget _audio(BuildContext context) {
+  Widget _audio() {
     final playback = ref.watch(
       playbackItemUiSnapshotProvider(widget.attachment.id),
     );
@@ -115,7 +119,7 @@ final class _AttachmentState extends ConsumerState<_Attachment> {
     );
   }
 
-  Widget _video(BuildContext context) {
+  Widget _video() {
     final preview = widget.attachment.previewUrl;
     final active = ref.watch(videoSessionProvider);
     final isActive =
@@ -235,7 +239,7 @@ final class _AttachmentState extends ConsumerState<_Attachment> {
     try {
       final uri = await _resolveMedia();
       if (!mounted) return;
-      if (!await launchUrl(uri, mode: LaunchMode.externalApplication)) {
+      if (!await launchExternalLink(uri)) {
         throw const NetworkException('Couldn’t open this attachment.');
       }
     } on Object catch (error) {
@@ -259,24 +263,3 @@ Iterable<Uri> _mediaCandidates(ArticleAttachment attachment) sync* {
     // Ignore corrupt optional fallbacks and retain the primary media URL.
   }
 }
-
-bool _isImage(ArticleAttachment attachment) =>
-    attachment.mimeType?.toLowerCase().startsWith('image/') == true ||
-    RegExp(
-      r'\.(avif|gif|jpe?g|png|webp)$',
-      caseSensitive: false,
-    ).hasMatch(Uri.tryParse(attachment.url)?.path ?? '');
-
-bool _isAudio(ArticleAttachment attachment) =>
-    attachment.mimeType?.toLowerCase().startsWith('audio/') == true ||
-    RegExp(
-      r'\.(aac|flac|m4a|mp3|ogg|opus|wav)$',
-      caseSensitive: false,
-    ).hasMatch(Uri.tryParse(attachment.url)?.path ?? '');
-
-bool _isVideo(ArticleAttachment attachment) =>
-    attachment.mimeType?.toLowerCase().startsWith('video/') == true ||
-    RegExp(
-      r'\.(m3u8|m4v|mp4|mov|webm)$',
-      caseSensitive: false,
-    ).hasMatch(Uri.tryParse(attachment.url)?.path ?? '');

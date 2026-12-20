@@ -169,11 +169,17 @@ void main() {
     expect(await articles.cache.read(srcA2), contains('Account A2 secret'));
     expect(htmlFiles(), hasLength(3));
 
+    adapter.onRequest = (_) async => _htmlResponse('Unavailable', status: 503);
+    expect((await articles.signedInArticle(srcA2, secA2))?.offline, isTrue);
+
     adapter.onRequest = (_) async => _htmlResponse('Forbidden', status: 403);
     expect(await articles.signedInArticle(srcA2, secA2), isNull);
     expect(await articles.cache.read(srcA2), isNull);
     expect(await savedCopyCount(), 2);
     expect(htmlFiles(), hasLength(2));
+
+    adapter.onRequest = (_) async => _htmlResponse('Unavailable', status: 503);
+    expect(await articles.signedInArticle(srcA2, secA2), isNull);
 
     // Cache again under A2, unsave, and deleteFeed -> physical file is removed; B & C remain intact.
     adapter.onRequest = (_) async =>
@@ -191,14 +197,14 @@ void main() {
     expect(await articles.cache.read(srcC), '<p>Public body</p>');
   });
 
-  test('late in-flight signedInArticle cannot write after account switch, feed deletion, or 403 forget', () async {
+  test('late article responses are discarded after an access change, denial or deletion', () async {
     final feed = await subscribePrivate('token-a');
     final article = (await db.select(db.articles).get()).single;
     await articles.setSaved(article.id, saved: true);
     final srcA = await currentSource(article.id);
     final secA = (await secrets.read(srcA.credentialRef!))!;
 
-    // 1. Late write after A -> B account switch:
+    // Switch accounts before the first response arrives.
     final reqAStarted = Completer<void>();
     final releaseReqA = Completer<ResponseBody>();
     adapter.onRequest = (opts) {
@@ -226,13 +232,13 @@ void main() {
     );
 
     releaseReqA.complete(_htmlResponse('<article>Stale A</article>'));
-    await inflightA;
+    expect(await inflightA, isNull);
     final srcB = await currentSource(article.id);
     expect(await articles.cache.read(srcB), isNull);
     expect(await savedCopyCount(), 0);
     expect(htmlFiles(), isEmpty);
 
-    // 2. Late write after HTTP 403 forget() under the same credentialRef:
+    // A newer denial also invalidates a request under the same sign-in.
     final secB = (await secrets.read(srcB.credentialRef!))!;
     await articles.cache.store(srcB, '<p>Initial B</p>');
     expect(await savedCopyCount(), 1);
@@ -257,12 +263,12 @@ void main() {
     expect(htmlFiles(), isEmpty);
 
     releaseSlowB.complete(_htmlResponse('<article>Revoked B</article>'));
-    await slowB;
+    expect(await slowB, isNull);
     expect(await articles.cache.read(srcB), isNull);
     expect(await savedCopyCount(), 0);
     expect(htmlFiles(), isEmpty);
 
-    // 3. Late write after deleteFeed:
+    // Remove the item while loading.
     final delStarted = Completer<void>();
     final releaseDel = Completer<ResponseBody>();
     adapter.onRequest = (_) {
@@ -275,67 +281,109 @@ void main() {
     await feeds.deleteFeed(feed.id);
 
     releaseDel.complete(_htmlResponse('<article>Post delete</article>'));
-    await inflightDel;
+    expect(await inflightDel, isNull);
     expect(await articles.cache.read(srcB), isNull);
     expect(htmlFiles(), isEmpty);
   });
 
-  test('rapid A -> B -> A credential switches and URL url1 -> url2 -> url1 transitions isolate and prune stale files', () async {
-    final feed = await subscribePrivate('token-a');
-    final article = (await db.select(db.articles).get()).single;
-    final srcA1 = await currentSource(article.id);
-    await articles.cache.store(srcA1, '<p>Session A1</p>');
-    expect(htmlFiles(), hasLength(1));
+  test(
+    'a denial does not cancel an unrelated saved article in flight',
+    () async {
+      final a = await subscribePrivate('token-a');
+      final b = await subscribePrivate(
+        'token-b',
+        feedUrl: 'https://b.test/feed',
+        articleUrl: 'https://b.test/story',
+      );
+      final rows = await db.select(db.articles).get();
+      final srcA = articleSource(
+        rows.firstWhere((row) => row.feedId == a.id),
+        a,
+      );
+      final srcB = articleSource(
+        rows.firstWhere((row) => row.feedId == b.id),
+        b,
+      );
+      await articles.setSaved(srcB.id, saved: true);
+      final started = Completer<void>();
+      final response = Completer<ResponseBody>();
+      adapter.onRequest = (_) {
+        started.complete();
+        return response.future;
+      };
+      final loading = articles.signedInArticle(
+        srcB,
+        (await secrets.read(b.credentialRef!))!,
+      );
+      await started.future;
+      await articles.cache.forget(srcA);
+      response.complete(
+        _htmlResponse('<article>B remains available</article>'),
+      );
+      expect((await loading)?.html, contains('B remains available'));
+      expect(await articles.cache.read(srcB), contains('B remains available'));
+    },
+  );
 
-    adapter.onRequest = (_) async => _rssResponse(
-      title: 'Private Dispatch',
-      articleUrl: 'https://publisher.test/story',
-      guid: 'story-1',
-    );
-    await feeds.updatePrivateAccess(
-      feed.id,
-      'https://publisher.test/feed',
-      bearerToken: 'token-b',
-    );
-    final srcB = await currentSource(article.id);
-    expect(htmlFiles(), isEmpty);
-    await articles.cache.store(srcB, '<p>Session B</p>');
-    expect(htmlFiles(), hasLength(1));
+  test(
+    'returning to an earlier account or URL cannot revive an old copy',
+    () async {
+      final feed = await subscribePrivate('token-a');
+      final article = (await db.select(db.articles).get()).single;
+      final srcA1 = await currentSource(article.id);
+      await articles.cache.store(srcA1, '<p>Session A1</p>');
+      expect(htmlFiles(), hasLength(1));
 
-    await feeds.updatePrivateAccess(
-      feed.id,
-      'https://publisher.test/feed',
-      bearerToken: 'token-a',
-    );
-    final srcA2 = await currentSource(article.id);
-    expect({
-      srcA1.credentialRef,
-      srcB.credentialRef,
-      srcA2.credentialRef,
-    }, hasLength(3));
-    expect(await articles.cache.read(srcA2), isNull);
-    expect(htmlFiles(), isEmpty);
+      adapter.onRequest = (_) async => _rssResponse(
+        title: 'Private Dispatch',
+        articleUrl: 'https://publisher.test/story',
+        guid: 'story-1',
+      );
+      await feeds.updatePrivateAccess(
+        feed.id,
+        'https://publisher.test/feed',
+        bearerToken: 'token-b',
+      );
+      final srcB = await currentSource(article.id);
+      expect(htmlFiles(), isEmpty);
+      await articles.cache.store(srcB, '<p>Session B</p>');
+      expect(htmlFiles(), hasLength(1));
 
-    // URL url1 -> url2 -> url1 refresh prunes stale url1 file immediately:
-    await articles.cache.store(srcA2, '<p>Original URL1 body</p>');
-    expect(htmlFiles(), hasLength(1));
+      await feeds.updatePrivateAccess(
+        feed.id,
+        'https://publisher.test/feed',
+        bearerToken: 'token-a',
+      );
+      final srcA2 = await currentSource(article.id);
+      expect({
+        srcA1.credentialRef,
+        srcB.credentialRef,
+        srcA2.credentialRef,
+      }, hasLength(3));
+      expect(await articles.cache.read(srcA2), isNull);
+      expect(htmlFiles(), isEmpty);
 
-    adapter.onRequest = (_) async => _rssResponse(
-      title: 'Private Dispatch',
-      articleUrl: 'https://publisher.test/story-v2',
-      guid: 'story-1',
-    );
-    await feeds.refreshFeed((await db.feedById(feed.id))!);
-    expect(htmlFiles(), isEmpty);
+      // A refresh can change the link without changing the article ID.
+      await articles.cache.store(srcA2, '<p>Original URL1 body</p>');
+      expect(htmlFiles(), hasLength(1));
 
-    adapter.onRequest = (_) async => _rssResponse(
-      title: 'Private Dispatch',
-      articleUrl: 'https://publisher.test/story',
-      guid: 'story-1',
-    );
-    await feeds.refreshFeed((await db.feedById(feed.id))!);
-    expect(await articles.cache.read(srcA2), isNull);
-  });
+      adapter.onRequest = (_) async => _rssResponse(
+        title: 'Private Dispatch',
+        articleUrl: 'https://publisher.test/story-v2',
+        guid: 'story-1',
+      );
+      await feeds.refreshFeed((await db.feedById(feed.id))!);
+      expect(htmlFiles(), isEmpty);
+
+      adapter.onRequest = (_) async => _rssResponse(
+        title: 'Private Dispatch',
+        articleUrl: 'https://publisher.test/story',
+        guid: 'story-1',
+      );
+      await feeds.refreshFeed((await db.feedById(feed.id))!);
+      expect(await articles.cache.read(srcA2), isNull);
+    },
+  );
 
   test('identical article URLs and GUIDs across two private accounts stay isolated in SQLite and on disk', () async {
     final feedA = await subscribePrivate(
@@ -390,6 +438,29 @@ void main() {
     expect(await articles.cache.read(publicSource), isNull);
   });
 
+  test('upgrading from v16 keeps saved copies and drops untracked files', () async {
+    await subscribePrivate('upgrade');
+    final article = (await db.select(db.articles).get()).single;
+    final source = await currentSource(article.id);
+    await articles.setSaved(source.id, saved: true);
+    await articles.cache.store(source, '<p>Saved before upgrade</p>');
+
+    // v16 persisted saved copies but had no record of revoked temporary files.
+    await db.customStatement('DROP TRIGGER invalidate_article_file');
+    await db.customStatement('DROP TRIGGER invalidate_feed_files');
+    await db.customStatement('DROP TABLE article_cache_files');
+    await db.customStatement('PRAGMA user_version = 16');
+    await db.close();
+    db = AppDatabase.forTesting(NativeDatabase(dbFile));
+    articles = ArticleRepository(db, network, secrets, files: files);
+    await articles.cache.reconcile();
+    expect(htmlFiles(), isEmpty);
+    expect(await articles.cache.read(source), '<p>Saved before upgrade</p>');
+    await articles.setSaved(source.id, saved: false);
+    await articles.cache.store(source, '<p>New temporary copy</p>');
+    expect(await articles.cache.read(source), '<p>New temporary copy</p>');
+  });
+
   test('cleanup failure blocks fallback reads immediately and recovers via retry and reconcile', () async {
     await subscribePrivate('token-fail');
     final article = (await db.select(db.articles).get()).single;
@@ -406,15 +477,22 @@ void main() {
     expect(await articles.cache.read(src), isNull);
     expect(htmlFiles(), hasLength(1));
 
-    // Also plant an orphaned scope dir and a stray .tmp file:
+    // A failed unlink must not restore the revoked page on the next launch.
+    await db.close();
+    db = AppDatabase.forTesting(NativeDatabase(dbFile));
+    articles = ArticleRepository(db, network, secrets, files: files);
+    expect(await articles.cache.read(src), isNull);
+    await articles.setSaved(src.id, saved: true);
+    expect(await savedCopyCount(), 0);
+
+    // Simulate an old cache directory and an interrupted write.
     final orphanScope = Directory(
       p.join(cacheRoot.path, 'article_cache', 'dead-scope'),
     )..createSync(recursive: true);
     File(p.join(orphanScope.path, 'orphan.html')).writeAsStringSync('stale');
-    final tmpArtifact = File('${htmlFiles().first.path}.tmp.99')
+    final tmpArtifact = File('${htmlFiles().first.path}.tmp')
       ..writeAsStringSync('partial');
 
-    // Clear failure and reconcile -> pending delete, orphans, and .tmp files are removed:
     files.failRemove = false;
     await articles.cache.reconcile();
     expect(htmlFiles(), isEmpty);
@@ -422,7 +500,7 @@ void main() {
     expect(tmpArtifact.existsSync(), isFalse);
   });
 
-  test('saved copies survive temp eviction and restart; unsaving last item of unsubscribed feed prunes feed, credential, and files on launch', () async {
+  test('startup prunes only unsaved items and removes the feed after the last save is gone', () async {
     final feed = await subscribePrivate('token-restart');
     adapter.onRequest = (_) async => ResponseBody.fromString(
       '''
@@ -438,6 +516,7 @@ void main() {
     await feeds.refreshFeed(feed);
 
     final rows = await db.select(db.articles).get();
+    final other = rows.firstWhere((a) => a.guid == 'story-1');
     final savedArt = rows.firstWhere((a) => a.guid == 'saved-1');
     final tempArt = rows.firstWhere((a) => a.guid == 'temp-1');
     final savedSrc = await currentSource(savedArt.id);
@@ -446,6 +525,7 @@ void main() {
     await articles.cache.store(savedSrc, '<p>Durable saved body</p>');
     await articles.cache.store(tempSrc, '<p>Ephemeral body</p>');
     await articles.setSaved(savedArt.id, saved: true);
+    await articles.setSaved(other.id, saved: true);
     expect(htmlFiles(), hasLength(2));
 
     // Unsubscribe keeps saved item & prunes unsaved item's physical temp file immediately:
@@ -454,7 +534,16 @@ void main() {
     expect(await db.articleById(tempArt.id), isNull);
     expect(htmlFiles(), hasLength(1));
 
-    // Wipe temp dir and simulate full app restart (close + reopen real SQLite file):
+    final otherSrc = await currentSource(other.id);
+    await articles.cache.store(otherSrc, '<p>Second article</p>');
+    await articles.setSaved(other.id, saved: false);
+    await feeds.pruneUnsubscribedFeeds();
+    expect(await db.articleById(other.id), isNull);
+    expect(await secrets.read(savedSrc.credentialRef!), isNotNull);
+    expect(await articles.cache.read(savedSrc), '<p>Durable saved body</p>');
+    expect(htmlFiles(), hasLength(1));
+
+    // Saved articles survive temporary file eviction and restart.
     for (final file in htmlFiles()) {
       file.deleteSync();
     }
@@ -477,12 +566,11 @@ void main() {
     await articles.setSaved(savedArt.id, saved: false);
     expect(await savedCopyCount(), 0);
 
-    // Next startup pruneUnsubscribedFeeds() + reconcile() removes feed, article, Keychain secret, and disk file:
+    // Removing the last item releases the feed credential and temporary file.
     await (db.update(db.feeds)..where((r) => r.id.equals(feed.id))).write(
       const FeedsCompanion(preferencesUpdatedMs: Value(1000000)),
     );
     await feeds.pruneUnsubscribedFeeds();
-    await articles.cache.reconcile();
     expect(await db.feedById(feed.id), isNull);
     expect(await db.articleById(savedArt.id), isNull);
     expect(await secrets.read(savedSrc.credentialRef!), isNull);
@@ -569,9 +657,9 @@ final class _FailingArticleFiles extends ArticleFiles {
   bool failRemove = false;
 
   @override
-  Future<void> remove(String scope, String key) async {
+  Future<void> remove(String key) async {
     if (failRemove) throw const FileSystemException('Simulated failure');
-    await super.remove(scope, key);
+    await super.remove(key);
   }
 }
 

@@ -15,8 +15,6 @@ import '../widgets/feed_category_field.dart';
 import '../widgets/add_feed_sheet.dart';
 import '../widgets/stable_sliver_list.dart';
 
-enum _ReaderFilter { unread, all, starred }
-
 final class ReaderPage extends ConsumerStatefulWidget {
   const ReaderPage({
     this.initialFeeds = false,
@@ -35,7 +33,7 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
     with SingleTickerProviderStateMixin {
   late final TabController _tabs;
   late int _tabIndex;
-  late _ReaderFilter _filter;
+  late ArticleFeedFilter _filter;
   bool _confirmingMarkRead = false;
   bool _markingAllRead = false;
   bool _organizingFeeds = false;
@@ -50,9 +48,9 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
     _tabs = TabController(length: 2, vsync: this, initialIndex: _tabIndex)
       ..addListener(_onTabChanged);
     _filter = switch (widget.initialFilter) {
-      'all' => _ReaderFilter.all,
-      'starred' => _ReaderFilter.starred,
-      _ => _ReaderFilter.unread,
+      'all' => ArticleFeedFilter.all,
+      'starred' => ArticleFeedFilter.saved,
+      _ => ArticleFeedFilter.unread,
     };
   }
 
@@ -124,17 +122,12 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
     final selectedUnread = selectedCategory == null
         ? allUnread
         : unreadByCategory[_category] ?? 0;
-    final filter = switch (_filter) {
-      _ReaderFilter.unread => ArticleFeedFilter.unread,
-      _ReaderFilter.all => ArticleFeedFilter.all,
-      _ReaderFilter.starred => ArticleFeedFilter.saved,
-    };
     page(int limit) => filteredArticlesProvider((
       feedId: null,
       category: selectedCategory,
       limit: limit,
       sort: _sort,
-      filter: filter,
+      filter: _filter,
       query: _list.query,
     ));
     final (articles, loadingMore) = watchContentPage(ref, _list.limit, page);
@@ -142,9 +135,8 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
         ref
             .watch(
               filteredArticleCountProvider((
-                feedId: null,
                 category: selectedCategory,
-                filter: filter,
+                filter: _filter,
                 query: _list.query,
               )),
             )
@@ -196,15 +188,15 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
                       }),
                     ),
                   ),
-                ContentListControls<_ReaderFilter>(
+                ContentListControls<ArticleFeedFilter>(
                   searchController: _list.search,
                   searchHint: 'Search feed items…',
                   onSearchChanged: _list.scheduleSearch,
                   filter: _filter,
                   filterOptions: const [
-                    AdaptiveFilterOption(_ReaderFilter.unread, 'Unread'),
-                    AdaptiveFilterOption(_ReaderFilter.all, 'All'),
-                    AdaptiveFilterOption(_ReaderFilter.starred, 'Saved'),
+                    AdaptiveFilterOption(ArticleFeedFilter.unread, 'Unread'),
+                    AdaptiveFilterOption(ArticleFeedFilter.all, 'All'),
+                    AdaptiveFilterOption(ArticleFeedFilter.saved, 'Saved'),
                   ],
                   onFilterChanged: (value) => setState(() {
                     _filter = value;
@@ -217,7 +209,7 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
                   }),
                   accent: AppConstants.magenta,
                 ),
-                if (_filter == _ReaderFilter.unread &&
+                if (_filter == ArticleFeedFilter.unread &&
                     _list.search.text.trim().isEmpty &&
                     _list.query.isEmpty &&
                     selectedUnread > 0)
@@ -264,19 +256,19 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
                       title: _list.query.isNotEmpty
                           ? 'No matching feed items'
                           : switch (_filter) {
-                              _ReaderFilter.unread => 'All caught up',
-                              _ReaderFilter.all => 'No feed items yet',
-                              _ReaderFilter.starred => 'No saved feed items',
+                              ArticleFeedFilter.unread => 'All caught up',
+                              ArticleFeedFilter.all => 'No feed items yet',
+                              ArticleFeedFilter.saved => 'No saved feed items',
                             },
                       message: _list.query.isNotEmpty
                           ? 'Try another search or filter.'
                           : selectedCategory == null
                           ? switch (_filter) {
-                              _ReaderFilter.unread =>
+                              ArticleFeedFilter.unread =>
                                 'There are no unread feed items.',
-                              _ReaderFilter.all =>
+                              ArticleFeedFilter.all =>
                                 'Add a feed to see new items here.',
-                              _ReaderFilter.starred =>
+                              ArticleFeedFilter.saved =>
                                 'Save a feed item to keep it here.',
                             }
                           : 'There are no matching items in $selectedCategory.',
@@ -293,12 +285,7 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
                     itemId: (item) => item.id,
                     itemBuilder: (context, item) => ArticleTile(item),
                   ),
-            loading: () => const SliverToBoxAdapter(
-              child: SizedBox(
-                height: AppSizes.loadingHeight,
-                child: LoadingView(),
-              ),
-            ),
+            loading: () => LoadingView.sliver,
             error: (error, _) => SliverToBoxAdapter(
               child: ErrorView(
                 friendlyError(error),
@@ -440,7 +427,7 @@ final class _FeedList extends ConsumerStatefulWidget {
 }
 
 final class _FeedListState extends ConsumerState<_FeedList> {
-  String? _renamingCategory;
+  bool _renamingCategory = false;
 
   @override
   Widget build(BuildContext context) {
@@ -458,10 +445,10 @@ final class _FeedListState extends ConsumerState<_FeedList> {
                 _categoryHeader(group),
                 accent: AppConstants.magenta,
                 compact: true,
-                action: group.category != null && _renamingCategory == null
+                action: group.category != null && !_renamingCategory
                     ? 'Rename'
                     : null,
-                onAction: group.category != null && _renamingCategory == null
+                onAction: group.category != null && !_renamingCategory
                     ? () => _rename(group.category!)
                     : null,
               ),
@@ -486,12 +473,11 @@ final class _FeedListState extends ConsumerState<_FeedList> {
       0,
       (total, feed) => total + (widget.unreadCounts[feed.id] ?? 0),
     );
-    final title = group.category ?? 'Uncategorized';
-    return unread == 0 ? title : '$title · $unread unread';
+    return _unreadLabel(group.category ?? 'Uncategorized', unread);
   }
 
   Future<void> _rename(String currentName) async {
-    if (_renamingCategory != null) return;
+    if (_renamingCategory) return;
     final renamed = await showDialog<String>(
       context: context,
       builder: (_) => _RenameCategoryDialog(initialName: currentName),
@@ -527,7 +513,7 @@ final class _FeedListState extends ConsumerState<_FeedList> {
       if (!mounted || !confirmed) return;
     }
 
-    setState(() => _renamingCategory = feedCategoryIdentity(currentName));
+    setState(() => _renamingCategory = true);
     try {
       final changed = await ref
           .read(feedRepositoryProvider)
@@ -543,7 +529,7 @@ final class _FeedListState extends ConsumerState<_FeedList> {
     } on Object catch (error) {
       if (mounted) showErrorSnackBar(context, error);
     } finally {
-      if (mounted) setState(() => _renamingCategory = null);
+      if (mounted) setState(() => _renamingCategory = false);
     }
   }
 }

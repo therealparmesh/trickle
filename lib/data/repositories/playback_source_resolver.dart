@@ -1,3 +1,5 @@
+import 'package:drift/drift.dart';
+
 import '../../core/audio_file.dart';
 import '../../core/constants.dart';
 import '../../core/errors.dart';
@@ -48,7 +50,7 @@ final class PlaybackSourceResolver {
         // A transient library write failure should not prevent streaming.
       }
     }
-    final remote = await resolveRemote(
+    final (remote, _) = await resolveRemote(
       episode,
       totalTimeout: totalTimeout - stopwatch.elapsed,
     );
@@ -59,7 +61,7 @@ final class PlaybackSourceResolver {
     );
   }
 
-  Future<NetworkResource> resolveRemote(
+  Future<(NetworkResource, String?)> resolveRemote(
     Episode episode, {
     required Duration totalTimeout,
   }) async {
@@ -73,25 +75,52 @@ final class PlaybackSourceResolver {
     }
 
     final feed = await _database.feedById(episode.feedId);
-    if (feed?.isPrivate == true) {
+    if (feed == null) {
+      throw const NetworkException('This episode is no longer available.');
+    }
+    var url = Uri.parse(episode.enclosureUrl);
+    var headers = const <String, String>{};
+    if (feed.isPrivate) {
       final mediaUrl = await _privateFeeds
           .readMediaUrl(episode.id)
           .timeout(remaining());
-      final secret = await _privateFeeds
-          .read(feed!.credentialRef ?? '')
-          .timeout(remaining());
+      final credential = feed.credentialRef;
+      final secret = credential == null
+          ? null
+          : await _privateFeeds.read(credential).timeout(remaining());
       if (mediaUrl == null || secret == null) {
-        throw StateError('Private media credentials are missing.');
+        throw const NetworkException(
+          'Update private access in podcast settings to reconnect.',
+        );
       }
-      return _network.resolveResource(
-        mediaUrl,
-        headers: sameOrigin(mediaUrl, secret.url) ? secret.headers : const {},
-        totalTimeout: remaining(),
-      );
+      url = mediaUrl;
+      if (sameOrigin(url, secret.url)) headers = secret.headers;
     }
-    return _network.resolveResource(
-      Uri.parse(episode.enclosureUrl),
+    final source = await _network.resolveResource(
+      url,
+      headers: headers,
       totalTimeout: remaining(),
     );
+    await verifyCurrent(episode, feed.credentialRef);
+    return (source, feed.credentialRef);
+  }
+
+  // Do not hand a stale URL or sign-in to the player or native scheduler.
+  Future<void> verifyCurrent(Episode episode, String? credentialRef) async {
+    final current = await _database
+        .customSelect(
+          'SELECT 1 FROM episodes e JOIN feeds f ON f.id = e.feed_id '
+          'WHERE e.id = ? AND e.feed_id = ? AND e.enclosure_url = ? AND f.credential_ref IS ?',
+          variables: [
+            Variable(episode.id),
+            Variable(episode.feedId),
+            Variable(episode.enclosureUrl),
+            Variable<String>(credentialRef),
+          ],
+        )
+        .getSingleOrNull();
+    if (current == null) {
+      throw const NetworkException('This episode changed. Try again.');
+    }
   }
 }

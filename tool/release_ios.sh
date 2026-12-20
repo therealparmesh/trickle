@@ -10,7 +10,7 @@ case "$mode" in
     ;;
 esac
 
-root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+root="$(CDPATH='' cd -- "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 started_at="$(date +%s)"
 
 cd "$root"

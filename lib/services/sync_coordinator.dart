@@ -188,7 +188,6 @@ Future<void> applyPodcastAutomation({
     var newItems = 0;
     for (final episode in pending) {
       if (!episode.automationApplied) newItems++;
-      final withinLimit = !episode.automationApplied && newItems <= limit;
       if (!episode.automationApplied &&
           feed.autoQueue &&
           !episode.queueAutomationApplied &&
@@ -196,12 +195,9 @@ Future<void> applyPodcastAutomation({
         continue;
       }
       final existing = downloadsByEpisode[episode.id];
-      final needsDownload = existing == null
-          ? withinLimit
-          : existing.automatic &&
-                (existing.status == DownloadState.failed.index ||
-                    existing.status == DownloadState.canceled.index);
-      if (feed.autoDownload && needsDownload) {
+      if (feed.autoDownload &&
+          (existing != null || newItems <= limit) &&
+          canAutoDownload(episode, existing)) {
         if (canStartDownload?.call() == false) continue;
         try {
           await downloadEpisode(episode.id);

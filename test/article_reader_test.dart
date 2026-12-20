@@ -24,6 +24,8 @@ import 'package:trickle/presentation/widgets/article_content.dart';
 import 'package:trickle/presentation/widgets/content_tiles.dart';
 import 'package:webview_flutter_platform_interface/webview_flutter_platform_interface.dart';
 
+import 'support/pump_until.dart';
+
 void main() {
   late AppDatabase database;
   late PrivateFeedStore secrets;
@@ -101,10 +103,7 @@ void main() {
       await tester.pump();
       await tester.pump();
 
-      await _pumpUntilCondition(
-        tester,
-        () => web.controller.scripts.isNotEmpty,
-      );
+      await pumpUntilCondition(tester, () => web.controller.scripts.isNotEmpty);
       final controller = web.controller;
       expect(controller.loadedUris, [
         Uri.parse('https://publisher.test/launch'),
@@ -135,7 +134,7 @@ void main() {
         content:
             '<article><h1>Launch</h1><p>$bodyText</p><script>bad()</script></article>',
       );
-      await _pumpUntil(tester, find.text(bodyText, findRichText: true));
+      await pumpUntil(tester, find.text(bodyText, findRichText: true));
 
       expect(find.byTooltip('Show web page'), findsOneWidget);
       expect(find.text('Launch'), findsOneWidget);
@@ -163,7 +162,7 @@ void main() {
       await tester.tap(find.byTooltip('Show reader view'));
       await tester.pump();
       expect(find.text('Loading article'), findsNothing);
-      await _pumpUntilCondition(tester, () => controller.scripts.isNotEmpty);
+      await pumpUntilCondition(tester, () => controller.scripts.isNotEmpty);
       controller.emitReader(ok: false);
       await tester.pump();
       expect(find.byTooltip('Reader view unavailable'), findsOneWidget);
@@ -206,10 +205,7 @@ void main() {
       await tester.pump();
       await tester.pump();
 
-      await _pumpUntilCondition(
-        tester,
-        () => web.controller.scripts.isNotEmpty,
-      );
+      await pumpUntilCondition(tester, () => web.controller.scripts.isNotEmpty);
       web.controller.emitReader(ok: false);
       await tester.pump();
 
@@ -271,6 +267,22 @@ void main() {
       expect(find.byTooltip('Previous page'), findsNothing);
 
       final controller = web.controller;
+      final opened = _recordExternalLinks(tester);
+      for (final url in [
+        'file:///local',
+        'unrelated-app:action',
+        'mailto:editor@example.test',
+      ]) {
+        expect(
+          await controller._navigation.request(
+            NavigationRequest(url: url, isMainFrame: true),
+          ),
+          NavigationDecision.prevent,
+        );
+      }
+      await tester.pump();
+      expect(opened, ['mailto:editor@example.test']);
+
       controller.canBack = true;
       controller.navigateTo('https://other.test/linked');
       await tester.pump();
@@ -348,7 +360,7 @@ void main() {
       final article = await subscribe(tester, 'https://news.test/rss?sort=new');
       expect((await database.feedById(article.feedId))!.isPrivate, isTrue);
       await openArticle(tester, article.id);
-      await _pumpUntilCondition(
+      await pumpUntilCondition(
         tester,
         () => web.created > 0 && web.controller._results.isNotEmpty,
       );
@@ -375,7 +387,7 @@ void main() {
         body: '<p>The complete story</p>',
       );
       await openArticle(tester, article.id);
-      await _pumpUntilCondition(
+      await pumpUntilCondition(
         tester,
         () => web.created > 0 && web.controller._results.isNotEmpty,
       );
@@ -392,7 +404,7 @@ void main() {
       await tester.tap(find.byTooltip('Article actions'));
       await tester.pumpAndSettle();
       await tester.tap(find.text('View feed content'));
-      await _pumpUntil(tester, story);
+      await pumpUntil(tester, story);
       await tester.tap(find.text('Return to page'));
       await tester.pumpAndSettle();
       expect(story, findsNothing);
@@ -416,7 +428,7 @@ void main() {
       for (final id in [null, 'missing']) {
         await makePrivate(id);
         await openArticle(tester, article.id);
-        await _pumpUntil(
+        await pumpUntil(
           tester,
           find.text('Stored summary', findRichText: true),
         );
@@ -438,14 +450,14 @@ void main() {
           ),
         ),
       );
-      await _pumpUntilCondition(
+      await pumpUntilCondition(
         tester,
         () => web.created > 0 && web.controller._results.isNotEmpty,
       );
       final old = web.controller;
       expect(old.requests.single.headers, isEmpty);
       await makePrivate(null);
-      await _pumpUntil(tester, find.textContaining('Update private access'));
+      await pumpUntil(tester, find.textContaining('Update private access'));
       old.emitReader(
         ok: true,
         url: article.canonicalUrl!,
@@ -482,7 +494,7 @@ void main() {
           '<a href="next">Next</a>';
       await openArticle(tester, article.id);
       final story = find.text('Member story', findRichText: true);
-      await _pumpUntil(tester, story);
+      await pumpUntil(tester, story);
       expect(adapter.requests.single.headers['Authorization'], 'Basic example');
       final html = tester
           .widget<ArticleContent>(find.byType(ArticleContent))
@@ -492,14 +504,14 @@ void main() {
       await tester.tap(find.byTooltip('Article actions'));
       await tester.pumpAndSettle();
       await tester.tap(find.text('View feed content'));
-      await _pumpUntil(tester, find.text('Preview', findRichText: true));
+      await pumpUntil(tester, find.text('Preview', findRichText: true));
       await tester.tap(find.text('Return to page'));
-      await _pumpUntil(tester, story);
+      await pumpUntil(tester, story);
       expect(adapter.requests, hasLength(1));
 
       adapter.status = 401;
       await signIn('Bearer expired');
-      await _pumpUntil(tester, find.text('Preview', findRichText: true));
+      await pumpUntil(tester, find.text('Preview', findRichText: true));
       await tester.pumpAndSettle();
       expect(story, findsNothing);
       expect(find.text('Open in browser'), findsOneWidget);
@@ -518,7 +530,7 @@ void main() {
     final pending = Completer<String>();
     adapter.pending = pending.future;
     await openArticle(tester, article.id);
-    await _pumpUntilCondition(tester, () => adapter.requests.isNotEmpty);
+    await pumpUntilCondition(tester, () => adapter.requests.isNotEmpty);
     final container = ProviderScope.containerOf(
       tester.element(find.byType(ArticlePage)),
       listen: false,
@@ -537,10 +549,10 @@ void main() {
     adapter.body = '<main><p>New account</p></main>';
     await signIn('Bearer new');
     final current = find.text('New account', findRichText: true);
-    await _pumpUntil(tester, current);
+    await pumpUntil(tester, current);
     pending.complete('<main><p>Old account</p></main>');
-    await _pumpUntilCondition(tester, () => !previous.read().isLoading);
-    expect(previous.read().requireValue!.html, contains('Old account'));
+    await pumpUntilCondition(tester, () => !previous.read().isLoading);
+    expect(previous.read().requireValue, isNull);
     previous.close();
     await tester.pumpAndSettle();
     expect(current, findsOneWidget);
@@ -589,7 +601,7 @@ void main() {
       await signIn('Basic example');
       final opened = _recordExternalLinks(tester);
       await openArticle(tester, article.id);
-      await _pumpUntil(tester, find.text('Saved text', findRichText: true));
+      await pumpUntil(tester, find.text('Saved text', findRichText: true));
       expect(opened, isEmpty);
       await tester.tap(find.text('Open in browser'));
       await tester.pump();
@@ -613,7 +625,7 @@ void main() {
               ),
             );
       });
-      await _pumpUntil(tester, find.textContaining('contains sign-in details'));
+      await pumpUntil(tester, find.textContaining('contains sign-in details'));
       expect(web.created, 0);
       expect(opened, [url]);
       await tester.pumpWidget(const SizedBox.shrink());
@@ -628,7 +640,7 @@ void main() {
     final article = await _seed(database, canonicalUrl: url);
     final opened = _recordExternalLinks(tester);
     await openArticle(tester, article.id);
-    await _pumpUntil(tester, find.text('Open in browser'));
+    await pumpUntil(tester, find.text('Open in browser'));
     expect(web.created, 0);
     expect(opened, isEmpty);
     expect(
@@ -654,7 +666,7 @@ void main() {
     (tester) async {
       final article = await _seed(database, summary: 'Preview');
       await openArticle(tester, article.id);
-      await _pumpUntilCondition(
+      await pumpUntilCondition(
         tester,
         () => web.created > 0 && web.controller._results.isNotEmpty,
       );
@@ -665,17 +677,17 @@ void main() {
         url: article.canonicalUrl!,
         content: '<p>$body</p><script>unsafe()</script>',
       );
-      await _pumpUntilCondition(tester, () => files.data.isNotEmpty);
+      await pumpUntilCondition(tester, () => files.data.isNotEmpty);
       expect(files.data.values.single, isNot(contains('unsafe()')));
       const other = 'https://other.test/next';
       first.navigateTo(other);
-      await _pumpUntilCondition(tester, () => first._results.isNotEmpty);
+      await pumpUntilCondition(tester, () => first._results.isNotEmpty);
       first.emitReader(
         ok: true,
         url: other,
         content: '<p>${'Followed link ' * 24}</p>',
       );
-      await _pumpUntil(
+      await pumpUntil(
         tester,
         find.textContaining('Followed link', findRichText: true),
       );
@@ -684,7 +696,7 @@ void main() {
       await repository.setSaved(article.id, saved: true);
       files.data.clear();
       await openArticle(tester, article.id);
-      await _pumpUntilCondition(
+      await pumpUntilCondition(
         tester,
         () => web.created == 2 && web.controller._results.isNotEmpty,
       );
@@ -694,7 +706,7 @@ void main() {
         description: 'Offline',
         errorType: WebResourceErrorType.connect,
       );
-      await _pumpUntil(tester, find.text('Offline copy'));
+      await pumpUntil(tester, find.text('Offline copy'));
       expect(
         find.textContaining('Original story', findRichText: true),
         findsOneWidget,
@@ -702,13 +714,13 @@ void main() {
       expect(find.text('Preview', findRichText: true), findsNothing);
       second.emitReader(ok: false);
       await tester.tap(find.text('Retry loading page'));
-      await _pumpUntilCondition(tester, () => second._results.isNotEmpty);
+      await pumpUntilCondition(tester, () => second._results.isNotEmpty);
       second.emitReader(
         ok: true,
         url: article.canonicalUrl!,
         content: '<p>${'Latest revision ' * 24}</p>',
       );
-      await _pumpUntil(
+      await pumpUntil(
         tester,
         find.textContaining('Latest revision', findRichText: true),
       );
@@ -726,49 +738,74 @@ void main() {
     },
   );
 
-  test(
-    'saved private copies respect account changes and explicit denial',
-    () async {
+  testWidgets(
+    'an HTTP error cannot replace the article, and broken embeds do not hide it',
+    (tester) async {
       final article = await _seed(database);
-      await repository.setSaved(article.id, saved: true);
-      await signIn('Bearer first');
-      Future<ArticleSource> current() async =>
-          articleSource(article, (await database.feedById(article.feedId))!);
-      Future<ReaderCopy?> load() async {
-        final source = await current();
-        return repository.signedInArticle(
-          source,
-          (await secrets.read(source.credentialRef!))!,
+      final url = article.canonicalUrl!;
+      await openArticle(tester, article.id);
+      await pumpUntilCondition(
+        tester,
+        () => web.created > 0 && web.controller._results.isNotEmpty,
+      );
+      final controller = web.controller;
+      final navigation = controller._navigation;
+      final story = 'Original article content. ' * 12;
+      controller.emitReader(ok: true, url: url, content: '<p>$story</p>');
+      await pumpUntilCondition(tester, () => files.data.isNotEmpty);
+
+      void httpError(int status, {String? request}) =>
+          navigation.httpError?.call(
+            HttpResponseError(
+              request: request == null
+                  ? null
+                  : WebResourceRequest(uri: Uri.parse(request)),
+              response: WebResourceResponse(uri: null, statusCode: status),
+            ),
+          );
+
+      for (final android in [true, false]) {
+        // Android can report the main response before onPageStarted.
+        if (android) httpError(503, request: url);
+        navigation.started!(url);
+        if (!android) httpError(503);
+        httpError(404, request: 'https://publisher.test/thumbnail.jpg');
+        navigation.finished!(url);
+        await pumpUntil(tester, find.text('Offline copy'));
+        expect(
+          find.textContaining('Original article', findRichText: true),
+          findsOneWidget,
         );
+        expect(controller._results, isEmpty);
       }
 
-      adapter.body = '<article>First account</article>';
-      expect((await load())?.offline, isFalse);
-      final original = await current();
-      adapter.status = 503;
-      expect((await load())?.offline, isTrue);
-      await signIn('Bearer second');
-      expect(await load(), isNull);
-      expect(await repository.cache.read(original), isNull);
-      expect(
-        await database.customSelect('SELECT 1 FROM saved_article_copies').get(),
-        isEmpty,
+      httpError(403, request: url);
+      navigation.started!(url);
+      navigation.finished!(url);
+      await tester.pump();
+      expect(find.byTooltip('Reader view unavailable'), findsOneWidget);
+      expect(find.text('Offline copy'), findsNothing);
+      expect(controller._results, isEmpty);
+
+      navigation.started!(url);
+      httpError(404, request: 'https://publisher.test/favicon.ico');
+      await navigation.request(
+        const NavigationRequest(url: 'https://embed.test', isMainFrame: false),
       );
-      adapter.status = 200;
-      adapter.body = '<article>Second account</article>';
-      expect((await load())?.html, contains('Second account'));
-      adapter.status = 403;
-      expect(await load(), isNull);
-      adapter.status = 503;
-      expect(await load(), isNull);
-      expect(
-        await database.customSelect('SELECT 1 FROM saved_article_copies').get(),
-        isEmpty,
+      httpError(503);
+      navigation.finished!(url);
+      await pumpUntilCondition(tester, () => controller._results.isNotEmpty);
+      controller.emitReader(
+        ok: true,
+        url: url,
+        content: '<p>${'Updated story ' * 24}</p>',
       );
-      expect(
-        files.data.values.any((html) => html.contains('Second account')),
-        isFalse,
+      await pumpUntil(
+        tester,
+        find.textContaining('Updated story', findRichText: true),
       );
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump(const Duration(milliseconds: 1));
     },
   );
 
@@ -777,7 +814,7 @@ void main() {
     (tester) async {
       final article = await _seed(database, summary: 'Feed copy');
       await openArticle(tester, article.id);
-      await _pumpUntilCondition(
+      await pumpUntilCondition(
         tester,
         () => web.created > 0 && web.controller._results.isNotEmpty,
       );
@@ -789,9 +826,9 @@ void main() {
         description: 'Offline',
         errorType: WebResourceErrorType.connect,
       );
-      await _pumpUntil(tester, find.text('Feed copy', findRichText: true));
+      await pumpUntil(tester, find.text('Feed copy', findRichText: true));
       await tester.tap(find.text('Retry loading page'));
-      await _pumpUntilCondition(tester, () => controller._results.isNotEmpty);
+      await pumpUntilCondition(tester, () => controller._results.isNotEmpty);
       controller.emitReader(ok: false);
       await tester.pump();
       expect(controller.requests, hasLength(2));
@@ -890,6 +927,11 @@ void main() {
       web.controller.emitReader(ok: false);
       await tester.pump();
       expect(calls.last['text'], nextUrl);
+      web.controller._navigation.urlChanged?.call(
+        const UrlChange(url: '$nextUrl#access_token=personal'),
+      );
+      await tester.pump();
+      expect(shareButton().onPressed, isNull);
       expect(find.byTooltip('Previous page'), findsOneWidget);
 
       await tester.pumpWidget(const SizedBox.shrink());
@@ -903,6 +945,32 @@ void main() {
       await tester.pump();
       expect(calls.last['text'], episodeUrl);
       expect(calls.last['subject'], isNull);
+
+      await database
+          .update(database.episodes)
+          .write(
+            const EpisodesCompanion(
+              webpageUrl: Value('$episodeUrl?token=personal'),
+            ),
+          );
+      await tester.pumpAndSettle();
+      expect(shareButton().onPressed, isNull);
+      await database
+          .update(database.episodes)
+          .write(const EpisodesCompanion(webpageUrl: Value(null)));
+      await database
+          .update(database.feeds)
+          .write(
+            const FeedsCompanion(
+              siteUrl: Value('https://publisher.test/?api_key=personal'),
+            ),
+          );
+      await tester.pumpAndSettle();
+      expect(shareButton().onPressed, isNull);
+
+      await database
+          .update(database.episodes)
+          .write(const EpisodesCompanion(webpageUrl: Value(episodeUrl)));
       await database
           .update(database.feeds)
           .write(const FeedsCompanion(isPrivate: Value(true)));
@@ -935,7 +1003,7 @@ void main() {
       readWrite.enabled = true;
       await openArticle(tester, article.id);
       try {
-        await _pumpUntil(
+        await pumpUntil(
           tester,
           find.text(
             'Rates 5 < 10 & rising (https://example.test/rates).',
@@ -1000,11 +1068,11 @@ void main() {
     expect(find.bySemanticsLabel(RegExp('Launch')), findsNothing);
     await tester.pumpWidget(const SizedBox.shrink());
     await openArticle(tester, post.id);
-    await _pumpUntil(tester, find.text('Show content'));
+    await pumpUntil(tester, find.text('Show content'));
     expect(find.text('Launch'), findsNothing);
     expect(find.byType(ArticleContent), findsNothing);
     await tester.tap(find.text('Show content'));
-    await _pumpUntil(tester, find.text('Launch details', findRichText: true));
+    await pumpUntil(tester, find.text('Launch details', findRichText: true));
     expect(find.text('Launch'), findsOneWidget);
     await database
         .update(database.articles)
@@ -1014,7 +1082,7 @@ void main() {
             summary: Value('Replacement text'),
           ),
         );
-    await _pumpUntil(tester, find.text('Show content'));
+    await pumpUntil(tester, find.text('Show content'));
     expect(find.byType(ArticleContent), findsNothing);
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pump(const Duration(milliseconds: 1));
@@ -1025,7 +1093,7 @@ void main() {
     (tester) async {
       await _seedEpisode(database, description: 'Original');
       await openEpisode(tester);
-      await _pumpUntil(tester, find.text('Original', findRichText: true));
+      await pumpUntil(tester, find.text('Original', findRichText: true));
       await database
           .update(database.episodes)
           .write(
@@ -1033,7 +1101,7 @@ void main() {
               description: Value('<a href="notes">Updated</a>'),
             ),
           );
-      await _pumpUntil(tester, find.text('Updated', findRichText: true));
+      await pumpUntil(tester, find.text('Updated', findRichText: true));
       Finder notesLink(String url) => find.byWidgetPredicate(
         (widget) => widget is ArticleContent && widget.html.contains(url),
       );
@@ -1042,7 +1110,7 @@ void main() {
       await database
           .update(database.feeds)
           .write(const FeedsCompanion(feedUrl: Value('https://new.test/feed')));
-      await _pumpUntil(tester, notesLink('https://new.test/notes'));
+      await pumpUntil(tester, notesLink('https://new.test/notes'));
       await tester.pumpWidget(const SizedBox.shrink());
       await tester.pump(const Duration(milliseconds: 1));
     },
@@ -1261,25 +1329,6 @@ List<String> _recordExternalLinks(WidgetTester tester) {
   return opened;
 }
 
-Future<void> _pumpUntil(WidgetTester tester, Finder finder) async {
-  await _pumpUntilCondition(tester, () => finder.evaluate().isNotEmpty);
-  expect(finder, findsOneWidget);
-}
-
-Future<void> _pumpUntilCondition(
-  WidgetTester tester,
-  FutureOr<bool> Function() condition,
-) async {
-  for (var attempt = 0; attempt < 40; attempt++) {
-    if (await condition()) return;
-    await tester.runAsync(
-      () => Future<void>.delayed(const Duration(milliseconds: 10)),
-    );
-    await tester.pump(const Duration(milliseconds: 10));
-  }
-  expect(await condition(), isTrue);
-}
-
 Future<void> _seedEpisode(
   AppDatabase database, {
   String? episodeUrl,
@@ -1348,36 +1397,23 @@ Future<Article> _seed(
 }
 
 final class _MemoryFiles implements ArticleFiles {
-  final data = <(String, String), String>{};
+  final data = <String, String>{};
 
   @override
-  Future<String?> read(String scope, String key) async => data[(scope, key)];
+  Future<String?> read(String key) async => data[key];
 
   @override
-  Future<void> write(String scope, String key, Uint8List bytes) async {
-    data[(scope, key)] = utf8.decode(bytes);
+  Future<void> write(String key, Uint8List bytes) async {
+    data[key] = utf8.decode(bytes);
   }
 
   @override
-  Future<void> remove(String scope, String key) async =>
-      data.remove((scope, key));
+  Future<void> remove(String key) async => data.remove(key);
 
   @override
-  Future<void> removeScope(String scope) async =>
-      data.removeWhere((entry, _) => entry.$1 == scope);
-
-  @override
-  Future<void> reconcile(
-    Set<String> validScopes, {
-    required Future<Set<String>> Function(String scope) validKeysForScope,
-  }) async {
-    data.removeWhere((entry, _) => !validScopes.contains(entry.$1));
-    for (final scope in validScopes) {
-      final validKeys = await validKeysForScope(scope);
-      data.removeWhere(
-        (entry, _) => entry.$1 == scope && !validKeys.contains(entry.$2),
-      );
-    }
+  Future<Set<String>> reconcile(Set<String> validKeys) async {
+    data.removeWhere((entry, _) => !validKeys.contains(entry));
+    return data.keys.toSet();
   }
 }
 
@@ -1418,9 +1454,6 @@ final class _FakeWebController extends PlatformWebViewController {
 
   @override
   Future<void> setJavaScriptMode(JavaScriptMode mode) async {}
-
-  @override
-  Future<void> setBackgroundColor(Color color) async {}
 
   @override
   Future<void> setPlatformNavigationDelegate(
@@ -1502,8 +1535,15 @@ final class _FakeNavigationDelegate extends PlatformNavigationDelegate {
 
   PageEventCallback? started;
   PageEventCallback? finished;
+  late NavigationRequestCallback request;
   UrlChangeCallback? urlChanged;
   WebResourceErrorCallback? error;
+  HttpResponseErrorCallback? httpError;
+
+  @override
+  Future<void> setOnHttpError(HttpResponseErrorCallback callback) async {
+    httpError = callback;
+  }
 
   @override
   Future<void> setOnUrlChange(UrlChangeCallback callback) async {
@@ -1531,7 +1571,9 @@ final class _FakeNavigationDelegate extends PlatformNavigationDelegate {
   @override
   Future<void> setOnNavigationRequest(
     NavigationRequestCallback callback,
-  ) async {}
+  ) async {
+    request = callback;
+  }
 }
 
 final class _FakeWebWidget extends PlatformWebViewWidget {

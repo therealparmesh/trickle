@@ -1,4 +1,5 @@
 import '../core/constants.dart';
+import '../core/url_identity.dart';
 
 typedef PodcastPreview = ({Uri feedUrl, ParsedFeed feed});
 
@@ -109,35 +110,19 @@ final class PodcastSearchResult {
   final bool explicit;
 
   factory PodcastSearchResult.fromJson(Map<String, Object?> json) {
-    final rawFeed = json['feedUrl'] as String?;
-    final parsedFeed = rawFeed == null ? null : Uri.tryParse(rawFeed);
-    if (parsedFeed == null ||
-        !const {'http', 'https'}.contains(parsedFeed.scheme) ||
-        parsedFeed.host.isEmpty ||
-        parsedFeed.userInfo.isNotEmpty) {
+    final parsedFeed = resolveWebUri(json['feedUrl'] as String?);
+    if (parsedFeed == null) {
       throw const FormatException('Podcast result has no feed URL');
     }
-    final rawArtwork = Uri.tryParse(
-      (json['artworkUrl600'] ?? json['artworkUrl100']) as String? ?? '',
-    );
-    final artwork =
-        rawArtwork != null &&
-            const {'http', 'https'}.contains(rawArtwork.scheme) &&
-            rawArtwork.host.isNotEmpty &&
-            rawArtwork.userInfo.isEmpty
-        ? (rawArtwork.scheme == 'http'
-              ? rawArtwork.replace(scheme: 'https')
-              : rawArtwork)
-        : null;
     return PodcastSearchResult(
       name: (json['collectionName'] as String?)?.trim().isNotEmpty == true
           ? (json['collectionName'] as String).trim()
           : 'Untitled podcast',
       author: (json['artistName'] as String?)?.trim() ?? '',
-      feedUrl: parsedFeed.scheme == 'http'
-          ? parsedFeed.replace(scheme: 'https')
-          : parsedFeed,
-      artworkUrl: artwork,
+      feedUrl: parsedFeed,
+      artworkUrl: resolveWebUri(
+        (json['artworkUrl600'] ?? json['artworkUrl100']) as String?,
+      ),
       genre: json['primaryGenreName'] as String?,
       episodeCount: (json['trackCount'] as num?)?.toInt(),
       explicit: (json['collectionExplicitness'] as String?) == 'explicit',

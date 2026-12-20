@@ -24,6 +24,7 @@ void main() {
     addTearDown(() => directory.delete(recursive: true));
     MockNativeAudio(directory.path);
     final platformArtFiles = <String?>[];
+    final platformMetadata = <Map>[];
     const handlerChannel = MethodChannel(
       'com.ryanheise.audio_service.handler.methods',
     );
@@ -31,8 +32,13 @@ void main() {
         .setMockMethodCallHandler(handlerChannel, (call) async {
           if (call.method == 'setMediaItem') {
             final item = (call.arguments as Map)['mediaItem'] as Map;
+            platformMetadata.add(item);
             final extras = item['extras'] as Map?;
             platformArtFiles.add(extras?['artCacheFile'] as String?);
+          } else if (call.method == 'setQueue') {
+            platformMetadata.addAll(
+              ((call.arguments as Map)['queue'] as List).cast<Map>(),
+            );
           }
           return null;
         });
@@ -64,13 +70,17 @@ void main() {
     final settings = SettingsRepository(harness.database);
     await settings.setRemoteImages(false);
     await seedPlaybackQueue(harness);
+    const artworkUrl = 'https://example.test/cover.jpg?token=private';
     await harness.database
-        .update(harness.database.feeds)
+        .update(harness.database.episodes)
         .write(
-          const FeedsCompanion(
-            imageUrl: Value('https://example.test/cover.jpg'),
+          const EpisodesCompanion(
+            description: Value('<img src="$artworkUrl">'),
           ),
         );
+    await harness.database
+        .update(harness.database.feeds)
+        .write(const FeedsCompanion(imageUrl: Value(artworkUrl)));
     await harness.handler.playEpisode('selected');
     expect(harness.handler.mediaItem.value?.id, 'selected');
     expect(harness.handler.mediaItem.value?.artUri, isNull);
@@ -84,7 +94,7 @@ void main() {
     final cachedPath = await loadedPath.future.timeout(
       const Duration(seconds: 3),
     );
-    expect(requests, [Uri.parse('https://example.test/cover.jpg')]);
+    expect(requests, [Uri.parse(artworkUrl)]);
     expect(cachedPath, isNotNull);
     expect(await File(cachedPath!).readAsBytes(), _ArtworkMediaAdapter.bytes);
     expect(adapter.artworkRequests, 1);
@@ -92,6 +102,11 @@ void main() {
     // Re-emitting the current media item sends the cached artwork in a single
     // platform update without clearing artwork first or re-invoking the loader.
     await Future<void>.delayed(Duration.zero);
+    expect(platformMetadata.toString(), isNot(contains('token=private')));
+    expect(
+      platformMetadata,
+      contains(containsPair('artUri', Uri.file(cachedPath).toString())),
+    );
     platformArtFiles.clear();
     final current = harness.handler.mediaItem.value!;
     harness.handler.mediaItem.add(

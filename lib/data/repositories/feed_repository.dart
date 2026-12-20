@@ -204,7 +204,7 @@ final class FeedRepository {
       if (existing != null &&
           (existing.credentialRef != storedFeed.credentialRef ||
               existing.isPrivate != storedFeed.isPrivate)) {
-        await _articleCache?.purgeScope(feedId, existing.credentialRef);
+        await _articleCache?.reconcile();
       }
       if (needsCredential && storedFeed.credentialRef == credentialRef) {
         (await _privateFeedIndex())[identity] = storedFeed;
@@ -457,12 +457,33 @@ final class FeedRepository {
       if (feed.credentialRef case final oldRef?) {
         await _deleteCredential(oldRef);
       }
-      if (feed.credentialRef != credentialRef || feed.isPrivate != private) {
-        await _articleCache?.purgeScope(feed.id, feed.credentialRef);
-      } else {
-        await _articleCache?.reconcile();
-      }
+      await _articleCache?.reconcile();
     });
+  }
+
+  // The same URLs can return different chapters and transcripts after a
+  // sign-in change. Keep track links, playback state and downloads intact.
+  Future<void> _discardPodcastExtras(String feedId) async {
+    final episodes = _database.episodes;
+    final ids = _database.selectOnly(episodes)
+      ..addColumns([episodes.id])
+      ..where(episodes.feedId.equals(feedId));
+    await (_database.delete(
+      _database.chapters,
+    )..where((row) => row.episodeId.isInQuery(ids))).go();
+    final tracks =
+        await (_database.update(_database.transcripts)..where(
+              (row) => row.episodeId.isInQuery(ids) & row.content.isNotNull(),
+            ))
+            .writeReturning(
+              const TranscriptsCompanion(
+                content: Value(null),
+                fetchedAt: Value(null),
+              ),
+            );
+    for (final id in tracks.map((track) => track.episodeId).toSet()) {
+      await _database.indexEpisodeTranscript(id);
+    }
   }
 
   Future<bool> refreshFeed(
@@ -699,41 +720,27 @@ final class FeedRepository {
         final result = await deletion;
         return removed.isEmpty ? result : [...removed, ...result];
       } finally {
-        if (identical(_feedDeletions[feedId], entry)) {
-          _feedDeletions.remove(feedId);
-        }
+        _feedDeletions.remove(feedId);
       }
     }
   }
 
   Future<void> pruneUnsubscribedFeeds() async {
     final feeds = _database.feeds;
-    final articles = _database.articles;
-    final episodes = _database.episodes;
-    final stale =
+    // A retained feed may still contain individual items that lost their
+    // last bookmark, save or queue entry. Recheck each feed in its transaction.
+    final ids =
         await (_database.selectOnly(feeds)
               ..addColumns([feeds.id])
-              ..where(
-                feeds.subscribed.equals(false) &
-                    existsQuery(
-                      _database.select(articles)..where(
-                        (a) =>
-                            a.feedId.equalsExp(feeds.id) &
-                            a.starred.equals(true),
-                      ),
-                    ).not() &
-                    existsQuery(
-                      _database.select(episodes)..where(
-                        (e) =>
-                            e.feedId.equalsExp(feeds.id) &
-                            _database.episodeHasLibraryState(e),
-                      ),
-                    ).not(),
-              ))
+              ..where(feeds.subscribed.equals(false)))
             .map((row) => row.read(feeds.id)!)
             .get();
-    for (final id in stale) {
-      await _deleteFeed(id, onlyIfUnsubscribed: true);
+    try {
+      for (final id in ids) {
+        await _deleteFeed(id, onlyIfUnsubscribed: true);
+      }
+    } finally {
+      await _articleCache?.reconcile();
     }
   }
 
@@ -745,13 +752,11 @@ final class FeedRepository {
     var isPrivate = false;
     var deletedFeed = false;
     var removedArticles = 0;
-    String? previousCredential;
     String? deletedCredential;
     await _database.transaction(() async {
       final feed = await _database.feedById(feedId);
       if (feed == null || (onlyIfUnsubscribed && feed.subscribed)) return;
       isPrivate = feed.isPrivate;
-      previousCredential = feed.credentialRef;
       final episodes = _database.episodes;
       final articles = _database.articles;
       final feedEpisodes = episodes.feedId.equals(feedId);
@@ -847,9 +852,7 @@ final class FeedRepository {
         await _deleteCredential(credential);
       }
     }
-    if (deletedFeed) {
-      await _articleCache?.purgeScope(feedId, previousCredential);
-    } else if (removedArticles > 0) {
+    if (!onlyIfUnsubscribed && (deletedFeed || removedArticles > 0)) {
       await _articleCache?.reconcile();
     }
     return removedEpisodeIds;
@@ -1093,24 +1096,32 @@ final class FeedRepository {
       return _ResolvedFeed(document, requestAddress, requestHeaders, prepared);
     } on FeedParseException {
       final html = html_parser.parse(document.text);
-      final urls = html
-          .querySelectorAll('link[rel~="alternate"]')
-          .where(
-            (link) => const {
+      final base =
+          resolveWebUri(
+            html.querySelector('base')?.attributes['href'],
+            document.url,
+          ) ??
+          document.url;
+      final urls = <Uri>{};
+      for (final link in html.querySelectorAll('link[rel][href]')) {
+        final rel = link.attributes['rel']!.toLowerCase().split(RegExp(r'\s+'));
+        final type = link.attributes['type']
+            ?.split(';')
+            .first
+            .trim()
+            .toLowerCase();
+        if (!rel.contains('alternate') ||
+            !const {
               'application/rss+xml',
               'application/atom+xml',
               'application/feed+json',
               'application/json',
-            }.contains(link.attributes['type']?.toLowerCase()),
-          )
-          .map((link) => link.attributes['href'])
-          .whereType<String>()
-          .map(document.url.resolve)
-          .where((uri) => uri.scheme == 'https' || uri.scheme == 'http')
-          .map(
-            (uri) => uri.scheme == 'http' ? uri.replace(scheme: 'https') : uri,
-          )
-          .toSet();
+            }.contains(type)) {
+          continue;
+        }
+        final url = resolveWebUri(link.attributes['href'], base);
+        if (url != null) urls.add(url);
+      }
       final discoveredYouTubeFeed = discoverYouTubeFeedUri(
         document.url,
         document.text,
@@ -1234,6 +1245,11 @@ final class FeedRepository {
       if (isPrivate && effectiveFeed?.isPrivate == false) {
         privateMedia.addAll(await _database.protectFeedItems(feedId, kind));
       }
+      if (kind == FeedKind.podcast &&
+          effectiveFeed != null &&
+          effectiveFeed.credentialRef != credentialRef) {
+        await _discardPodcastExtras(feedId);
+      }
       await _database
           .into(_database.feeds)
           .insertOnConflictUpdate(
@@ -1247,7 +1263,10 @@ final class FeedRepository {
                   : const Value.absent(),
               siteUrl: Value(parsed.siteUrl?.toString()),
               imageUrl: Value(
-                parsed.imageUrl?.toString() ?? effectiveFeed?.imageUrl,
+                parsed.imageUrl?.toString() ??
+                    (operation == _FeedWrite.replaceSource
+                        ? null
+                        : effectiveFeed?.imageUrl),
               ),
               author: Value(parsed.author),
               category: Value(
@@ -1607,21 +1626,18 @@ final class FeedRepository {
         final legacy = storedArticles[legacyArticleIds[articleIndex]];
         if (legacy != null &&
             legacy.refreshId == null &&
-            _sameArticleLink(
+            _samePrivateArticleLink(
               legacy.canonicalUrl,
               parsedArticle.canonicalUrl,
-              isPrivate: true,
             )) {
           existing = legacy;
         }
       }
       final id = existing?.id ?? refreshId;
       if (existing == null) added.add(id);
-      final sameLink = _sameArticleLink(
-        existing?.canonicalUrl,
-        parsedArticle.canonicalUrl,
-        isPrivate: isPrivate,
-      );
+      final keepPreview =
+          !isPrivate &&
+          existing?.canonicalUrl == parsedArticle.canonicalUrl?.toString();
       final articleUpdate = ArticlesCompanion.insert(
         id: id,
         refreshId: Value(id == refreshId ? null : refreshId),
@@ -1634,7 +1650,7 @@ final class FeedRepository {
         canonicalUrl: Value(parsedArticle.canonicalUrl?.toString()),
         imageUrl: Value(
           parsedArticle.imageUrl?.toString() ??
-              (sameLink ? existing?.imageUrl : null),
+              (keepPreview ? existing?.imageUrl : null),
         ),
         publishedAt: Value(parsedArticle.publishedAt),
         discoveredAt: existing?.discoveredAt ?? now,
@@ -1953,13 +1969,8 @@ _ItemKeys _articleKeys(String feedId, ParsedArticle article) => _ItemKeys(
   ),
 );
 
-bool _sameArticleLink(
-  String? previous,
-  Uri? current, {
-  required bool isPrivate,
-}) {
-  if (previous == current?.toString()) return true;
-  if (!isPrivate || previous == null || current == null) return false;
+bool _samePrivateArticleLink(String? previous, Uri? current) {
+  if (previous == null || current == null) return false;
   final old = Uri.tryParse(previous);
   return old != null &&
       credentialAgnosticUrl(old) == credentialAgnosticUrl(current);

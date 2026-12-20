@@ -7,6 +7,7 @@ import '../../core/errors.dart';
 import '../../core/formatters.dart';
 import '../../core/serial_operations.dart';
 import '../../services/opml_service.dart';
+import '../links.dart';
 import '../widgets/common.dart';
 
 enum _SettingsAction {
@@ -149,30 +150,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                             'Checks every subscription for new items.',
                         busy: _busyActions.contains(_SettingsAction.refresh),
                         onTap: () =>
-                            _runTracked(_SettingsAction.refresh, () async {
-                              setState(
-                                () => _refreshProgress = 'Starting refresh…',
-                              );
-                              try {
-                                await refreshAllFeeds(
-                                  context,
-                                  ref,
-                                  announceSuccess: true,
-                                  onProgress: (completed, total) {
-                                    if (!mounted) return;
-                                    setState(
-                                      () => _refreshProgress = total == 0
-                                          ? 'No subscriptions to refresh'
-                                          : 'Refreshing $completed of $total',
-                                    );
-                                  },
-                                );
-                              } finally {
-                                if (mounted) {
-                                  setState(() => _refreshProgress = null);
-                                }
-                              }
-                            }),
+                            _runTracked(_SettingsAction.refresh, _refresh),
                       ),
                       _ActionTile(
                         icon: Icons.notifications_outlined,
@@ -183,19 +161,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                         ),
                         onTap: () => _runTracked(
                           _SettingsAction.notifications,
-                          () async {
-                            final granted = await ref
-                                .read(notificationServiceProvider)
-                                .requestPermission();
-                            if (context.mounted) {
-                              showMessageSnackBar(
-                                context,
-                                granted
-                                    ? 'Notifications allowed'
-                                    : 'Notifications remain disabled',
-                              );
-                            }
-                          },
+                          _requestNotifications,
                         ),
                       ),
                     ],
@@ -211,11 +177,10 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                         title: 'Export OPML',
                         subtitle: 'Export podcasts or feeds. The file may include private feed URLs. Share it with care.',
                         busy: _busyActions.contains(_SettingsAction.opmlExport),
-                        onTap: () =>
-                            _runTracked(_SettingsAction.opmlExport, () async {
-                              final scope = await _chooseOpmlScope();
-                              if (scope != null) await _exportOpml(scope);
-                            }),
+                        onTap: () => _runTracked(
+                          _SettingsAction.opmlExport,
+                          _exportOpml,
+                        ),
                       ),
                       _ActionTile(
                         icon: Icons.file_download_outlined,
@@ -236,39 +201,10 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                         busy: _busyActions.contains(
                           _SettingsAction.backupExport,
                         ),
-                        onTap: () => _runTracked(_SettingsAction.backupExport, () async {
-                          final needsAccess = await ref
-                              .read(backupServiceProvider)
-                              .exportAndShare(
-                                sharePositionOrigin: _shareOrigin(context),
-                              );
-                          if (!context.mounted) return;
-                          if (needsAccess.isEmpty) {
-                            showMessageSnackBar(
-                              context,
-                              'Backup ready to share',
-                            );
-                          } else {
-                            await showDialog<void>(
-                              context: context,
-                              builder: (context) => AlertDialog(
-                                title: const Text(
-                                  'Private feeds to reconnect after restore',
-                                ),
-                                scrollable: true,
-                                content: Text(
-                                  'These subscriptions and their history are included. After restoring on another device, open each feed’s settings and choose Update private access.\n\n${needsAccess.join('\n')}',
-                                ),
-                                actions: [
-                                  TextButton(
-                                    onPressed: () => Navigator.pop(context),
-                                    child: const Text('Close'),
-                                  ),
-                                ],
-                              ),
-                            );
-                          }
-                        }),
+                        onTap: () => _runTracked(
+                          _SettingsAction.backupExport,
+                          _exportBackup,
+                        ),
                       ),
                       _ActionTile(
                         icon: Icons.unarchive_outlined,
@@ -278,19 +214,10 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                         busy: _busyActions.contains(
                           _SettingsAction.backupImport,
                         ),
-                        onTap: () => _runTracked(_SettingsAction.backupImport, () async {
-                          final result = await ref
-                              .read(backupServiceProvider)
-                              .pickAndImport();
-                          if (context.mounted && result != null) {
-                            showMessageSnackBar(
-                              context,
-                              'Restored ${formatCount(result.feeds, 'feed')}, '
-                              '${formatCount(result.episodes, 'episode')}, '
-                              'and ${formatCount(result.articles, 'feed item')}',
-                            );
-                          }
-                        }),
+                        onTap: () => _runTracked(
+                          _SettingsAction.backupImport,
+                          _restoreBackup,
+                        ),
                       ),
                     ],
                   ),
@@ -361,6 +288,80 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
     }
   }
 
+  Future<void> _refresh() async {
+    setState(() => _refreshProgress = 'Starting refresh…');
+    try {
+      await refreshAllFeeds(
+        context,
+        ref,
+        announceSuccess: true,
+        onProgress: (completed, total) {
+          if (!mounted) return;
+          setState(
+            () => _refreshProgress = total == 0
+                ? 'No subscriptions to refresh'
+                : 'Refreshing $completed of $total',
+          );
+        },
+      );
+    } finally {
+      if (mounted) {
+        setState(() => _refreshProgress = null);
+      }
+    }
+  }
+
+  Future<void> _requestNotifications() async {
+    final granted = await ref
+        .read(notificationServiceProvider)
+        .requestPermission();
+    if (mounted) {
+      showMessageSnackBar(
+        context,
+        granted ? 'Notifications allowed' : 'Notifications remain disabled',
+      );
+    }
+  }
+
+  Future<void> _exportBackup() async {
+    final needsAccess = await ref
+        .read(backupServiceProvider)
+        .exportAndShare(sharePositionOrigin: shareOrigin(context));
+    if (!mounted || needsAccess == null) return;
+    if (needsAccess.isEmpty) {
+      showMessageSnackBar(context, 'Backup exported');
+    } else {
+      await showDialog<void>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: const Text('Private feeds to reconnect after restore'),
+          scrollable: true,
+          content: Text(
+            'These subscriptions and their history are included. After restoring on another device, open each feed’s settings and choose Update private access.\n\n${needsAccess.join('\n')}',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: const Text('Close'),
+            ),
+          ],
+        ),
+      );
+    }
+  }
+
+  Future<void> _restoreBackup() async {
+    final result = await ref.read(backupServiceProvider).pickAndImport();
+    if (mounted && result != null) {
+      showMessageSnackBar(
+        context,
+        'Restored ${formatCount(result.feeds, 'feed')}, '
+        '${formatCount(result.episodes, 'episode')}, '
+        'and ${formatCount(result.articles, 'feed item')}',
+      );
+    }
+  }
+
   Future<void> _importOpml() async {
     final service = ref.read(opmlServiceProvider);
     final scope =
@@ -390,14 +391,16 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
     }
   }
 
-  Future<void> _exportOpml(OpmlScope scope) async {
+  Future<void> _exportOpml() async {
+    final scope = await _chooseOpmlScope();
+    if (scope == null || !mounted) return;
     final result = await ref
         .read(opmlServiceProvider)
         .exportAndShare(
           scope: scope,
-          sharePositionOrigin: _shareOrigin(context),
+          sharePositionOrigin: shareOrigin(context),
         );
-    if (!mounted) return;
+    if (!mounted || result == null) return;
     final noun = switch (scope) {
       OpmlScope.podcasts => 'podcast',
       OpmlScope.reading => 'feed',
@@ -477,14 +480,6 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
   }
 }
 
-Rect _shareOrigin(BuildContext context) {
-  final box = context.findRenderObject();
-  if (box is! RenderBox || !box.hasSize || box.size.isEmpty) {
-    return const Rect.fromLTWH(0, 0, 1, 1);
-  }
-  return box.localToGlobal(Offset.zero) & box.size;
-}
-
 final class _ActionTile extends StatelessWidget {
   const _ActionTile({
     required this.icon,
@@ -503,55 +498,11 @@ final class _ActionTile extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final effectiveOnTap = busy ? null : onTap;
-    if (MediaQuery.textScalerOf(context).scale(1) > 1.8) {
-      return Semantics(
-        button: true,
-        enabled: !busy,
-        liveRegion: busy,
-        label: busy ? '$title. In progress. $subtitle' : '$title. $subtitle',
-        excludeSemantics: true,
-        onTap: effectiveOnTap,
-        child: InkWell(
-          onTap: effectiveOnTap,
-          child: Padding(
-            padding: const EdgeInsets.symmetric(vertical: AppSpacing.md),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Icon(icon),
-                    const SizedBox(width: AppSpacing.md),
-                    Expanded(
-                      child: Text(
-                        title,
-                        style: Theme.of(context).textTheme.titleMedium,
-                      ),
-                    ),
-                    const SizedBox(width: AppSpacing.sm),
-                    if (busy)
-                      const Padding(
-                        padding: EdgeInsets.only(top: AppSpacing.xs),
-                        child: SizedBox.square(
-                          dimension: AppSizes.progressIndicator,
-                          child: CircularProgressIndicator(strokeWidth: 2),
-                        ),
-                      ),
-                  ],
-                ),
-                const SizedBox(height: AppSpacing.sm),
-                Text(
-                  subtitle,
-                  style: Theme.of(context).textTheme.bodySmall
-                      ?.copyWith(color: AppConstants.secondaryText),
-                ),
-              ],
-            ),
-          ),
-        ),
-      );
-    }
+    final largeText = MediaQuery.textScalerOf(context).scale(1) > 1.8;
+    const progress = SizedBox.square(
+      dimension: AppSizes.progressIndicator,
+      child: CircularProgressIndicator(strokeWidth: 2),
+    );
     return Semantics(
       button: true,
       enabled: !busy,
@@ -559,19 +510,53 @@ final class _ActionTile extends StatelessWidget {
       label: busy ? '$title. In progress. $subtitle' : '$title. $subtitle',
       excludeSemantics: true,
       onTap: effectiveOnTap,
-      child: ListTile(
-        contentPadding: EdgeInsets.zero,
-        leading: Icon(icon),
-        title: Text(title),
-        subtitle: Text(subtitle),
-        trailing: busy
-            ? const SizedBox.square(
-                dimension: AppSizes.progressIndicator,
-                child: CircularProgressIndicator(strokeWidth: 2),
-              )
-            : const Icon(Icons.chevron_right_rounded),
-        onTap: effectiveOnTap,
-      ),
+      child: largeText
+          ? InkWell(
+              onTap: effectiveOnTap,
+              child: Padding(
+                padding: const EdgeInsets.symmetric(vertical: AppSpacing.md),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Icon(icon),
+                        const SizedBox(width: AppSpacing.md),
+                        Expanded(
+                          child: Text(
+                            title,
+                            style: Theme.of(context).textTheme.titleMedium,
+                          ),
+                        ),
+                        const SizedBox(width: AppSpacing.sm),
+                        if (busy)
+                          const Padding(
+                            padding: EdgeInsets.only(top: AppSpacing.xs),
+                            child: progress,
+                          ),
+                      ],
+                    ),
+                    const SizedBox(height: AppSpacing.sm),
+                    Text(
+                      subtitle,
+                      style: Theme.of(context).textTheme.bodySmall
+                          ?.copyWith(color: AppConstants.secondaryText),
+                    ),
+                  ],
+                ),
+              ),
+            )
+          : ListTile(
+              contentPadding: EdgeInsets.zero,
+              leading: Icon(icon),
+              title: Text(title),
+              subtitle: Text(subtitle),
+              trailing: busy
+                  ? progress
+                  : const Icon(Icons.chevron_right_rounded),
+              onTap: effectiveOnTap,
+            ),
     );
   }
 }

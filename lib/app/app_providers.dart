@@ -100,7 +100,7 @@ final readerFeedsProvider = Provider<AsyncValue<List<Feed>>>(
       ),
 );
 final _allFeedSnapshotsProvider = StreamProvider<List<Feed>>(
-  (ref) => ref.watch(databaseProvider).watchAllFeeds(),
+  (ref) => ref.watch(databaseProvider).watchFeeds(subscribedOnly: false),
 );
 final _feedsByIdProvider = Provider<Map<String, Feed>>((ref) {
   final feeds = ref.watch(_allFeedSnapshotsProvider).value ?? const <Feed>[];
@@ -202,21 +202,6 @@ final filteredEpisodesForFeedProvider = StreamProvider.autoDispose
             query: value.query,
           ),
     );
-typedef EpisodeFeedCountQuery = ({
-  String feedId,
-  EpisodeFeedFilter filter,
-  String query,
-});
-final filteredEpisodeCountForFeedProvider = StreamProvider.autoDispose
-    .family<int, EpisodeFeedCountQuery>(
-      (ref, value) => ref
-          .watch(databaseProvider)
-          .watchFilteredEpisodeCountForFeed(
-            feedId: value.feedId,
-            filter: value.filter,
-            query: value.query,
-          ),
-    );
 typedef ArticleListQuery = ({
   String? feedId,
   String? category,
@@ -255,7 +240,6 @@ final filteredArticlesProvider = StreamProvider.autoDispose
           ),
     );
 typedef ArticleListCountQuery = ({
-  String? feedId,
   String? category,
   ArticleFeedFilter filter,
   String query,
@@ -265,7 +249,6 @@ final filteredArticleCountProvider = StreamProvider.autoDispose
       (ref, value) => ref
           .watch(databaseProvider)
           .watchFilteredArticleCount(
-            feedId: value.feedId,
             categoryFeedIdsJson: switch (feedCategoryIdentity(value.category)) {
               final identity? => ref.watch(
                 _categoryFeedIdsJsonProvider(identity),
@@ -344,7 +327,7 @@ final downloadForEpisodeProvider = Provider.autoDispose
         _downloadsByEpisodeProvider.select((downloads) => downloads[id]),
       );
     });
-final chaptersProvider = FutureProvider.autoDispose
+final chaptersProvider = StreamProvider.autoDispose
     .family<List<Chapter>, String>(
       (ref, id) => ref.watch(episodeExtrasProvider).chapters(id),
     );
@@ -352,11 +335,15 @@ final transcriptOptionsProvider = StreamProvider.autoDispose
     .family<List<TranscriptOption>, String>(
       (ref, id) => ref.watch(episodeExtrasProvider).transcriptOptions(id),
     );
-final transcriptProvider = FutureProvider.autoDispose
-    .family<TranscriptDocument?, (String, String?)>(
-      (ref, key) =>
-          ref.watch(episodeExtrasProvider).transcript(key.$1, trackId: key.$2),
-    );
+final transcriptProvider = StreamProvider.autoDispose
+    .family<TranscriptDocument?, (String, String?)>((ref, key) async* {
+      // Automatic selection must follow changes to the available tracks too.
+      await ref.watch(transcriptOptionsProvider(key.$1).future);
+      if (!ref.mounted) return;
+      yield* ref
+          .watch(episodeExtrasProvider)
+          .transcript(key.$1, trackId: key.$2);
+    });
 final episodeShowNotesProvider = FutureProvider.autoDispose
     .family<ExtractedArticle?, String>((ref, episodeId) async {
       final (feedId, description) = await ref.watch(

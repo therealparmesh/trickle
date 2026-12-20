@@ -1509,6 +1509,10 @@ final class EmptyState extends StatelessWidget {
 final class LoadingView extends StatelessWidget {
   const LoadingView({this.label = 'Loading', super.key});
 
+  static const sliver = SliverToBoxAdapter(
+    child: SizedBox(height: AppSizes.loadingHeight, child: LoadingView()),
+  );
+
   final String label;
 
   @override

@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-readonly script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-readonly project_dir="$(cd "$script_dir/../.." && pwd)"
+script_dir="$(CDPATH='' cd -- "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+project_dir="$(cd "$script_dir/../.." && pwd)"
 source "$script_dir/simulator.sh"
 simulator_id="$(screenshot_simulator "${1:-}")"
 if ! command -v maestro >/dev/null 2>&1; then

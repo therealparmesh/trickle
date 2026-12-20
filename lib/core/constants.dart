@@ -105,7 +105,27 @@ enum FeedProtocol { syndication, nostr }
 
 enum ArticleContentFormat { html, plainText, markdown }
 
-enum ArticleMediaKind { none, image, audio, video, mixed }
+enum ArticleMediaKind {
+  none,
+  image,
+  audio,
+  video,
+  mixed;
+
+  static ArticleMediaKind attachment(String url, String? mimeType) {
+    final type = mimeType?.trim().toLowerCase() ?? '';
+    if (type.startsWith('image/')) return image;
+    if (type.startsWith('audio/')) return audio;
+    if (type.startsWith('video/')) return video;
+    final path = Uri.tryParse(url)?.path.toLowerCase() ?? '';
+    if (RegExp(r'\.(avif|gif|jpe?g|png|webp)$').hasMatch(path)) return image;
+    if (RegExp(r'\.(aac|flac|m4a|mp3|ogg|opus|wav)$').hasMatch(path)) {
+      return audio;
+    }
+    if (RegExp(r'\.(m3u8|m4v|mov|mp4|webm)$').hasMatch(path)) return video;
+    return none;
+  }
+}
 
 enum DownloadState { queued, running, paused, complete, failed, canceled }
 

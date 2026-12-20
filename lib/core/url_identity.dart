@@ -1,6 +1,50 @@
+import 'dart:convert';
+
+bool isWebUri(Uri uri) =>
+    (uri.scheme == 'https' || uri.scheme == 'http') && uri.host.isNotEmpty;
+
+/// Resolve a publisher link without accepting embedded credentials or app schemes.
+Uri? resolveWebUri(String? value, [Uri? base]) {
+  final raw = value?.trim();
+  if (raw == null || raw.isEmpty) return null;
+  try {
+    final uri = base?.resolve(raw) ?? Uri.parse(raw);
+    if (!isWebUri(uri) || uri.userInfo.isNotEmpty) return null;
+    return uri.scheme == 'http' ? uri.replace(scheme: 'https') : uri;
+  } on FormatException {
+    return null;
+  }
+}
+
 String credentialAgnosticUrl(Uri uri) {
+  final query = _publicQuery(uri);
+  final normalized = uri
+      .replace(userInfo: '', query: query)
+      .removeFragment()
+      .toString();
+  return query.isEmpty && normalized.endsWith('?')
+      ? normalized.substring(0, normalized.length - 1)
+      : normalized;
+}
+
+String _publicQuery(Uri uri) {
+  final Map<String, List<String>> fields;
+  try {
+    fields = uri.queryParametersAll;
+  } on FormatException {
+    // A publisher may encode a query using non-UTF-8 bytes. Preserve those
+    // bytes for identity, decoding only field names to spot credentials.
+    final parts = uri.query.split('&').where((part) {
+      final key = Uri.decodeQueryComponent(
+        part.split('=').first,
+        encoding: latin1,
+      );
+      return !_looksLikeCredential(key);
+    }).toList()..sort();
+    return parts.join('&');
+  }
   final parameters = <MapEntry<String, String>>[];
-  for (final entry in uri.queryParametersAll.entries) {
+  for (final entry in fields.entries) {
     if (_looksLikeCredential(entry.key)) continue;
     for (final value in entry.value) {
       parameters.add(MapEntry(entry.key, value));
@@ -10,19 +54,12 @@ String credentialAgnosticUrl(Uri uri) {
     final key = left.key.compareTo(right.key);
     return key == 0 ? left.value.compareTo(right.value) : key;
   });
-  final query = parameters
+  return parameters
       .map(
         (entry) =>
             '${Uri.encodeQueryComponent(entry.key)}=${Uri.encodeQueryComponent(entry.value)}',
       )
       .join('&');
-  final normalized = uri
-      .replace(userInfo: '', query: query)
-      .removeFragment()
-      .toString();
-  return query.isEmpty && normalized.endsWith('?')
-      ? normalized.substring(0, normalized.length - 1)
-      : normalized;
 }
 
 String feedUrlIdentity(String value) {
@@ -46,11 +83,31 @@ bool sameOrigin(Uri left, Uri right) {
       left.port == right.port;
 }
 
-bool hasAccessParameters(Uri uri) =>
-    uri.queryParameters.keys.any(_looksLikeCredential);
+// Keep the persisted identity of GUID-less items stable. Sharing and opening
+// a link can be more conservative than matching an existing item on refresh.
+bool hasAccessParameters(Uri uri) {
+  bool sensitive(String name) =>
+      _looksLikeCredential(name) ||
+      const {
+        'apikey',
+        'accesskey',
+        'password',
+        'passcode',
+      }.contains(_compact(name));
+  try {
+    return uri.queryParameters.keys.any(sensitive) ||
+        (uri.fragment.contains('=') &&
+            Uri.splitQueryString(uri.fragment).keys.any(sensitive));
+  } on FormatException {
+    return true;
+  }
+}
+
+String _compact(String name) =>
+    name.toLowerCase().replaceAll(RegExp(r'[^a-z0-9]'), '');
 
 bool _looksLikeCredential(String key) {
-  final compact = key.toLowerCase().replaceAll(RegExp(r'[^a-z0-9]'), '');
+  final compact = _compact(key);
   return compact.contains('token') ||
       compact == 'auth' ||
       compact.endsWith('auth') ||

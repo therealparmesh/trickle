@@ -5,18 +5,20 @@ import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:url_launcher/url_launcher.dart';
 import 'package:webview_flutter/webview_flutter.dart';
 import 'package:webview_flutter_android/webview_flutter_android.dart';
 import 'package:webview_flutter_wkwebview/webview_flutter_wkwebview.dart';
 
 import '../../app/app_providers.dart';
 import '../../core/constants.dart';
+import '../../core/serial_operations.dart';
+import '../../core/url_identity.dart';
 import '../../core/youtube_support.dart';
 import '../../data/database/app_database.dart';
 import '../../features/player/trickle_audio_handler.dart';
 import '../../features/video/video_session.dart';
 import '../../features/video/web_video_observer.dart';
+import '../links.dart';
 import 'common.dart';
 import 'design_system.dart';
 
@@ -37,7 +39,7 @@ class _VideoPlayerHostState extends ConsumerState<VideoPlayerHost>
   Future<WebViewController>? _controllerInitialization;
   StreamSubscription<int>? _mediaPlaybackIntentSubscription;
   late final TrickleAudioHandler _audioHandler;
-  Future<void> _navigationTail = Future<void>.value();
+  SerialOperations _navigation = SerialOperations();
   VideoSession? _loadedSession;
   Uri? _activeRequestUri;
   Timer? _loadTimeout;
@@ -670,25 +672,28 @@ class _VideoPlayerHostState extends ConsumerState<VideoPlayerHost>
           }
           final uri = Uri.tryParse(request.url);
           if (!request.isMainFrame) return NavigationDecision.navigate;
+          if (uri == null || uri.userInfo.isNotEmpty) {
+            return NavigationDecision.prevent;
+          }
           final allowedHost = _usingDirectMedia
               ? _isCurrentDirectMedia(uri)
               : _usingOfficialFallback
-              ? _isOfficialYouTubeHost(uri?.host)
-              : _isWrapperHost(uri?.host) || _isPlaybackHost(uri?.host);
+              ? _isOfficialYouTubeHost(uri.host)
+              : _isWrapperHost(uri.host) || _isPlaybackHost(uri.host);
           final requestedVideo = _usingDirectMedia ? null : youtubeVideoId(uri);
           if (_source == VideoPlaybackSource.privacyWrapper &&
-              _isOfficialYouTubeHost(uri?.host) &&
+              _isOfficialYouTubeHost(uri.host) &&
               _isCurrentVideo(uri)) {
             _fallbackOrShowError();
             return NavigationDecision.prevent;
           }
-          if (uri?.scheme == 'about' ||
-              (_usingDirectMedia && allowedHost) ||
-              (allowedHost &&
+          if (uri.scheme == 'about' ||
+              (uri.scheme == 'https' &&
+                  allowedHost &&
                   (requestedVideo == null || _isCurrentVideo(uri)))) {
             return NavigationDecision.navigate;
           }
-          if (uri != null) unawaited(_openExternal(uri));
+          unawaited(_openExternal(uri));
           return NavigationDecision.prevent;
         },
       ),
@@ -788,7 +793,7 @@ class _VideoPlayerHostState extends ConsumerState<VideoPlayerHost>
       }
     });
     try {
-      await _serializeNavigation(() async {
+      await _navigation.run(() async {
         if (_isCurrentSession(session, generation) &&
             _activeRequestUri == requestUri) {
           if (selectedSource == VideoPlaybackSource.directMedia) {
@@ -850,7 +855,7 @@ class _VideoPlayerHostState extends ConsumerState<VideoPlayerHost>
       uri != null &&
       _activeRequestUri != null &&
       uri.scheme == 'https' &&
-      uri.host == _activeRequestUri!.host &&
+      sameOrigin(uri, _activeRequestUri!) &&
       uri.path == _activeRequestUri!.path &&
       uri.query == _activeRequestUri!.query;
 
@@ -868,6 +873,8 @@ class _VideoPlayerHostState extends ConsumerState<VideoPlayerHost>
     if (!mounted || (generation != null && generation != _sessionGeneration)) {
       return;
     }
+    // A failed page may still send page-finished and paused events.
+    _activeRequestUri = null;
     _loadTimeout?.cancel();
     _clearPlaybackReply();
     _clearPlayerMessage();
@@ -915,7 +922,7 @@ class _VideoPlayerHostState extends ConsumerState<VideoPlayerHost>
         _lifecycleState == AppLifecycleState.inactive;
     final stopPlayback = controller == null || !canStopWebViewSynchronously
         ? Future<void>.value()
-        : _serializeNavigation(() async {
+        : _navigation.run(() async {
             try {
               await controller.runJavaScript(
                 "document.querySelectorAll('video').forEach((video) => video.pause());",
@@ -933,7 +940,7 @@ class _VideoPlayerHostState extends ConsumerState<VideoPlayerHost>
           });
     // Cleanup stays ordered on the old controller. A new controller must not
     // wait for a platform call on a WebView that has already been removed.
-    _navigationTail = Future<void>.value();
+    _navigation = SerialOperations();
     await Future.wait([
       audioHandler
           .endWebVideoPlayback(
@@ -946,13 +953,7 @@ class _VideoPlayerHostState extends ConsumerState<VideoPlayerHost>
   }
 
   Future<void> _openExternal(Uri uri) async {
-    var opened = false;
-    try {
-      opened = await launchUrl(uri, mode: LaunchMode.externalApplication);
-    } on Object {
-      opened = false;
-    }
-    if (!opened && mounted) {
+    if (!await launchExternalLink(uri) && mounted) {
       _showPlayerMessage('Couldn’t open this video in your browser.');
     }
   }
@@ -1175,9 +1176,7 @@ class _VideoPlayerHostState extends ConsumerState<VideoPlayerHost>
       } on Object {
         // The system can still enter Picture in Picture without explicit focus.
       }
-      if (!mounted ||
-          generation != _sessionGeneration ||
-          ref.read(videoSessionProvider) == null ||
+      if (!_isCurrentSession(session, generation) ||
           !_videoPlaying ||
           _videoBuffering) {
         return;
@@ -1189,11 +1188,12 @@ class _VideoPlayerHostState extends ConsumerState<VideoPlayerHost>
               _sessionGeneration,
             ) ??
             false;
-        if (!entered && mounted) {
+        if (!_isCurrentSession(session, generation)) return;
+        if (!entered) {
           _showPlayerMessage(
             'Picture in Picture isn’t available on this device.',
           );
-        } else if (entered && mounted && generation == _sessionGeneration) {
+        } else {
           _markPictureInPictureActive();
         }
         return;
@@ -1212,33 +1212,16 @@ class _VideoPlayerHostState extends ConsumerState<VideoPlayerHost>
         },
       );
       await _sendVideoCommand('picture-in-picture');
-    } on MissingPluginException {
+    } on Object catch (error) {
+      if (!_isCurrentSession(session, generation)) return;
       awaitingWebResult = false;
       _pictureInPictureRequestTimeout?.cancel();
       _pictureInPictureRequestTimeout = null;
-      if (mounted) {
-        _showPlayerMessage(
-          'Picture in Picture isn’t available on this device.',
-        );
-      }
-    } on PlatformException {
-      awaitingWebResult = false;
-      _pictureInPictureRequestTimeout?.cancel();
-      _pictureInPictureRequestTimeout = null;
-      if (mounted) {
-        _showPlayerMessage(
-          'Picture in Picture isn’t available on this device.',
-        );
-      }
-    } on Object {
-      awaitingWebResult = false;
-      _pictureInPictureRequestTimeout?.cancel();
-      _pictureInPictureRequestTimeout = null;
-      if (mounted &&
-          generation == _sessionGeneration &&
-          ref.read(videoSessionProvider) != null) {
-        _showPlayerMessage('Picture in Picture isn’t available right now.');
-      }
+      _showPlayerMessage(
+        error is MissingPluginException || error is PlatformException
+            ? 'Picture in Picture isn’t available on this device.'
+            : 'Picture in Picture isn’t available right now.',
+      );
     } finally {
       if (mounted && generation == _sessionGeneration && !awaitingWebResult) {
         setState(() => _requestingPictureInPicture = false);
@@ -1369,7 +1352,7 @@ class _VideoPlayerHostState extends ConsumerState<VideoPlayerHost>
     if (controller == null || ref.read(videoSessionProvider) == null) {
       throw StateError('The video player is no longer available.');
     }
-    await _serializeNavigation(() async {
+    await _navigation.run(() async {
       if (!_isCurrentSessionGeneration(generation) ||
           !_isCurrentController(controller, controllerToken)) {
         throw StateError('The video player changed before the command ran.');
@@ -1412,12 +1395,6 @@ class _VideoPlayerHostState extends ConsumerState<VideoPlayerHost>
       mounted &&
       token == _controllerToken &&
       identical(controller, _controller);
-
-  Future<void> _serializeNavigation(Future<void> Function() operation) {
-    final result = _navigationTail.then((_) => operation());
-    _navigationTail = result.catchError((Object _) {});
-    return result;
-  }
 
   _VideoPhase get _videoPhase {
     if (_error != null) return _VideoPhase.error;

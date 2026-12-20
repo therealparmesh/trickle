@@ -320,11 +320,13 @@ void main() {
       createdAt: 108,
       kind: 20,
       tags: [
+        ['title', '${'a' * 118}🎵 daily mix'],
         for (var index = 0; index < 25; index++)
           [
             'imeta',
             'url https://cdn.example/image-$index.jpg',
-            'm image/jpeg',
+            index == 0 ? 'm audio/opus' : 'm image/jpeg',
+            'duration 1e308',
             for (var fallback = 0; fallback < 12; fallback++)
               'fallback https://fallback.example/$index-$fallback.jpg',
           ],
@@ -338,6 +340,9 @@ void main() {
     }).posts.single;
 
     expect(post.attachments, hasLength(20));
+    expect(post.attachments.first.durationMs, isNull);
+    expect(post.mediaKind, ArticleMediaKind.mixed);
+    expect(post.title, endsWith('🎵…'));
     expect(
       post.attachments
           .singleWhere((item) => item.url.endsWith('-0.jpg'))

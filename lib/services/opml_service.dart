@@ -4,9 +4,6 @@ import 'dart:ui' show Rect;
 import 'package:drift/drift.dart';
 import 'package:file_selector/file_selector.dart';
 import 'package:flutter/foundation.dart';
-import 'package:path/path.dart' as p;
-import 'package:path_provider/path_provider.dart';
-import 'package:share_plus/share_plus.dart';
 import 'package:xml/xml.dart';
 
 import '../core/constants.dart';
@@ -18,6 +15,7 @@ import '../core/url_identity.dart';
 import '../data/database/app_database.dart';
 import '../data/repositories/feed_repository.dart';
 import '../data/security/private_feed_store.dart';
+import 'share_export.dart';
 
 final class OpmlImportResult {
   const OpmlImportResult({required this.imported, required this.failed});
@@ -25,21 +23,16 @@ final class OpmlImportResult {
   final int failed;
 }
 
-enum OpmlScope { podcasts, reading, allSubscriptions }
+enum OpmlScope {
+  podcasts('trickle podcasts'),
+  reading('trickle feeds'),
+  allSubscriptions('trickle subscriptions');
+
+  const OpmlScope(this.title);
+  final String title;
+}
 
 const _opmlNamespace = 'https://therealparmesh.github.io/trickle/opml';
-
-final class OpmlExportResult {
-  const OpmlExportResult({
-    required this.exported,
-    required this.skippedHeaderAuth,
-    required this.skippedMissingCredentials,
-  });
-
-  final int exported;
-  final int skippedHeaderAuth;
-  final int skippedMissingCredentials;
-}
 
 final class OpmlExportDocument {
   const OpmlExportDocument({
@@ -90,37 +83,24 @@ final class OpmlService {
 
   OpmlScope? get activeImportScope => _activeImport?.scope;
 
-  Future<OpmlExportResult> exportAndShare({
+  Future<OpmlExportDocument?> exportAndShare({
     OpmlScope scope = OpmlScope.allSubscriptions,
     Rect? sharePositionOrigin,
   }) async {
-    final (title, filename) = switch (scope) {
-      OpmlScope.podcasts => ('trickle podcasts', 'trickle-podcasts.opml'),
-      OpmlScope.reading => ('trickle feeds', 'trickle-feeds.opml'),
-      OpmlScope.allSubscriptions => (
-        'trickle subscriptions',
-        'trickle-subscriptions.opml',
-      ),
-    };
     final document = await buildOpmlExportDocument(
       _database,
       privateFeeds: _privateFeeds,
       scope: scope,
     );
-    final temp = await getTemporaryDirectory();
-    final file = File(p.join(temp.path, filename));
-    await file.writeAsString(document.xml, flush: true);
-    await SharePlus.instance.share(
-      ShareParams(
-        files: [XFile(file.path, mimeType: 'text/x-opml')],
-        subject: title,
-        sharePositionOrigin: sharePositionOrigin,
-      ),
-    );
-    return OpmlExportResult(
-      exported: document.exported,
-      skippedHeaderAuth: document.skippedHeaderAuth,
-      skippedMissingCredentials: document.skippedMissingCredentials,
+    return shareExport(
+      filename: "${scope.title.replaceAll(' ', '-')}.opml",
+      mimeType: 'text/x-opml',
+      subject: scope.title,
+      sharePositionOrigin: sharePositionOrigin,
+      write: (file) async {
+        await file.writeAsString(document.xml, flush: true);
+        return document;
+      },
     );
   }
 
@@ -303,14 +283,7 @@ Future<OpmlExportDocument> buildOpmlExportDocument(
     );
   }
   return OpmlExportDocument(
-    xml: buildOpmlDocument(
-      title: switch (scope) {
-        OpmlScope.podcasts => 'trickle podcasts',
-        OpmlScope.reading => 'trickle feeds',
-        OpmlScope.allSubscriptions => 'trickle subscriptions',
-      },
-      subscriptions: subscriptions,
-    ),
+    xml: buildOpmlDocument(title: scope.title, subscriptions: subscriptions),
     exported: subscriptions.length,
     skippedHeaderAuth: skippedHeaderAuth,
     skippedMissingCredentials: skippedMissingCredentials,
@@ -412,7 +385,6 @@ Future<OpmlImportResult> importOpmlSubscriptions(
 }) async {
   final subscriptions = await compute(extractOpmlSubscriptions, source);
   var imported = 0;
-  var failed = 0;
   onProgress?.call(0, subscriptions.length);
   for (var offset = 0; offset < subscriptions.length; offset += 4) {
     final end = (offset + 4).clamp(0, subscriptions.length);
@@ -427,17 +399,18 @@ Future<OpmlImportResult> importOpmlSubscriptions(
       }),
     );
     imported += outcomes.where((success) => success).length;
-    failed += outcomes.where((success) => !success).length;
     onProgress?.call(end, subscriptions.length);
   }
-  return OpmlImportResult(imported: imported, failed: failed);
+  return OpmlImportResult(
+    imported: imported,
+    failed: subscriptions.length - imported,
+  );
 }
 
 List<OpmlSubscription> extractOpmlSubscriptions(String source) {
   final document = XmlDocument.parse(source);
   final root = document.rootElement;
-  final body = root.children
-      .whereType<XmlElement>()
+  final body = root.childElements
       .where((element) => element.name.local.toLowerCase() == 'body')
       .firstOrNull;
   if (root.name.local.toLowerCase() != 'opml' || body == null) {

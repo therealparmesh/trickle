@@ -396,7 +396,7 @@ class AppDatabase extends _$AppDatabase {
       );
 
   @override
-  int get schemaVersion => 16;
+  int get schemaVersion => 17;
 
   @override
   MigrationStrategy get migration => MigrationStrategy(
@@ -405,12 +405,14 @@ class AppDatabase extends _$AppDatabase {
       await _createIndexes();
       await _createRefreshIdentityIndexes();
       await _createSearchIndex();
+      await _createArticleCopies();
     },
     onUpgrade: (migrator, from, to) async {
       if (from < 1 || from >= schemaVersion || to != schemaVersion) {
         throw StateError('Unsupported database migration from $from to $to.');
       }
-      if (from == 15) return;
+      await _createArticleCopies();
+      if (from >= 15) return;
       if (from >= 7) {
         final articleColumns = (await customSelect(
           'PRAGMA table_info(articles)',
@@ -513,9 +515,8 @@ class AppDatabase extends _$AppDatabase {
         [FeedKind.podcast.index, FeedProtocol.syndication.index],
       );
     },
-    beforeOpen: (details) async {
+    beforeOpen: (_) async {
       await customStatement('PRAGMA foreign_keys = ON');
-      if (details.wasCreated || details.hadUpgrade) await _createSavedCopies();
       await customStatement(
         'PRAGMA busy_timeout = '
         '${AppConstants.databaseLockTimeout.inMilliseconds}',
@@ -524,13 +525,36 @@ class AppDatabase extends _$AppDatabase {
   );
 
   // Keep large page bodies out of article queries, search and ZIP exports.
-  Future<void> _createSavedCopies() async {
+  Future<void> _createArticleCopies() async {
     await customStatement('''
       CREATE TABLE IF NOT EXISTS saved_article_copies (
         article_id TEXT PRIMARY KEY REFERENCES articles(id) ON DELETE CASCADE,
         cache_key TEXT NOT NULL,
         html TEXT NOT NULL
       )
+    ''');
+    // Only indexed files may be reopened. A failed unlink or crash after
+    // revocation leaves an orphan, never a readable offline copy.
+    await customStatement('''
+      CREATE TABLE IF NOT EXISTS article_cache_files (
+        article_id TEXT PRIMARY KEY REFERENCES articles(id) ON DELETE CASCADE,
+        cache_key TEXT NOT NULL
+      )
+    ''');
+    await customStatement('''
+      CREATE TRIGGER IF NOT EXISTS invalidate_article_file
+      AFTER UPDATE OF canonical_url, feed_id ON articles
+      WHEN OLD.canonical_url IS NOT NEW.canonical_url OR OLD.feed_id != NEW.feed_id
+      BEGIN DELETE FROM article_cache_files WHERE article_id = OLD.id; END
+    ''');
+    await customStatement('''
+      CREATE TRIGGER IF NOT EXISTS invalidate_feed_files
+      AFTER UPDATE OF credential_ref, is_private ON feeds
+      WHEN OLD.credential_ref IS NOT NEW.credential_ref OR OLD.is_private != NEW.is_private
+      BEGIN
+        DELETE FROM article_cache_files WHERE article_id IN
+          (SELECT id FROM articles WHERE feed_id = OLD.id);
+      END
     ''');
     await customStatement('''
       CREATE TRIGGER IF NOT EXISTS discard_article_copy
@@ -723,18 +747,10 @@ class AppDatabase extends _$AppDatabase {
     ''');
   }
 
-  Stream<List<Feed>> watchFeeds() {
-    return (select(feeds)
-          ..where((row) => row.subscribed.equals(true))
-          ..orderBy([
-            (row) => OrderingTerm.asc(row.title),
-            (row) => OrderingTerm.asc(row.id),
-          ]))
-        .watch();
-  }
-
-  Stream<List<Feed>> watchAllFeeds() {
-    return (select(feeds)..orderBy([
+  Stream<List<Feed>> watchFeeds({bool subscribedOnly = true}) {
+    final query = select(feeds);
+    if (subscribedOnly) query.where((row) => row.subscribed.equals(true));
+    return (query..orderBy([
           (row) => OrderingTerm.asc(row.title),
           (row) => OrderingTerm.asc(row.id),
         ]))
@@ -762,17 +778,18 @@ class AppDatabase extends _$AppDatabase {
     ).watch().map((rows) => rows.firstOrNull?.read<String>('image_url'));
   }
 
-  Stream<List<Episode>> watchRecentEpisodes({int limit = 50}) {
-    return (select(episodes)
-          ..where((_) => _podcastEpisode())
-          ..orderBy([
-            (row) => OrderingTerm.desc(row.publishedAt),
-            (row) => OrderingTerm.desc(row.discoveredAt),
-            (row) => OrderingTerm.asc(row.id),
-          ])
-          ..limit(limit))
-        .watch();
-  }
+  Selectable<Episode> _recentEpisodes(Expression<bool> filter, int limit) =>
+      select(episodes)
+        ..where((_) => filter)
+        ..orderBy([
+          (row) => OrderingTerm.desc(row.publishedAt),
+          (row) => OrderingTerm.desc(row.discoveredAt),
+          (row) => OrderingTerm.asc(row.id),
+        ])
+        ..limit(limit);
+
+  Stream<List<Episode>> watchRecentEpisodes({required int limit}) =>
+      _recentEpisodes(_podcastEpisode(), limit).watch();
 
   Expression<bool> _podcastEpisode({bool subscribedOnly = true}) => existsQuery(
     selectOnly(feeds)
@@ -786,17 +803,8 @@ class AppDatabase extends _$AppDatabase {
       ),
   );
 
-  Stream<List<Episode>> watchNewEpisodes({int limit = 50}) {
-    return (select(episodes)
-          ..where((_) => _newEpisode())
-          ..orderBy([
-            (row) => OrderingTerm.desc(row.publishedAt),
-            (row) => OrderingTerm.desc(row.discoveredAt),
-            (row) => OrderingTerm.asc(row.id),
-          ])
-          ..limit(limit))
-        .watch();
-  }
+  Stream<List<Episode>> watchNewEpisodes({int limit = 50}) =>
+      _recentEpisodes(_newEpisode(), limit).watch();
 
   Expression<bool> _newEpisode() =>
       _podcastEpisode() &
@@ -906,17 +914,8 @@ class AppDatabase extends _$AppDatabase {
         .map((row) => row.read(count) ?? 0);
   }
 
-  Stream<List<Episode>> watchStarredEpisodes({required int limit}) {
-    final query = select(episodes)
-      ..where((row) => row.starred.equals(true))
-      ..orderBy([
-        (row) => OrderingTerm.desc(row.publishedAt),
-        (row) => OrderingTerm.desc(row.discoveredAt),
-        (row) => OrderingTerm.asc(row.id),
-      ]);
-    query.limit(limit);
-    return query.watch();
-  }
+  Stream<List<Episode>> watchStarredEpisodes({required int limit}) =>
+      _recentEpisodes(episodes.starred.equals(true), limit).watch();
 
   Stream<List<MediaDownload>> watchDownloads() {
     return (select(mediaDownloads)..orderBy([
@@ -1215,24 +1214,8 @@ class AppDatabase extends _$AppDatabase {
         .watch();
   }
 
-  Selectable<Episode> _episodesForFeedQuery(
-    String feedId, {
-    required int limit,
-  }) {
-    final query = select(episodes)
-      ..where((row) => row.feedId.equals(feedId))
-      ..orderBy([
-        (row) => OrderingTerm.desc(row.publishedAt),
-        (row) => OrderingTerm.desc(row.discoveredAt),
-        (row) => OrderingTerm.asc(row.id),
-      ]);
-    query.limit(limit);
-    return query;
-  }
-
-  Future<List<Episode>> episodesForFeed(String feedId, {required int limit}) {
-    return _episodesForFeedQuery(feedId, limit: limit).get();
-  }
+  Future<List<Episode>> episodesForFeed(String feedId, {required int limit}) =>
+      _recentEpisodes(episodes.feedId.equals(feedId), limit).get();
 
   List<Join> _episodeJoins(EpisodeFeedFilter filter) => [
     if (filter == EpisodeFeedFilter.inProgress)
@@ -1257,8 +1240,7 @@ class AppDatabase extends _$AppDatabase {
     String query = '',
   }) {
     final statement = select(episodes).join(_episodeJoins(filter))
-      ..where(_episodeFilter(feedId, filter, query));
-    statement
+      ..where(_episodeFilter(feedId, filter, query))
       ..orderBy([
         sort == ContentSort.newest
             ? OrderingTerm.desc(episodes.publishedAt)
@@ -1272,18 +1254,6 @@ class AppDatabase extends _$AppDatabase {
     return statement.watch().map(
       (rows) => rows.map((row) => row.readTable(episodes)).toList(),
     );
-  }
-
-  Stream<int> watchFilteredEpisodeCountForFeed({
-    required String feedId,
-    required EpisodeFeedFilter filter,
-    String query = '',
-  }) {
-    final count = episodes.id.count();
-    final statement = selectOnly(episodes).join(_episodeJoins(filter))
-      ..addColumns([count])
-      ..where(_episodeFilter(feedId, filter, query));
-    return statement.watchSingle().map((row) => row.read(count) ?? 0);
   }
 
   Expression<bool> _episodeFilter(
@@ -1345,17 +1315,11 @@ class AppDatabase extends _$AppDatabase {
       .join(', ');
 
   Stream<int> watchFilteredArticleCount({
-    String? feedId,
     String? categoryFeedIdsJson,
     required ArticleFeedFilter filter,
     String query = '',
   }) {
-    final selection = _articleFilter(
-      feedId,
-      categoryFeedIdsJson,
-      filter,
-      query,
-    );
+    final selection = _articleFilter(null, categoryFeedIdsJson, filter, query);
     return customSelect(
       'SELECT COUNT(*) AS count FROM articles WHERE ${selection.sql}',
       variables: selection.variables,
@@ -1371,9 +1335,10 @@ class AppDatabase extends _$AppDatabase {
   ) {
     final clauses = <String>[];
     final variables = <Variable>[];
-    final feedClauses = ['feeds.id = articles.feed_id'];
     if (feedId == null) {
-      feedClauses.add('feeds.subscribed = 1');
+      clauses.add(
+        'EXISTS (SELECT 1 FROM feeds WHERE feeds.id = articles.feed_id AND feeds.subscribed = 1)',
+      );
     } else {
       clauses.add('articles.feed_id = ?');
       variables.add(Variable(feedId));
@@ -1382,9 +1347,6 @@ class AppDatabase extends _$AppDatabase {
       clauses.add('articles.feed_id IN (SELECT value FROM json_each(?))');
       variables.add(Variable(categoryFeedIdsJson));
     }
-    clauses.add(
-      'EXISTS (SELECT 1 FROM feeds WHERE ${feedClauses.join(' AND ')})',
-    );
     final normalized = query.trim().toLowerCase();
     if (normalized.isNotEmpty) {
       clauses.add(
@@ -1463,10 +1425,9 @@ class AppDatabase extends _$AppDatabase {
   }
 
   Future<void> indexSearchItems(Iterable<SearchIndexEntry> items) async {
-    final entries = <String, SearchIndexEntry>{};
-    for (final item in items) {
-      entries['${item.kind}\u0000${item.entityId}'] = item;
-    }
+    final entries = {
+      for (final item in items) (item.kind, item.entityId): item,
+    };
     if (entries.isEmpty) return;
     final values = entries.values.toList(growable: false);
     // Keep large backup imports from building one enormous platform message.

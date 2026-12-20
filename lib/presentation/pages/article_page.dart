@@ -6,7 +6,6 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:markdown/markdown.dart' as markdown;
 import 'package:material_ui/material_ui.dart';
-import 'package:url_launcher/url_launcher.dart';
 import 'package:webview_flutter/webview_flutter.dart';
 import 'package:webview_flutter_android/webview_flutter_android.dart';
 import 'package:webview_flutter_wkwebview/webview_flutter_wkwebview.dart';
@@ -22,7 +21,7 @@ import '../../data/repositories/article_cache.dart';
 import '../../data/repositories/article_repository.dart';
 import '../../data/security/private_feed_store.dart';
 import '../../features/video/video_session.dart';
-import '../sharing.dart';
+import '../links.dart';
 import '../widgets/article_attachments.dart';
 import '../widgets/article_content.dart';
 import '../widgets/common.dart';
@@ -145,8 +144,7 @@ class _ArticlePageState extends ConsumerState<ArticlePage> {
         value != null &&
         playbackUri == null &&
         sourceUri != null &&
-        (sourceUri.scheme == 'https' || sourceUri.scheme == 'http') &&
-        sourceUri.host.isNotEmpty;
+        isWebUri(sourceUri);
     final access = feed != null && feed.isPrivate
         ? ref.watch(privateFeedSecretProvider(feed.id))
         : null;
@@ -797,12 +795,21 @@ class _ArticlePageState extends ConsumerState<ArticlePage> {
     }
     final controller = WebViewController.fromPlatformCreationParams(params);
     await controller.setJavaScriptMode(JavaScriptMode.unrestricted);
-    await controller.setBackgroundColor(AppConstants.background);
+    var loading = false;
+    var subframeStarted = false;
+    (Uri, int)? earlyError;
     await controller.setNavigationDelegate(
       NavigationDelegate(
         onPageStarted: (url) {
           if (!_isCurrentController(controller)) return;
+          loading = true;
+          subframeStarted = false;
           _beginNavigation(Uri.tryParse(url) ?? _currentUri!);
+          if (earlyError case (final uri, final status)
+              when uri == _currentUri?.removeFragment()) {
+            _handleHttpError(status);
+          }
+          earlyError = null;
           unawaited(_syncNavigationHistory(controller));
         },
         onUrlChange: (change) {
@@ -835,6 +842,8 @@ class _ArticlePageState extends ConsumerState<ArticlePage> {
         },
         onPageFinished: (url) {
           if (!_isCurrentController(controller)) return;
+          loading = false;
+          earlyError = null;
           setState(() {
             _currentUri = Uri.tryParse(url) ?? _currentUri;
             // The first document may be the destination of an RSS redirect.
@@ -853,11 +862,31 @@ class _ArticlePageState extends ConsumerState<ArticlePage> {
           if (_isIgnoredWebError(error)) return;
           _showWebError(_friendlyWebError(error.errorType));
         },
+        onHttpError: (error) {
+          if (!_isCurrentController(controller)) return;
+          final status = error.response?.statusCode;
+          if (status == null) return;
+          final uri = (error.request?.uri ?? error.response?.uri)
+              ?.removeFragment();
+          if (uri == null) {
+            // WebKit omits the URL, including for embedded pages.
+            if (!loading || subframeStarted) return;
+          } else if (!loading || uri != _currentUri?.removeFragment()) {
+            // Android can report a response before onPageStarted. Only
+            // apply it if the next main document has this exact URL.
+            earlyError = (uri, status);
+            return;
+          }
+          _handleHttpError(status);
+        },
         onNavigationRequest: (request) {
           if (!_isCurrentController(controller)) {
             return NavigationDecision.prevent;
           }
-          if (!request.isMainFrame) return NavigationDecision.navigate;
+          if (!request.isMainFrame) {
+            subframeStarted = true;
+            return NavigationDecision.navigate;
+          }
           final uri = Uri.tryParse(request.url);
           if (uri == null || uri.userInfo.isNotEmpty) {
             return NavigationDecision.prevent;
@@ -883,6 +912,15 @@ class _ArticlePageState extends ConsumerState<ArticlePage> {
 
   bool _isCurrentController(WebViewController controller) =>
       mounted && identical(_controller, controller);
+
+  void _handleHttpError(int status) {
+    // Keep sign-in and verification interactive without saving error pages.
+    if (const {401, 403, 407, 429}.contains(status)) {
+      setState(() => _readerUnavailable = true);
+    } else {
+      _showWebError('Try again or open this page in your browser.');
+    }
+  }
 
   void _beginNavigation(Uri uri) {
     final generation = ++_navigationGeneration;
@@ -965,6 +1003,7 @@ class _ArticlePageState extends ConsumerState<ArticlePage> {
     final generation = _navigationGeneration;
     if (controller == null ||
         !_readerPreferred ||
+        _readerUnavailable ||
         !_pageLoaded ||
         _webError != null ||
         _readerGeneration == generation) {
@@ -972,10 +1011,6 @@ class _ArticlePageState extends ConsumerState<ArticlePage> {
     }
     // A toggle can arrive while the original extraction is still pending.
     _readerGeneration = generation;
-    final cacheGeneration = ref
-        .read(articleRepositoryProvider)
-        .cache
-        .generation;
     bool current() =>
         _isCurrentController(controller) && generation == _navigationGeneration;
     _WebReaderContent? content;
@@ -1025,10 +1060,7 @@ class _ArticlePageState extends ConsumerState<ArticlePage> {
         !hasAccessParameters(document) &&
         Uri.tryParse(content.url)?.removeFragment() == document) {
       unawaited(
-        ref
-            .read(articleRepositoryProvider)
-            .cache
-            .store(source, content.html, generation: cacheGeneration),
+        ref.read(articleRepositoryProvider).cache.store(source, content.html),
       );
     }
     _readerGraceTimer?.cancel();
@@ -1082,14 +1114,7 @@ class _ArticlePageState extends ConsumerState<ArticlePage> {
   }
 
   Future<void> _openExternal(Uri uri) async {
-    if (uri.userInfo.isNotEmpty) return;
-    var opened = false;
-    try {
-      opened = await launchUrl(uri, mode: LaunchMode.externalApplication);
-    } on Object {
-      opened = false;
-    }
-    if (!opened && mounted) {
+    if (!await launchExternalLink(uri) && mounted) {
       showMessageSnackBar(context, 'Couldn’t open this link in your browser.');
     }
   }

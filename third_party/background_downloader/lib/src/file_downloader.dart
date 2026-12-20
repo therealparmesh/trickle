@@ -567,6 +567,8 @@ interface class FileDownloader {
   ///
   /// [doTrackTasks] and [doRescheduleKilledTasks] can be set to false to skip
   /// that step.  [resumeFromBackground] is always called.
+  /// [canReschedule] can reject an obsolete request before an automatic retry
+  /// or recovery of a killed task. Rejected requests are reported as failed.
   ///
   /// If [autoCleanDatabase] is true, [Database.cleanUp] is called after
   /// initialization to clean up old or excess records in the database.
@@ -576,7 +578,9 @@ interface class FileDownloader {
     bool markDownloadedComplete = true,
     bool doRescheduleKilledTasks = true,
     bool autoCleanDatabase = false,
+    Future<bool> Function(Task task)? canReschedule,
   }) async {
+    _downloader.canReschedule = canReschedule;
     if (doTrackTasks) {
       await FileDownloader().trackTasks(
         markDownloadedComplete: markDownloadedComplete,
@@ -663,7 +667,8 @@ interface class FileDownloader {
   /// For each task found only in the database (or waitingToRetry yet not
   /// actually waiting), the function:
   /// 1. Deletes the corresponding record from the database.
-  /// 2. Enqueues the task back into the native task queue.
+  /// 2. Enqueues the task back into the native task queue unless
+  ///    the check supplied to [start] rejects it as failed.
   ///
   /// Finally, the function returns two lists of Tasks in a record. The first
   /// item is the list of successfully re-enqueued tasks, the second item
@@ -708,7 +713,8 @@ interface class FileDownloader {
     var startTime = DateTime.now();
     for (final task in missingTasks) {
       await database.deleteRecordWithId(task.taskId);
-      if (await FileDownloader().enqueue(task)) {
+      if (await _downloader.shouldReschedule(task) &&
+          await FileDownloader().enqueue(task)) {
         successfullyEnqueued.add(task);
       } else {
         failedToEnqueue.add(task);

@@ -1,14 +1,14 @@
 # TestFlight Notes
 
-## What's new
-
-Open ordinary web links in public and private feeds. Save an article you opened in reader view. Restart offline, open it again and look for Offline copy. Reconnect and tap Retry loading page. If no copy is available, check that the feed text still appears when supplied.
-
-Open a subscriber article with a normal link. Choose View feed content from the article menu, then Return to page without reloading. Try a same-site article with a saved feed sign-in. If access is denied, check for feed text and Open in browser. A protected PDF should open only on request. Restore a password-protected feed and verify stored text is readable before reconnecting with Update private access.
-
 ## What to test
 
-Please test the combined podcast and feed flow:
+Save a readable article, then reopen it offline or while the site is unavailable. Verify that the saved copy remains readable. Reconnect and choose Retry loading page.
+
+Pause a private podcast download, update the sign-in and resume. Check that the episode downloads with the new access. Try Play next on the current episode and confirm the queue stays in order.
+
+Export a backup, cancel sharing, then export it again and restore it. Check saved items and playback positions.
+
+## Internal regression checklist
 
 - Open an ordinary PDF link and verify iOS displays it inline while Android opens it in the browser. Close Now playing and confirm any selected glitch waits for the underlying screen to settle.
 - Check spacing above and below Home's section actions, with populated and empty lists and at large text sizes; rows should stay aligned and readable
@@ -47,7 +47,7 @@ Please test the combined podcast and feed flow:
 - With several subscriptions due, confirm background refresh does not postpone unprocessed feeds
 - With automatic queueing enabled, let a background refresh add episodes while Up next is open or playing; each episode should appear once after the existing queue
 - Pause, resume, retry, keep, and remove downloads; only that row should show command progress
-- Open a readable web article, confirm it starts in reader view, toggle to the live web page and back without reloading, share its URL, save it, and toggle Mark unread. Open a non-article page (such as a short social post) and confirm it stays in the live web view with the reader toggle disabled. Follow a link inside an article and confirm the bottom web navigation bar appears while header Back returns straight to the feed list. Disable Remote images and confirm reader images do not load
+- Open a readable web article, confirm it starts in reader view, toggle to the live web page and back without reloading, share its URL, save it, and toggle Mark unread. Open a non-article page (such as a short social post) and confirm it stays in the live web view with the reader toggle disabled. Follow a link inside an article and confirm the bottom web navigation bar appears while header Back returns to the screen that opened the item. Disable Remote images and confirm reader images do not load
 - Share a feed or website URL to trickle from Safari or another app, then open trickle if needed; verify Add feed appears with an editable address and canceling makes no subscription change
 - Add a Nostr profile by `npub` and `nprofile`; verify only signed root posts appear, replies and reposts are absent, content warnings require a reveal, Markdown is readable, images keep their aspect ratio, native audio saves progress, and direct video can be minimized
 - Refresh a Nostr profile while offline or while its relays are unavailable; existing verified posts must remain, the source must show a retryable failure, and a late older refresh must not replace newer content. Deleted posts must not return from an older relay response or backup. If a post removes the attachment currently playing, the video player must close
@@ -75,10 +75,10 @@ Please test the combined podcast and feed flow:
 - During refresh, OPML import, or local backup restore, confirm the active row reports progress, Settings remains usable, and Back works immediately
 - During an active import, reopen Settings and tap Import OPML; it should show the current progress without asking for a type or file again
 - Import as Podcasts, Feeds, and Mixed subscriptions. Export Podcasts, Feeds, and All subscriptions. Reimport a mixed export and verify each source appears once in the correct collection with its category. Empty podcast feeds must remain podcasts on refresh
-- In a podcast and a feed, search with different capitalization, switch filters, change newest/oldest sorting, load another page, and verify the list and count stay consistent without a full-screen loading flash
+- In a podcast and a feed, search with different capitalization, switch filters, change newest/oldest sorting, load another page, and verify the list shows the expected items without duplicates or a full-screen loading flash
 - On an episode with multiple transcripts, choose a language and format. Switch back to Automatic and check that it tries another source if the first fails. Search a timed VTT, SRT, or JSON transcript and tap a result to seek. Plain text should remain searchable and selectable without a seek button
 - Export and restore a local backup; verify Nostr profiles, post attachments, saved feed items, audio progress, queue entries, bookmarks, settings, and tokenized private feed URLs survive, while sign-in headers and downloaded files are absent. While a restore is active, leave and reopen Settings, tap Restore local backup again, and confirm it rejoins the same restore without another picker or duplicate data
-- Check a large library backup with more than 50 MiB of expanded data and saved items. Older version 1, 2, and legacy reader-cache backups should still restore cleanly. An incomplete or damaged ZIP must fail without changing the library
+- Check a large library backup with more than 50 MiB of expanded data and saved items. Version 1, 2 and 3 backups should still restore cleanly. An incomplete or damaged ZIP must fail without changing the library
 - Lock the screen during playback and verify system media controls
 - Interrupt playback or disconnect headphones and confirm playback pauses appropriately
 - Try large system text and VoiceOver or TalkBack on the primary views

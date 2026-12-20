@@ -65,7 +65,7 @@ flutter run
 
 Select an Android emulator/device or an iOS Simulator/device when Flutter prompts for a target.
 
-Generated Drift sources are committed. Regenerate them only after changing the database schema:
+Generated Drift sources are committed. Regenerate them after changing Drift table definitions or queries.
 
 ```sh
 dart run build_runner build
@@ -80,12 +80,12 @@ oxfmt --check README.md 'docs/**/*.md' 'store/**/*.md'
 dart format --output=none --set-exit-if-changed lib test
 flutter analyze
 flutter test
-(cd android && ./gradlew :app:lintRelease)
 flutter build appbundle --release
+(cd android && ./gradlew :app:lintRelease :app:testDebugUnitTest :workmanager_android:testDebugUnitTest --warning-mode fail)
 flutter build ios --release --no-codesign
 ```
 
-The unsigned build commands verify compilation without requiring publisher credentials. Store uploads must use production signing; see [store/RELEASE.md](store/RELEASE.md).
+Without `android/key.properties`, both build commands verify compilation without signing. For distribution, see [store/RELEASE.md](store/RELEASE.md).
 
 ## Architecture
 
@@ -97,11 +97,11 @@ The unsigned build commands verify compilation without requiring publisher crede
 
 ### Data and refresh
 
-The SQLite database uses schema version 16, WAL mode, foreign keys, indexed timeline queries, and FTS5 search backed by stable document IDs. Upgrades preserve library data and search text. Routine refresh reads are limited to incoming items and explicit Nostr deletion targets. Verified Nostr deletions are remembered on the device for the life of the feed record, so lagging relays cannot bring those posts back. When an existing feed becomes private, its item IDs stay stable and refresh uses indexed aliases where needed. Older refresh results cannot replace newer content or settings. Notification counts come from new items committed by each refresh, excluding playback caches and unrelated library writes. Automatic Up next additions are staged until the audio handler merges them. Download retries do not re-add episodes you removed from the queue. Unsubscribing retains queued episodes; clearing Up next removes staged and visible entries together.
+The SQLite database uses schema version 17, WAL mode, foreign keys, indexed timeline queries, and FTS5 search backed by stable document IDs. Upgrades preserve library data and search text. Routine refresh reads are limited to incoming items and explicit Nostr deletion targets. Verified Nostr deletions are remembered on the device for the life of the feed record, so lagging relays cannot bring those posts back. When an existing feed becomes private, its item IDs stay stable and refresh uses indexed aliases where needed. Older refresh results cannot replace newer content or settings. Notification counts come from new items committed by each refresh, excluding playback caches and unrelated library writes. Automatic Up next additions are staged until the audio handler merges them. Download retries leave manual transfers and removed queue entries alone. Unsubscribing retains queued episodes; clearing Up next removes staged and visible entries together.
 
 Catalog subscriptions and typed OPML imports carry an explicit feed type. Untyped manual and mixed OPML adds use podcast metadata or an all-audio entry list to identify podcasts. Once stored, a subscription keeps its type across refreshes, including empty feeds and text-only announcements. Subscription identity uses the complete normalized URL and authorization headers; token differences do not merge different feeds. OPML exports record the type in an optional namespaced attribute while retaining standard RSS outlines and category folders.
 
-Episodes without GUIDs use the enclosure URL and publication date at SQLite’s second precision (or title if no date is available). Earlier millisecond IDs remain usable. The URL comparison ignores recognized credentials but keeps parameters that select different audio. Private media URLs stay in secure storage.
+Episodes without GUIDs use the enclosure URL and publication date at SQLite’s second precision (or title if no date is available). Earlier millisecond IDs remain usable. The URL comparison ignores recognized credentials but keeps parameters that select different audio. Private podcast enclosure URLs use secure storage. Replacing a saved podcast sign-in clears downloaded chapter lists and cached transcript text, including the transcript search index.
 
 Articles without GUIDs use the same rule with the article link. Without a link, trickle falls back to title and publication date. For a private feed, rotating a recognized access token keeps the saved state without merging different article links.
 
@@ -111,7 +111,9 @@ Version 4 ZIP backups use a manifest and numbered JSON chunks. They preserve tra
 
 The latest audio or video selection owns playback. Up next selects episodes by ID, so reordering does not change what you tapped. Podcast playback reapplies its spoken-audio session before starting and makes one bounded recovery attempt after an unexpected stop. Downloads are resolved relative to app storage so they survive an update, and the end-of-episode sleep timer takes precedence over repeat.
 
-Foreground and background workers share one download record per episode. Played-download cleanup checks the current retention setting and Keep status before removing a file. Manual downloads of already-played episodes start with Keep on so old playback history cannot remove them as soon as they finish. Turning off Keep makes that download eligible for cleanup again.
+Foreground and background workers share one download record per episode. A paused private download can resume with its original request only if the saved sign-in still matches. Otherwise **Resume download** starts a fresh request. Timed retries and startup recovery also check ownership and access before reusing a request. If access has changed, **Retry download** uses the current sign-in.
+
+Played-download cleanup checks the current retention setting and Keep status before removing a file. Manual downloads of already-played episodes start with Keep on so old playback history cannot remove them as soon as they finish. Turning off Keep makes that download eligible for cleanup again.
 
 ### Performance
 
@@ -131,7 +133,11 @@ Reader view renders sanitized HTML with `flutter_widget_from_html_core`. Podcast
 
 Links to sections of the current article stay in reader view. After navigation or a load error, the bottom bar offers Previous page, Next page, and Open in browser. The header’s Back button returns to the screen that opened the item. Android opens ordinary PDF links in the system browser. Protected documents require a tap.
 
-trickle tries the original page first. If loading fails, it offers the last readable copy with **Retry loading page**, then falls back to feed text if available. It caches sanitized HTML up to 2 MiB for the original article, excluding pages reached by following links. Temporary copies use a bounded, feed- and sign-in-scoped cache in the system cache directory and are removed when private access changes, a feed or item is removed, or an article URL changes. Saving an item keeps its available copy in SQLite until it is unsaved, removed, or its address or private access changes. A 401 or 403 from a signed-in request discards the copy. Saving alone does not fetch a page. Images use the bounded local disk cache via `SafeNetworkClient`. Reader copies stay out of search and ZIP backups.
+trickle tries the original page first. If loading fails, it offers the last readable copy with **Retry loading page**, then falls back to feed text if available. Sign-in and verification responses (401, 403, 407 and 429) stay interactive in the WebView. When the WebView reports an HTTP error for the main page, trickle skips extraction so the error page cannot replace a readable copy.
+
+trickle caches up to 2 MiB of sanitized HTML for the original article, excluding pages reached by following links. Temporary copies live in the system cache directory. SQLite tracks which files still belong to the current article and sign-in. Changing private access or the article URL, or removing the item, invalidates the file. Cleanup runs at startup, after invalidation and every 32 writes. It removes untracked files and trims the cache to 200 files and 50 MiB. The first cleanup after upgrading from schema 16 discards untracked temporary files and preserves saved copies. Saving an item keeps its available copy in SQLite until it is unsaved, removed, or its address or private access changes. A 401 or 403 from a signed-in request discards the copy. Saving alone does not fetch a page. Reader copies stay out of search and ZIP backups.
+
+Images use a separate cache keyed by URL and request headers. It refreshes files after 30 days and trims to 200 files and 64 MiB. The media session receives local artwork paths.
 
 ### Time limits
 
@@ -168,4 +174,4 @@ The repository publishes these documents from `main/docs` through GitHub Pages.
 
 ## Release
 
-Use the [release checklist](store/RELEASE.md), [store metadata](store/metadata.md), [App Review notes](store/app_review_notes.md), and [TestFlight notes](store/testflight_notes.md). The release workflow and screenshot-capture tooling are in `store/apple/` and `tool/maestro/`; private signing-key material remains outside the repository.
+Use the [release checklist](store/RELEASE.md), [store metadata](store/metadata.md), [App Review notes](store/app_review_notes.md), and [TestFlight notes](store/testflight_notes.md). The Android workflow is in `.github/workflows/android-apk.yml`. The iOS build script is `tool/release_ios.sh`. Screenshot tools are in `tool/maestro/`, with fixtures and reference images under `store/apple/`. Private signing keys stay outside the repository.

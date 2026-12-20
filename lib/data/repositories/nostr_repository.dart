@@ -324,7 +324,7 @@ final class NostrRepository {
           subscription,
           {
             'authors': [publicKey],
-            'kinds': [0, 1, 5, 20, 21, 22, 1222, 30023, 34235, 34236, 10002],
+            'kinds': [0, 5, ...nostrPostKinds, 10002],
             'limit': 200,
           },
         ]),
@@ -378,12 +378,13 @@ final class NostrRepository {
         return 0;
       }
       final title = profile?.name ?? current.title;
+      final description = profile?.about ?? current.description;
       await (_database.update(
         _database.feeds,
       )..where((row) => row.id.equals(feed.id))).write(
         FeedsCompanion(
           title: Value(title),
-          description: Value(profile?.about ?? current.description),
+          description: Value(description),
           imageUrl: Value(profile?.picture ?? current.imageUrl),
           author: Value(encodeNpub(publicKey)),
           lastRefresh: Value(now),
@@ -445,7 +446,7 @@ final class NostrRepository {
           entityId: feed.id,
           kind: 'feed',
           title: title,
-          body: '${profile?.about ?? ''} ${encodeNpub(publicKey)}',
+          body: '${description ?? ''} ${encodeNpub(publicKey)}',
           feedTitle: title,
         ),
       ];
@@ -472,9 +473,7 @@ final class NostrRepository {
         }
         if (stored == null) added.add(id);
         final primaryImage = post.attachments
-            .where(
-              (attachment) => attachment.mimeType?.startsWith('image/') == true,
-            )
+            .where((attachment) => attachment.kind == ArticleMediaKind.image)
             .firstOrNull;
         await _database
             .into(_database.articles)

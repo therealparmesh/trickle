@@ -4,7 +4,7 @@ title: trickle Privacy Policy
 
 # trickle privacy policy
 
-Effective date: December 18, 2026
+Effective date: December 19, 2026
 
 ## Summary
 
@@ -14,9 +14,13 @@ trickle does not collect your information.
 
 Subscriptions, reading state, playback progress, queue entries, settings, bookmarks, feed items, and downloaded media are stored locally. Text shared to trickle is held briefly in app-private system storage until trickle opens the editable Add feed confirmation. Android backup and device transfer exclude trickle application data. On Apple platforms, trickle excludes its Application Support directory from iCloud backup.
 
-trickle can store a local copy of article text you open for offline reading. Temporary copies may be cleared to free space. Saving an article keeps its available copy on this device. Changing private feed access discards copies from the previous sign-in. Article text extracted from websites is excluded from trickle ZIP exports.
+trickle can keep a temporary copy of an article you open in reader view. Saving the item keeps an available copy in the local database. Unsaving it removes that saved copy. A temporary copy can remain until trickle or the operating system clears it. Website copies are excluded from trickle ZIP exports.
 
-Private-feed URLs and authorization headers are stored using the operating system's Keychain or Keystore. Apple Keychain entries are restricted to the current device. An active authenticated media download may require the operating system's app-private download scheduler to retain its URL and request headers until that task ends.
+Changing private feed access, changing an article’s link or removing the item invalidates its website copies. Access denied by the site on a signed-in article request also invalidates those copies. trickle retries cleanup of leftover temporary files at launch. Updating a podcast’s private access clears its cached chapters and transcript text. Feed text, saved items and downloaded episodes stay in the library.
+
+Artwork and reader images use a separate temporary cache. The system player can display local artwork and episode details. The embedded browser manages its own cookies, storage and cache across pages.
+
+trickle protects private subscription URLs, podcast audio URLs from private feeds and saved sign-in headers with the device’s secure storage. Links and text supplied by the feed can also contain access codes and are part of the local library. Apple Keychain entries are restricted to the current device. An active authenticated media download may require the operating system's app-private download scheduler to retain its URL and request headers until that task ends.
 
 To recognize previously merged subscriptions, trickle includes hashed subscription identifiers in backups of public feeds. When you fully remove a subscription, its hashed identifier and removal time stay on this device so an older backup won’t resubscribe you. These records contain no feed URLs or credentials.
 
@@ -41,6 +45,8 @@ Choosing **Open in browser** sends the page URL to your browser, which uses its 
 ## Exports and backups
 
 The user-initiated trickle ZIP export includes portable subscriptions, Nostr profiles, relay choices and deletion records, episode transcript links and cached text, articles and attachments, reading and playback state, queue entries, bookmarks, and settings. A private-feed URL is included when all access information is contained in that URL. The export includes the history of feeds that require a separate sign-in and lists the feeds that need to be reconnected after restore. The ZIP can contain private content and access-bearing media or subscription URLs. Separate authorization headers, passwords, and downloaded media files stay on the device.
+
+trickle removes its temporary ZIP or OPML source file after the share sheet closes. Your device and the apps you share with may keep their own copies.
 
 trickle preserves the Private feed setting in its OPML exports. Other apps may ignore that setting. OPML export includes podcast, RSS, Atom, JSON, and YouTube feed subscriptions whose URLs are portable. Nostr profiles are included in the trickle ZIP backup instead because they are not standard OPML subscriptions.
 

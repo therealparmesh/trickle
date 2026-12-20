@@ -6,6 +6,7 @@ import 'package:dio/dio.dart';
 import 'package:drift/drift.dart' hide isNull;
 import 'package:drift/native.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:trickle/core/constants.dart';
 import 'package:trickle/core/errors.dart';
@@ -22,25 +23,77 @@ import 'support/secondary_device_database.dart';
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
+  final messenger =
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+  const connectivity = MethodChannel('dev.fluttercommunity.plus/connectivity');
+  const connectivityEvents = MethodChannel(
+    'dev.fluttercommunity.plus/connectivity_status',
+  );
+  const diskSpace = MethodChannel('storage_space');
+  const pathProvider = MethodChannel('plugins.flutter.io/path_provider');
+  const totalBytes = 100000 * 1024 * 1024;
+  late Directory directory;
+  setUp(() async {
+    directory = await Directory.systemTemp.createTemp('trickle-download-');
+    messenger.setMockMethodCallHandler(
+      pathProvider,
+      (_) async => directory.path,
+    );
+    messenger.setMockMethodCallHandler(connectivity, (_) async => ['wifi']);
+    messenger.setMockMethodCallHandler(connectivityEvents, (_) async => null);
+    messenger.setMockMethodCallHandler(diskSpace, (_) async => totalBytes);
+  });
+  tearDown(() async {
+    for (final channel in [
+      pathProvider,
+      connectivity,
+      connectivityEvents,
+      diskSpace,
+    ]) {
+      messenger.setMockMethodCallHandler(channel, null);
+    }
+    await directory.delete(recursive: true);
+  });
+
+  Future<MediaDownload> waitForDownload(
+    AppDatabase database,
+    DownloadState state,
+  ) => database
+      .select(database.mediaDownloads)
+      .watchSingle()
+      .firstWhere((row) => row.status == state.index)
+      .timeout(const Duration(seconds: 5));
+
+  (AppDatabase, _FakeDownloader, DownloadCoordinator) createDownloads({
+    _MediaAdapter? media,
+  }) {
+    final database = AppDatabase.forTesting(NativeDatabase.memory());
+    final network = SafeNetworkClient.forTesting(
+      Dio()..httpClientAdapter = media ?? _MediaAdapter(),
+      addressValidator: (_) async {
+        if (media == null) throw StateError('Unexpected media request');
+      },
+    );
+    final downloader = _FakeDownloader();
+    final coordinator = DownloadCoordinator(
+      database: database,
+      sources: PlaybackSourceResolver(database, PrivateFeedStore(), network),
+      settings: SettingsRepository(database),
+      downloader: downloader,
+    );
+    addTearDown(() async {
+      await coordinator.dispose();
+      await downloader.dispose();
+      await database.close();
+      network.close();
+    });
+    return (database, downloader, coordinator);
+  }
+
   test(
-    'startup recovery respects failed, finished and removed downloads',
+    'startup can retry and respects failed, finished and removed downloads',
     () async {
-      final messenger =
-          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
-      const connectivity = MethodChannel(
-        'dev.fluttercommunity.plus/connectivity',
-      );
-      const connectivityEvents = MethodChannel(
-        'dev.fluttercommunity.plus/connectivity_status',
-      );
-      messenger.setMockMethodCallHandler(connectivity, (_) async => ['wifi']);
-      messenger.setMockMethodCallHandler(connectivityEvents, (_) async => null);
-      final database = AppDatabase.forTesting(NativeDatabase.memory());
-      final network = SafeNetworkClient.forTesting(
-        Dio(),
-        addressValidator: (_) async {},
-      );
-      final downloader = _FakeDownloader();
+      final (database, downloader, coordinator) = createDownloads();
       final now = DateTime.utc(2026, 9, 20);
       await database
           .into(database.feeds)
@@ -97,26 +150,14 @@ void main() {
         await finishRecovery.future;
         return ([tasks[1], tasks[3]], [tasks[0], tasks[2]]);
       };
+      downloader.beforeStart = () async => throw StateError('unavailable');
+      await expectLater(coordinator.initialize(), throwsStateError);
       final starting = Completer<void>();
       final finishStartup = Completer<void>();
       downloader.beforeStart = () {
         starting.complete();
         return finishStartup.future;
       };
-      final coordinator = DownloadCoordinator(
-        database: database,
-        sources: PlaybackSourceResolver(database, PrivateFeedStore(), network),
-        settings: SettingsRepository(database),
-        downloader: downloader,
-      );
-      addTearDown(() async {
-        await coordinator.dispose();
-        messenger.setMockMethodCallHandler(connectivity, null);
-        messenger.setMockMethodCallHandler(connectivityEvents, null);
-        await downloader.dispose();
-        await database.close();
-        network.close();
-      });
       final initialize = runZoned(
         coordinator.initialize,
         zoneSpecification: ZoneSpecification(
@@ -138,6 +179,8 @@ void main() {
       expect(downloader.implicitRecovery, isFalse);
       try {
         await recovering.future.timeout(const Duration(seconds: 3));
+        final canReschedule = downloader.canReschedule!;
+        expect(await canReschedule(tasks[1]), isTrue);
         // A newer terminal update must win over the failed recovery snapshot.
         await (database.update(
           database.mediaDownloads,
@@ -145,6 +188,8 @@ void main() {
           MediaDownloadsCompanion(status: Value(DownloadState.complete.index)),
         );
         await coordinator.delete('removed');
+        expect(await canReschedule(tasks[2]), isFalse);
+        expect(await canReschedule(tasks[3]), isFalse);
       } finally {
         finishRecovery.complete();
       }
@@ -166,47 +211,7 @@ void main() {
   );
 
   test('download actions follow confirmed task status', () async {
-    final messenger =
-        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
-    const connectivity = MethodChannel(
-      'dev.fluttercommunity.plus/connectivity',
-    );
-    const connectivityEvents = MethodChannel(
-      'dev.fluttercommunity.plus/connectivity_status',
-    );
-    const diskSpace = MethodChannel('storage_space');
-    const pathProvider = MethodChannel('plugins.flutter.io/path_provider');
-    final directory = await Directory.systemTemp.createTemp('trickle-pause-');
-    messenger.setMockMethodCallHandler(
-      pathProvider,
-      (_) async => directory.path,
-    );
-    messenger.setMockMethodCallHandler(connectivity, (_) async => ['wifi']);
-    messenger.setMockMethodCallHandler(connectivityEvents, (_) async => null);
-    final database = AppDatabase.forTesting(NativeDatabase.memory());
-    final network = SafeNetworkClient.forTesting(
-      Dio(),
-      addressValidator: (_) async =>
-          throw StateError('Unexpected network request'),
-    );
-    final downloader = _FakeDownloader();
-    final coordinator = DownloadCoordinator(
-      database: database,
-      sources: PlaybackSourceResolver(database, PrivateFeedStore(), network),
-      settings: SettingsRepository(database),
-      downloader: downloader,
-    );
-    addTearDown(() async {
-      await coordinator.dispose();
-      await downloader.dispose();
-      await database.close();
-      network.close();
-      messenger.setMockMethodCallHandler(connectivity, null);
-      messenger.setMockMethodCallHandler(connectivityEvents, null);
-      messenger.setMockMethodCallHandler(diskSpace, null);
-      messenger.setMockMethodCallHandler(pathProvider, null);
-      await directory.delete(recursive: true);
-    });
+    final (database, downloader, coordinator) = createDownloads();
     await coordinator.initialize();
     final now = DateTime.utc(2026, 9, 20);
     await database
@@ -279,12 +284,9 @@ void main() {
         // resume data. A premature Resume must leave the original task alone.
         await coordinator.resume('episode');
         expect(downloader.resumeRequests, isEmpty);
-        final paused = database
-            .select(database.mediaDownloads)
-            .watchSingle()
-            .firstWhere((row) => row.status == DownloadState.paused.index);
+        final paused = waitForDownload(database, DownloadState.paused);
         downloader.events.add(TaskStatusUpdate(task, TaskStatus.paused));
-        expect((await paused).status, DownloadState.paused.index);
+        await paused;
 
         final resuming = Completer<void>();
         final finishResume = Completer<void>();
@@ -298,10 +300,7 @@ void main() {
         final file = File('${directory.path}/media/finished.mp3');
         await file.parent.create();
         await file.writeAsBytes([0x49, 0x44, 0x33]);
-        final completed = database
-            .select(database.mediaDownloads)
-            .watchSingle()
-            .firstWhere((row) => row.status == DownloadState.complete.index);
+        final completed = waitForDownload(database, DownloadState.complete);
         final finishedTask = DownloadTask(
           taskId: task.taskId,
           url: task.url,
@@ -315,7 +314,7 @@ void main() {
           TaskStatusUpdate(finishedTask, TaskStatus.complete),
         );
         try {
-          await completed.timeout(const Duration(seconds: 3));
+          await completed;
         } finally {
           finishResume.complete();
           await resume;
@@ -436,46 +435,14 @@ void main() {
   });
 
   test('automatic downloads retry temporary storage failures', () async {
-    final messenger =
-        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
-    const totalBytes = 100000 * 1024 * 1024;
     int? freeBytes;
-    final channels = <MethodChannel, Future<Object?> Function(MethodCall)>{
-      const MethodChannel('dev.fluttercommunity.plus/connectivity'): (
-        _,
-      ) async => ['wifi'],
-      const MethodChannel('dev.fluttercommunity.plus/connectivity_status'): (
-        _,
-      ) async => null,
-      const MethodChannel('storage_space'): (call) async {
-        if (call.method == 'getTotalSpace') return totalBytes;
-        return freeBytes ?? (throw PlatformException(code: 'NO_SPACE_INFO'));
-      },
-    };
-    for (final entry in channels.entries) {
-      messenger.setMockMethodCallHandler(entry.key, entry.value);
-    }
-    final database = AppDatabase.forTesting(NativeDatabase.memory());
-    final network = SafeNetworkClient.forTesting(
-      Dio()..httpClientAdapter = _MediaAdapter(),
-      addressValidator: (_) async {},
-    );
-    final downloader = _FakeDownloader();
-    final coordinator = DownloadCoordinator(
-      database: database,
-      sources: PlaybackSourceResolver(database, PrivateFeedStore(), network),
-      settings: SettingsRepository(database),
-      downloader: downloader,
-    );
-    addTearDown(() async {
-      await coordinator.dispose();
-      await downloader.dispose();
-      await database.close();
-      network.close();
-      for (final channel in channels.keys) {
-        messenger.setMockMethodCallHandler(channel, null);
-      }
+    messenger.setMockMethodCallHandler(diskSpace, (call) async {
+      if (call.method == 'getTotalSpace') return totalBytes;
+      return freeBytes ?? (throw PlatformException(code: 'NO_SPACE_INFO'));
     });
+    final (database, downloader, coordinator) = createDownloads(
+      media: _MediaAdapter(),
+    );
     final now = DateTime.utc(2026, 9, 20);
     await database
         .into(database.feeds)
@@ -526,20 +493,17 @@ void main() {
     await coordinator.initialize();
     freeBytes = totalBytes ~/ 20;
     await refresh();
-    expect(downloader.enqueued.single.metaData, 'audio');
+    expect(
+      (await database.select(database.mediaDownloads).getSingle()).episodeId,
+      'audio',
+    );
     expect((await database.episodeById('audio'))?.automationApplied, isTrue);
 
     // The native transfer only discovers the size after enqueue.
     final task = downloader.enqueued.single;
-    final failed = database
-        .select(database.mediaDownloads)
-        .watchSingle()
-        .firstWhere((row) => row.status == DownloadState.failed.index);
+    final failed = waitForDownload(database, DownloadState.failed);
     downloader.events.add(TaskProgressUpdate(task, 0.1, 10000000));
-    expect(
-      (await failed.timeout(const Duration(seconds: 4))).automatic,
-      isTrue,
-    );
+    expect((await failed).automatic, isTrue);
     downloader.events.add(TaskStatusUpdate(task, TaskStatus.canceled));
     freeBytes = totalBytes ~/ 2;
     await refresh();
@@ -553,25 +517,168 @@ void main() {
     expect(await database.select(database.mediaDownloads).get(), isEmpty);
   });
 
-  test('foreground and background workers only enqueue one download', () async {
-    final messenger =
-        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
-    const channels = <MethodChannel, Object?>{
-      MethodChannel('dev.fluttercommunity.plus/connectivity'): ['wifi'],
-      MethodChannel('dev.fluttercommunity.plus/connectivity_status'): null,
-      MethodChannel('storage_space'): 100000 * 1024 * 1024,
-    };
-    for (final entry in channels.entries) {
-      messenger.setMockMethodCallHandler(entry.key, (_) async => entry.value);
+  test('a pending refresh leaves a new manual transfer alone', () async {
+    final (database, downloader, coordinator) = createDownloads(
+      media: _MediaAdapter(),
+    );
+    await database.customStatement(
+      "INSERT INTO feeds(id,title,feed_url,auto_download,created_at,updated_at) "
+      "VALUES ('feed','Feed','https://example.test/feed',1,1,1)",
+    );
+    await database.customStatement(
+      "INSERT INTO episodes(id,feed_id,title,enclosure_url,discovered_at) "
+      "VALUES ('episode','feed','Episode','https://example.test/episode.mp3',1)",
+    );
+    await applyPodcastAutomation(
+      database: database,
+      downloadEpisode: (id) async {
+        // A manual transfer fails after the refresh chose its candidates.
+        await coordinator.startDownload(id);
+        final failed = waitForDownload(database, DownloadState.failed);
+        downloader.events.add(
+          TaskStatusUpdate(downloader.enqueued.single, TaskStatus.failed),
+        );
+        await failed;
+        await coordinator.startDownload(id, automatic: true);
+      },
+    );
+    final row = await database.select(database.mediaDownloads).getSingle();
+    expect(row.automatic, isFalse);
+    expect(row.status, DownloadState.failed.index);
+    expect(row.taskId, downloader.enqueued.single.taskId);
+    expect((await database.episodeById('episode'))!.automationApplied, isTrue);
+  });
+
+  Future<String> seedPrivateEpisode(AppDatabase database) async {
+    FlutterSecureStorage.setMockInitialValues({});
+    final store = PrivateFeedStore();
+    final credential = await store.save(
+      PrivateFeedSecret(
+        url: Uri.parse('https://example.test/feed'),
+        headers: const {'Authorization': 'Bearer original'},
+      ),
+    );
+    await store.saveMediaUrl(
+      'episode',
+      Uri.parse('https://example.test/media'),
+    );
+    await database.customStatement(
+      "INSERT INTO feeds(id,title,feed_url,is_private,credential_ref,auto_download,created_at,updated_at) "
+      "VALUES ('feed','Feed','private://feed',1,?,1,1,1)",
+      [credential],
+    );
+    await database.customStatement(
+      "INSERT INTO episodes(id,feed_id,title,enclosure_url,discovered_at) "
+      "VALUES ('episode','feed','Episode','private-media://episode',1)",
+    );
+    return credential;
+  }
+
+  test(
+    'downloads check access on start and retry and reject stream playlists',
+    () async {
+      final media = _MediaAdapter();
+      final (database, downloader, coordinator) = createDownloads(media: media);
+      final credential = await seedPrivateEpisode(database);
+      Future<void> changeSignIn() async {
+        await database
+            .update(database.feeds)
+            .write(const FeedsCompanion(credentialRef: Value('replacement')));
+      }
+
+      media.beforeResponse = changeSignIn;
+      await expectLater(
+        coordinator.startDownload('episode'),
+        throwsA(isA<NetworkException>()),
+      );
+      expect(downloader.enqueued, isEmpty);
+      expect(await database.select(database.mediaDownloads).get(), isEmpty);
+
+      await database
+          .update(database.feeds)
+          .write(FeedsCompanion(credentialRef: Value(credential)));
+      media.beforeResponse = null;
+      media.contentType = 'application/vnd.apple.mpegurl';
+      await expectLater(
+        coordinator.startDownload('episode'),
+        throwsA(isA<UnsupportedDownloadException>()),
+      );
+      expect(downloader.enqueued, isEmpty);
+
+      // Retiring the previous native task can also outlast this sign-in.
+      media.contentType = 'audio/mpeg';
+      await database
+          .into(database.mediaDownloads)
+          .insert(
+            MediaDownloadsCompanion.insert(
+              episodeId: 'episode',
+              taskId: 'previous',
+              status: Value(DownloadState.failed.index),
+              updatedAt: DateTime.now().toUtc(),
+            ),
+          );
+      downloader.beforeMutation = (_) => changeSignIn();
+      await expectLater(
+        coordinator.resume('episode'),
+        throwsA(isA<NetworkException>()),
+      );
+      expect(downloader.cancellations, ['previous']);
+      expect(downloader.enqueued, isEmpty);
+      expect(
+        (await database.select(database.mediaDownloads).getSingle()).status,
+        DownloadState.failed.index,
+      );
+    },
+  );
+
+  test('resuming after a sign-in change replaces the request without an automatic retry', () async {
+    final media = _MediaAdapter();
+    final (database, downloader, coordinator) = createDownloads(media: media);
+    await seedPrivateEpisode(database);
+    await applyPodcastAutomation(
+      database: database,
+      downloadEpisode: (id) => coordinator.startDownload(id, automatic: true),
+    );
+    final original = downloader.enqueued.single;
+    expect(original.headers['Authorization'], 'Bearer original');
+    Future<void> transition(TaskStatus status, DownloadState expected) async {
+      final updated = waitForDownload(database, expected);
+      downloader.events.add(TaskStatusUpdate(original, status));
+      await updated;
     }
-    final directory = await Directory.systemTemp.createTemp(
-      'trickle-download-',
+
+    await transition(TaskStatus.paused, DownloadState.paused);
+    await coordinator.resume('episode');
+    expect(downloader.resumeRequests, [original.taskId]);
+    await transition(TaskStatus.running, DownloadState.running);
+    await transition(TaskStatus.paused, DownloadState.paused);
+
+    final replacement = await PrivateFeedStore().save(
+      PrivateFeedSecret(
+        url: Uri.parse('https://example.test/feed'),
+        headers: const {'Authorization': 'Bearer replacement'},
+      ),
     );
-    const pathProvider = MethodChannel('plugins.flutter.io/path_provider');
-    messenger.setMockMethodCallHandler(
-      pathProvider,
-      (_) async => directory.path,
+    await database
+        .update(database.feeds)
+        .write(FeedsCompanion(credentialRef: Value(replacement)));
+    // A refresh must not see a failed transfer and retry it while the
+    // replacement request is still being checked.
+    final retries = <String>[];
+    media.beforeResponse = () => applyPodcastAutomation(
+      database: database,
+      downloadEpisode: (id) async => retries.add(id),
     );
+    await coordinator.resume('episode');
+    expect(retries, isEmpty);
+    expect(downloader.resumeRequests, [original.taskId]);
+    expect(
+      downloader.enqueued.last.headers['Authorization'],
+      'Bearer replacement',
+    );
+  });
+
+  test('foreground and background workers only enqueue one download', () async {
     final file = File('${directory.path}/library.sqlite');
     final database = AppDatabase.forTesting(NativeDatabase(file));
     final backgroundDatabase = SecondaryDeviceDatabase.worker(file);
@@ -606,11 +713,6 @@ void main() {
       network.close();
       await backgroundDatabase.close();
       await database.close();
-      await directory.delete(recursive: true);
-      for (final channel in channels.keys) {
-        messenger.setMockMethodCallHandler(channel, null);
-      }
-      messenger.setMockMethodCallHandler(pathProvider, null);
     });
     final now = DateTime.utc(2026, 9, 20);
     await database
@@ -706,12 +808,9 @@ void main() {
     final retryTask = foreground.enqueued.last as DownloadTask;
     final downloaded = File('${directory.path}/media/${retryTask.filename}');
     await downloaded.writeAsBytes([0x49, 0x44, 0x33]);
-    final complete = database
-        .select(database.mediaDownloads)
-        .watchSingle()
-        .firstWhere((row) => row.status == DownloadState.complete.index);
+    final complete = waitForDownload(database, DownloadState.complete);
     foreground.events.add(TaskStatusUpdate(retryTask, TaskStatus.complete));
-    expect((await complete.timeout(const Duration(seconds: 3))).keep, isTrue);
+    expect((await complete).keep, isTrue);
     await manual.cleanupPlayed();
     expect(await downloaded.exists(), isTrue);
     await manual.setKeep('episode', false);
@@ -722,37 +821,8 @@ void main() {
   test(
     'played-download cleanup rechecks retention and handles late arrivals',
     () async {
-      final messenger =
-          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
-      const connectivity = MethodChannel(
-        'dev.fluttercommunity.plus/connectivity',
-      );
-      const connectivityEvents = MethodChannel(
-        'dev.fluttercommunity.plus/connectivity_status',
-      );
-      messenger.setMockMethodCallHandler(connectivity, (_) async => ['wifi']);
-      messenger.setMockMethodCallHandler(connectivityEvents, (_) async => null);
-      final database = AppDatabase.forTesting(NativeDatabase.memory());
-      final network = SafeNetworkClient.forTesting(
-        Dio(),
-        addressValidator: (_) async {},
-      );
-      final downloader = _FakeDownloader();
+      final (database, downloader, coordinator) = createDownloads();
       final settings = SettingsRepository(database);
-      final coordinator = DownloadCoordinator(
-        database: database,
-        sources: PlaybackSourceResolver(database, PrivateFeedStore(), network),
-        settings: settings,
-        downloader: downloader,
-      );
-      addTearDown(() async {
-        await coordinator.dispose();
-        await downloader.dispose();
-        network.close();
-        await database.close();
-        messenger.setMockMethodCallHandler(connectivity, null);
-        messenger.setMockMethodCallHandler(connectivityEvents, null);
-      });
       await coordinator.initialize();
       final now = DateTime.now().toUtc().subtract(const Duration(days: 2));
       await database
@@ -842,54 +912,54 @@ void main() {
     },
   );
 
-  test('every durable downloader status maps to local state', () {
-    expect(
-      {
-        for (final status in TaskStatus.values)
-          status: downloadStateForTaskStatus(status),
-      },
-      {
-        TaskStatus.enqueued: DownloadState.queued,
-        TaskStatus.running: DownloadState.running,
-        TaskStatus.complete: DownloadState.complete,
-        TaskStatus.notFound: DownloadState.failed,
-        TaskStatus.failed: DownloadState.failed,
-        TaskStatus.canceled: DownloadState.canceled,
-        TaskStatus.waitingToRetry: DownloadState.running,
-        TaskStatus.paused: DownloadState.paused,
-      },
+  test('recovery clears abandoned files and byte counts but preserves resumable tasks', () async {
+    final (db, downloader, coordinator) = createDownloads();
+    await db.customStatement(
+      "INSERT INTO feeds(id,title,feed_url,created_at,updated_at) VALUES ('feed','Feed','https://example.test',1,1)",
     );
-  });
-
-  test('terminal failure clears only a stored local file path', () {
-    expect(
-      shouldClearStoredDownloadPath(
-        filePath: '/tmp/stale.mp3',
-        state: DownloadState.failed,
-      ),
-      isTrue,
-    );
-    expect(
-      shouldClearStoredDownloadPath(
-        filePath: '/tmp/stale.mp3',
-        state: DownloadState.canceled,
-      ),
-      isTrue,
-    );
-    expect(
-      shouldClearStoredDownloadPath(
-        filePath: '/tmp/active.mp3',
-        state: DownloadState.running,
-      ),
-      isFalse,
-    );
-    expect(
-      shouldClearStoredDownloadPath(
-        filePath: null,
-        state: DownloadState.failed,
-      ),
-      isFalse,
-    );
+    final states = {
+      TaskStatus.canceled: DownloadState.canceled,
+      TaskStatus.failed: DownloadState.failed,
+      TaskStatus.notFound: DownloadState.failed,
+      TaskStatus.waitingToRetry: DownloadState.running,
+      TaskStatus.paused: DownloadState.paused,
+    };
+    for (final status in states.keys) {
+      final id = status.name;
+      final task = DownloadTask(
+        taskId: id,
+        metaData: id,
+        group: 'media',
+        url: 'https://example.test/$id.mp3',
+      );
+      final path = 'media/$id.mp3';
+      final file = File('${directory.path}/$path');
+      await file.create(recursive: true);
+      await file.writeAsBytes([1, 2, 3]);
+      await db.customStatement(
+        "INSERT INTO episodes(id,feed_id,title,enclosure_url,discovered_at) VALUES (?,'feed',?,?,1)",
+        [id, id, task.url],
+      );
+      await db.customStatement(
+        "INSERT INTO media_downloads(episode_id,task_id,file_path,bytes_downloaded,total_bytes,updated_at) VALUES (?,?,?,3,6,1)",
+        [id, id, path],
+      );
+      downloader.records.saved.add(TaskRecord(task, status, 0.5, 6));
+    }
+    await coordinator.initialize();
+    final rows = await db.select(db.mediaDownloads).get();
+    expect(rows, hasLength(states.length));
+    for (final row in rows) {
+      final status = TaskStatus.values.byName(row.taskId);
+      final retained =
+          status == TaskStatus.waitingToRetry || status == TaskStatus.paused;
+      final path = 'media/${row.taskId}.mp3';
+      expect(row.status, states[status]!.index);
+      expect(row.filePath, retained ? path : null);
+      expect(await File('${directory.path}/$path').exists(), retained);
+      expect(row.bytesDownloaded, retained ? 3 : 0);
+      expect(row.totalBytes, retained ? 6 : null);
+    }
   });
 }
 
@@ -897,15 +967,23 @@ class _FakeDownloader extends Fake implements FileDownloader {
   Future<void> Function()? beforeStart;
   Future<void> Function(String)? beforeMutation;
   Future<(List<Task>, List<Task>)> Function()? recover;
+  Future<bool> Function(Task task)? canReschedule;
   bool? implicitRecovery;
-  final events = StreamController<TaskUpdate>();
+  StreamController<TaskUpdate>? _events;
+  StreamController<TaskUpdate> get events => _events ??= StreamController();
   final enqueued = <Task>[];
   final resumeRequests = <String>[];
   final cancellations = <String>[];
 
   Future<void> dispose() async {
-    await events.close();
+    await resetUpdates();
     await records.dispose();
+  }
+
+  @override
+  Future<void> resetUpdates() async {
+    await _events?.close();
+    _events = null;
   }
 
   @override
@@ -936,14 +1014,17 @@ class _FakeDownloader extends Fake implements FileDownloader {
     bool markDownloadedComplete = true,
     bool doRescheduleKilledTasks = true,
     bool autoCleanDatabase = false,
+    Future<bool> Function(Task task)? canReschedule,
   }) async {
+    this.canReschedule = canReschedule;
     implicitRecovery = doRescheduleKilledTasks;
     await beforeStart?.call();
   }
 
   @override
-  Future<(List<Task>, List<Task>)> rescheduleKilledTasks() async =>
-      await recover?.call() ?? (<Task>[], <Task>[]);
+  Future<(List<Task>, List<Task>)> rescheduleKilledTasks() async {
+    return await recover?.call() ?? (<Task>[], <Task>[]);
+  }
 
   @override
   FileDownloader configureNotificationForGroup(
@@ -959,11 +1040,13 @@ class _FakeDownloader extends Fake implements FileDownloader {
   }) => this;
 
   @override
-  Future<Task?> taskForId(String taskId) async => DownloadTask(
-    taskId: taskId,
-    url: 'https://example.test/audio.mp3',
-    metaData: 'episode',
-  );
+  Future<Task?> taskForId(String taskId) async =>
+      enqueued.where((task) => task.taskId == taskId).firstOrNull ??
+      DownloadTask(
+        taskId: taskId,
+        url: 'https://example.test/audio.mp3',
+        metaData: 'episode',
+      );
 
   @override
   Future<bool> pause(DownloadTask task) async {
@@ -988,7 +1071,7 @@ class _FakeDownloader extends Fake implements FileDownloader {
 
 class _FakeDownloadDatabase extends Fake implements Database {
   Future<void> Function(String)? beforeDelete;
-  final events = StreamController<TaskRecord>();
+  final events = StreamController<TaskRecord>.broadcast();
   final saved = <TaskRecord>[];
   Future<void> dispose() => events.close();
   @override
@@ -1003,12 +1086,24 @@ class _FakeDownloadDatabase extends Fake implements Database {
 }
 
 class _MediaAdapter implements HttpClientAdapter {
+  Future<void> Function()? beforeResponse;
+  String contentType = 'audio/mpeg';
+
   @override
   Future<ResponseBody> fetch(
     RequestOptions options,
     Stream<Uint8List>? requestStream,
     Future<void>? cancelFuture,
-  ) async => ResponseBody.fromString('', 206);
+  ) async {
+    await beforeResponse?.call();
+    return ResponseBody.fromString(
+      '',
+      206,
+      headers: {
+        'content-type': [contentType],
+      },
+    );
+  }
 
   @override
   void close({bool force = false}) {}

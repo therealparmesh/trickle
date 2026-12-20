@@ -4,6 +4,7 @@ import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart' show Uint8List;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
+import 'package:trickle/core/errors.dart';
 import 'package:trickle/data/network/safe_network_client.dart';
 import 'package:trickle/data/repositories/image_cache.dart';
 
@@ -34,10 +35,7 @@ void main() {
     final authedFile = File(authedPath!);
     expect(await authedFile.readAsString(), 'img:Bearer top-secret');
     final filename = p.basename(authedPath);
-    expect(filename, endsWith('.img'));
-    expect(filename, isNot(contains('secret-cover')));
-    expect(filename, isNot(contains('top-secret')));
-    expect(filename, isNot(contains('token')));
+    expect(filename, matches(RegExp(r'^[0-9a-f]{64}\.img$')));
 
     // Fresh hit serves from disk without hitting the network again.
     final secondHit = await cache.get(
@@ -62,8 +60,7 @@ void main() {
         .listSync()
         .map((entity) => p.basename(entity.path))
         .toList();
-    expect(entries.where((name) => name.contains('.tmp.')), isEmpty);
-    expect(entries, hasLength(2));
+    expect(entries, unorderedEquals([filename, p.basename(otherPath)]));
   });
 
   test('refreshes expired files after 30 days and falls back to stale copies on failure', () async {
@@ -84,6 +81,7 @@ void main() {
           requestOptions: options,
           type: DioExceptionType.connectionError,
         ),
+        'denied' => ResponseBody.fromString('Denied', 403),
         'html' => ResponseBody.fromBytes(
           Uint8List.fromList('<html>login</html>'.codeUnits),
           HttpStatus.ok,
@@ -150,6 +148,22 @@ void main() {
     };
     expect(await cache.get(url), isNull);
     expect(adapter.requests, 5);
+
+    adapter.onRequest = null;
+    mode = 'v2';
+    // An explicit denial must not serve the stale image, even after a later outage.
+    const privateUrl = 'https://cdn.example/private.webp';
+    const headers = {'Authorization': 'Bearer private'};
+    final privateFile = await cache.get(privateUrl, headers: headers);
+    mode = 'denied';
+    clock = clock.add(const Duration(days: 30));
+    expect(await cache.get(privateUrl, headers: headers), isNull);
+    expect(await File(privateFile!).exists(), isFalse);
+    mode = 'offline';
+    await expectLater(
+      cache.get(privateUrl, headers: headers),
+      throwsA(isA<NetworkException>()),
+    );
   });
 
   test('LRU eviction physically deletes least-recently-used, over-budget, expired, and stray files', () async {

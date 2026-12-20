@@ -41,7 +41,13 @@ final class NetworkDocument {
 }
 
 final class NetworkResource {
-  const NetworkResource({required this.url, required this.headers});
+  const NetworkResource({
+    required this.url,
+    required this.headers,
+    required this.contentType,
+  });
+
+  final String? contentType;
 
   final Uri url;
   final Map<String, String> headers;
@@ -379,6 +385,7 @@ final class SafeNetworkClient {
         }
         return NetworkResource(
           url: current,
+          contentType: contentType,
           headers: Map<String, String>.unmodifiable(requestHeaders),
         );
       } on DioException catch (error) {

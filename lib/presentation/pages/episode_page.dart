@@ -8,7 +8,7 @@ import '../../core/formatters.dart';
 import '../../data/database/app_database.dart';
 import '../episode_actions.dart';
 import '../playback_presentation.dart';
-import '../sharing.dart';
+import '../links.dart';
 import '../widgets/common.dart';
 import '../widgets/design_system.dart';
 import '../widgets/episode_playback_button.dart';

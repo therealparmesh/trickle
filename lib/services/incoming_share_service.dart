@@ -25,8 +25,8 @@ String? feedInputFromSharedText(String? shared) {
   final value = shared?.trim();
   if (value == null || value.isEmpty) return null;
   final directUrl = Uri.tryParse(value);
-  if ((directUrl?.scheme == 'https' || directUrl?.scheme == 'http') &&
-      directUrl!.host.isNotEmpty &&
+  if (directUrl != null &&
+      isWebUri(directUrl) &&
       !value.contains(RegExp(r'\s'))) {
     return value;
   }

@@ -22,60 +22,42 @@ final class PodcastsPage extends ConsumerStatefulWidget {
   ConsumerState<PodcastsPage> createState() => _PodcastsPageState();
 }
 
-class _PodcastsPageState extends ConsumerState<PodcastsPage>
-    with SingleTickerProviderStateMixin {
-  late final TabController _tabs;
+class _PodcastsPageState extends ConsumerState<PodcastsPage> {
   int _limit = contentPageSize;
   PodcastEpisodeFilter _filter = PodcastEpisodeFilter.all;
 
   @override
-  void initState() {
-    super.initState();
-    _tabs = TabController(
-      length: 2,
-      vsync: this,
-      initialIndex: widget.initialPodcasts ? 1 : 0,
-    );
-  }
-
-  @override
-  void dispose() {
-    _tabs.dispose();
-    super.dispose();
-  }
-
-  @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: AppBar(
-        title: const PageTitle('Podcasts'),
-        bottom: AdaptiveTabBar(
-          controller: _tabs,
-          tabs: const [
-            Tab(text: 'Episodes'),
-            Tab(text: 'Podcasts'),
+    return DefaultTabController(
+      length: 2,
+      initialIndex: widget.initialPodcasts ? 1 : 0,
+      child: Scaffold(
+        appBar: AppBar(
+          title: const PageTitle('Podcasts'),
+          bottom: const AdaptiveTabBar(
+            tabs: [
+              Tab(text: 'Episodes'),
+              Tab(text: 'Podcasts'),
+            ],
+          ),
+          actions: [
+            IconButton(
+              tooltip: 'Add podcast URL',
+              onPressed: () => showDialog<void>(
+                context: context,
+                builder: (_) => const AddFeedDialog.podcast(),
+              ),
+              icon: const Icon(Icons.add_link_rounded),
+            ),
+            IconButton(
+              tooltip: 'Add podcast',
+              onPressed: () => context.push('/podcast-search'),
+              icon: const Icon(Icons.add_rounded),
+            ),
           ],
         ),
-        actions: [
-          IconButton(
-            tooltip: 'Add podcast URL',
-            onPressed: () => showDialog<void>(
-              context: context,
-              builder: (_) => const AddFeedDialog.podcast(),
-            ),
-            icon: const Icon(Icons.add_link_rounded),
-          ),
-          IconButton(
-            tooltip: 'Add podcast',
-            onPressed: () => context.push('/podcast-search'),
-            icon: const Icon(Icons.add_rounded),
-          ),
-        ],
-      ),
-      body: AppBackdrop(
-        child: LibraryTabView(
-          controller: _tabs,
-          children: [_episodes(), _podcasts()],
+        body: AppBackdrop(
+          child: LibraryTabView(children: [_episodes(), _podcasts()]),
         ),
       ),
     );
@@ -105,12 +87,7 @@ class _PodcastsPageState extends ConsumerState<PodcastsPage>
                     itemId: (item) => item.id,
                     itemBuilder: (context, item) => SubscriptionTile(item),
                   ),
-            loading: () => const SliverToBoxAdapter(
-              child: SizedBox(
-                height: AppSizes.loadingHeight,
-                child: LoadingView(),
-              ),
-            ),
+            loading: () => LoadingView.sliver,
             error: (error, _) => SliverToBoxAdapter(
               child: ErrorView(
                 friendlyError(error),
@@ -126,9 +103,12 @@ class _PodcastsPageState extends ConsumerState<PodcastsPage>
 
   Widget _episodes() {
     provider(int limit) =>
-        podcastEpisodesProvider((filter: _filter, limit: limit + 1));
-    final (episodes, loadingMore) = watchContentPage(ref, _limit, provider);
-    final visibleLimit = loadingMore ? _limit - contentPageSize : _limit;
+        podcastEpisodesProvider((filter: _filter, limit: limit));
+    final (episodes, loadingMore, hasMore) = watchContentPageWithMore(
+      ref,
+      _limit,
+      provider,
+    );
     return RefreshIndicator(
       onRefresh: () => refreshAllFeeds(context, ref),
       child: CustomScrollView(
@@ -187,24 +167,19 @@ class _PodcastsPageState extends ConsumerState<PodcastsPage>
                   )
                 : StableSliverList(
                     key: ValueKey(_filter),
-                    items: items.take(visibleLimit).toList(growable: false),
+                    items: items,
                     itemId: (item) => item.id,
                     itemBuilder: (context, item) => EpisodeTile(item),
                   ),
-            loading: () => const SliverToBoxAdapter(
-              child: SizedBox(
-                height: AppSizes.loadingHeight,
-                child: LoadingView(),
-              ),
-            ),
+            loading: () => LoadingView.sliver,
             error: (error, _) => SliverToBoxAdapter(
               child: ErrorView(
                 friendlyError(error),
-                onRetry: () => ref.invalidate(provider(_limit)),
+                onRetry: () => ref.invalidate(provider(_limit + 1)),
               ),
             ),
           ),
-          if ((episodes.value?.length ?? 0) > visibleLimit)
+          if (hasMore)
             SliverToBoxAdapter(
               child: Padding(
                 padding: const EdgeInsets.all(AppSpacing.lg),

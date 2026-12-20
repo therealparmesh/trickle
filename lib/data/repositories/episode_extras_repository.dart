@@ -16,6 +16,14 @@ import '../security/private_feed_store.dart';
 export '../parsing/transcript_document.dart'
     show TranscriptDocument, TranscriptSegment;
 
+typedef _Source = ({
+  String episodeId,
+  String feedId,
+  String? chaptersUrl,
+  bool isPrivate,
+  String? credentialRef,
+});
+
 final class EpisodeExtrasRepository {
   EpisodeExtrasRepository(this._database, this._network, this._privateFeeds);
 
@@ -24,26 +32,52 @@ final class EpisodeExtrasRepository {
   final PrivateFeedStore _privateFeeds;
   final Uuid _uuid = const Uuid();
 
-  Future<List<Chapter>> chapters(String episodeId) async {
+  // Watch only the fields that change where a request goes or who may read it.
+  Selectable<_Source> _source(String episodeId) {
+    final e = _database.episodes;
+    final f = _database.feeds;
+    return (_database.selectOnly(e)
+          ..join([innerJoin(f, f.id.equalsExp(e.feedId), useColumns: false)])
+          ..addColumns([e.feedId, e.chaptersUrl, f.isPrivate, f.credentialRef])
+          ..where(e.id.equals(episodeId)))
+        .map(
+          (row) => (
+            episodeId: episodeId,
+            feedId: row.read(e.feedId)!,
+            chaptersUrl: row.read(e.chaptersUrl),
+            isPrivate: row.read(f.isPrivate)!,
+            credentialRef: row.read(f.credentialRef),
+          ),
+        );
+  }
+
+  Future<bool> _current(_Source source) async =>
+      await _source(source.episodeId).getSingleOrNull() == source;
+
+  Stream<List<Chapter>> chapters(String episodeId) =>
+      _source(episodeId).watchSingleOrNull().distinct().asyncMap(_chapters);
+
+  Future<List<Chapter>> _chapters(_Source? source) async {
+    if (source == null) return const [];
+    final episodeId = source.episodeId;
     final cached =
         await (_database.select(_database.chapters)
               ..where((row) => row.episodeId.equals(episodeId))
               ..orderBy([(row) => OrderingTerm.asc(row.startMs)]))
             .get();
-    final episode = await _database.episodeById(episodeId);
-    if (episode?.chaptersUrl == null) return cached;
-    final chaptersUri = Uri.parse(episode!.chaptersUrl!);
+    if (source.chaptersUrl == null) return cached;
+    final chaptersUri = Uri.parse(source.chaptersUrl!);
     try {
       final document = await _network.get(
         chaptersUri,
-        headers: await _headersFor(episode, chaptersUri),
+        headers: await _headersFor(source, chaptersUri),
         maxBytes: AppConstants.discoveryLimitBytes,
       );
       final decoded = jsonDecode(document.text);
       final list = decoded is Map
           ? decoded['chapters'] as List?
           : decoded as List?;
-      if (list == null) return cached;
+      if (list == null) return await _current(source) ? cached : const [];
       final chapters = <Chapter>[];
       for (final raw in list.whereType<Map>().take(1000)) {
         final json = raw.cast<String, Object?>();
@@ -62,7 +96,8 @@ final class EpisodeExtrasRepository {
         );
       }
       chapters.sort((a, b) => a.startMs.compareTo(b.startMs));
-      await _database.transaction(() async {
+      return await _database.transaction(() async {
+        if (!await _current(source)) return const <Chapter>[];
         await (_database.delete(
           _database.chapters,
         )..where((row) => row.episodeId.equals(episodeId))).go();
@@ -71,9 +106,10 @@ final class EpisodeExtrasRepository {
             (batch) => batch.insertAll(_database.chapters, chapters),
           );
         }
+        return chapters;
       });
-      return chapters;
     } on Object {
+      if (!await _current(source)) return const [];
       if (cached.isNotEmpty) return cached;
       rethrow;
     }
@@ -104,10 +140,16 @@ final class EpisodeExtrasRepository {
         .distinct(listEquals);
   }
 
-  Future<TranscriptDocument?> transcript(
-    String episodeId, {
+  Stream<TranscriptDocument?> transcript(String episodeId, {String? trackId}) =>
+      _source(episodeId).watchSingleOrNull().distinct().asyncMap(
+        (source) => source == null ? null : _transcript(source, trackId),
+      );
+
+  Future<TranscriptDocument?> _transcript(
+    _Source source,
     String? trackId,
-  }) async {
+  ) async {
+    final episodeId = source.episodeId;
     final rows =
         await (_database.select(_database.transcripts)..where(
               (row) =>
@@ -118,8 +160,6 @@ final class EpisodeExtrasRepository {
             ))
             .get();
     if (rows.isEmpty) return null;
-    final episode = await _database.episodeById(episodeId);
-    if (episode == null) return null;
     int priority(Transcript row) => row.content?.isNotEmpty == true
         ? -1
         : _format(row.mimeType, row.url).index;
@@ -132,7 +172,7 @@ final class EpisodeExtrasRepository {
       final remaining = AppConstants.contentRequestTimeout - elapsed.elapsed;
       try {
         return await _loadTranscript(
-          episode,
+          source,
           row,
           rows.length > 1 && remaining > AppConstants.interactiveRequestTimeout
               ? AppConstants.interactiveRequestTimeout
@@ -148,8 +188,8 @@ final class EpisodeExtrasRepository {
     return null;
   }
 
-  Future<TranscriptDocument> _loadTranscript(
-    Episode episode,
+  Future<TranscriptDocument?> _loadTranscript(
+    _Source source,
     Transcript selected,
     Duration timeout,
   ) async {
@@ -165,10 +205,11 @@ final class EpisodeExtrasRepository {
     }
     final transcriptUri = Uri.parse(selected.url);
     late final Map<String, Object?> payload;
+    late final TranscriptDocument transcript;
     try {
       final document = await _network.get(
         transcriptUri,
-        headers: await _headersFor(episode, transcriptUri),
+        headers: await _headersFor(source, transcriptUri),
         maxBytes: AppConstants.transcriptLimitBytes,
         totalTimeout: timeout,
       );
@@ -177,39 +218,49 @@ final class EpisodeExtrasRepository {
         selected.mimeType,
         selected.url,
       ));
+      transcript = TranscriptDocument.fromPayload(payload);
+      if (transcript.segments.isEmpty) {
+        throw const FeedParseException(
+          'This transcript contains no readable text.',
+        );
+      }
     } on Object {
+      if (!await _current(source)) return null;
       if (cached != null) return cached;
       rethrow;
     }
-    final transcript = TranscriptDocument.fromPayload(payload);
-    if (transcript.segments.isEmpty) {
-      if (cached != null) return cached;
-      throw const FeedParseException(
-        'This transcript contains no readable text.',
-      );
-    }
     final content = '$transcriptCachePrefix${jsonEncode(payload)}';
-    await _database.transaction(() async {
+    return _database.transaction(() async {
+      if (!await _current(source)) return null;
       final updated =
-          await (_database.update(
-            _database.transcripts,
-          )..where((row) => row.id.equals(selected.id))).write(
-            TranscriptsCompanion(
-              content: Value(content),
-              fetchedAt: Value(DateTime.now().toUtc()),
-            ),
-          );
-      if (updated > 0) await _database.indexEpisodeTranscript(episode.id);
+          await (_database.update(_database.transcripts)..where(
+                (row) =>
+                    row.id.equals(selected.id) & row.url.equals(selected.url),
+              ))
+              .write(
+                TranscriptsCompanion(
+                  content: Value(content),
+                  fetchedAt: Value(DateTime.now().toUtc()),
+                ),
+              );
+      if (updated == 0) return null;
+      await _database.indexEpisodeTranscript(source.episodeId);
+      return transcript;
     });
-    return transcript;
   }
 
-  Future<Map<String, String>> _headersFor(Episode episode, Uri uri) async {
-    final feed = await _database.feedById(episode.feedId);
-    if (feed?.isPrivate != true) return const {};
-    final secret = await _privateFeeds.read(feed?.credentialRef ?? '');
-    if (secret == null || !sameOrigin(uri, secret.url)) return const {};
-    return secret.headers;
+  Future<Map<String, String>> _headersFor(_Source source, Uri uri) async {
+    if (!source.isPrivate) return const {};
+    final credential = source.credentialRef;
+    final secret = credential == null
+        ? null
+        : await _privateFeeds.read(credential);
+    if (secret == null) {
+      throw const FeedParseException(
+        'Update private access in podcast settings to reconnect.',
+      );
+    }
+    return sameOrigin(uri, secret.url) ? secret.headers : const {};
   }
 
   double? _seconds(Object? value) {

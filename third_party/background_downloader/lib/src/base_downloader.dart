@@ -53,6 +53,17 @@ abstract base class BaseDownloader {
   /// Set of tasks that are in `waitingToRetry` status
   final tasksWaitingToRetry = <Task>{};
 
+  /// Check ownership before reusing a stored URL and headers.
+  Future<bool> Function(Task task)? canReschedule;
+
+  Future<bool> shouldReschedule(Task task) async {
+    try {
+      return await canReschedule?.call(task) ?? true;
+    } on Object {
+      return false;
+    }
+  }
+
   /// Completers used to check task completion in convenience functions
   final awaitTasks = <Task, Completer<TaskStatusUpdate>>{};
 
@@ -845,27 +856,23 @@ abstract base class BaseDownloader {
         ' retries remaining',
       );
       Future.delayed(waitTime, () async {
-        // after delay, resume or enqueue task again if it's still waiting
-        if (tasksWaitingToRetry.remove(task)) {
-          if (!((await getResumeData(task.taskId) != null &&
-                  await resume(task)) ||
-              await enqueue(task))) {
-            log.warning(
-              'Could not resume/enqueue taskId ${task.taskId} after retry timeout',
-            );
-            _clearPauseResumeInfo(task);
-            _emitStatusUpdate(
-              TaskStatusUpdate(
-                task,
-                TaskStatus.failed,
-                TaskException(
-                  'Could not resume/enqueue taskId${task.taskId} after retry timeout',
-                ),
-              ),
-            );
-            _emitProgressUpdate(TaskProgressUpdate(task, progressFailed));
+        if (!tasksWaitingToRetry.contains(task)) return;
+        final allowed = await shouldReschedule(task);
+        // A cancellation can arrive while checking the request.
+        if (!tasksWaitingToRetry.remove(task)) return;
+        if (allowed) {
+          if (await getResumeData(task.taskId) != null && await resume(task)) {
+            return;
           }
+          if (await enqueue(task)) return;
         }
+        final message = 'Could not retry taskId ${task.taskId}';
+        log.warning(message);
+        _clearPauseResumeInfo(task);
+        _emitStatusUpdate(
+          TaskStatusUpdate(task, TaskStatus.failed, TaskException(message)),
+        );
+        _emitProgressUpdate(TaskProgressUpdate(task, progressFailed));
       });
     } else {
       // normal status update
@@ -1131,6 +1138,7 @@ abstract base class BaseDownloader {
   /// messages or status updates
   @mustCallSuper
   void destroy() {
+    canReschedule = null;
     tasksWaitingToRetry.clear();
     _batches.clear();
     awaitTasks.clear();

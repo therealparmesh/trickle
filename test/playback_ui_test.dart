@@ -956,30 +956,40 @@ void main() {
     },
   );
 
-  test('a stale reorder cannot discard an episode added to Up next', () async {
-    final harness = createPlaybackHarness();
-    addTearDown(() => disposePlaybackHarness(harness));
-    final (current, selected, added) = await seedPlaybackQueue(harness);
-    final handler = harness.handler;
-    await handler.updateQueue([current, selected]);
-    final displayed = handler.queue.value;
-    await handler.addEpisodeToQueue(added.id);
+  test(
+    'Up next keeps new additions and the current episode in place',
+    () async {
+      final harness = createPlaybackHarness();
+      addTearDown(() => disposePlaybackHarness(harness));
+      final (current, selected, added) = await seedPlaybackQueue(harness);
+      final handler = harness.handler;
+      await handler.updateQueue([current, selected]);
+      final displayed = handler.queue.value;
+      await handler.addEpisodeToQueue(added.id);
 
-    await handler.reorderQueue(displayed, 0, 1);
-    expect(handler.queue.value.map((item) => item.id), [
-      current.id,
-      selected.id,
-      added.id,
-    ]);
+      await handler.reorderQueue(displayed, 0, 1);
+      expect(handler.queue.value.map((item) => item.id), [
+        current.id,
+        selected.id,
+        added.id,
+      ]);
 
-    await handler.reorderQueue(handler.queue.value, 0, 1);
-    expect(
-      (await harness.database.watchQueuedEpisodes().first).map(
-        (item) => item.id,
-      ),
-      [selected.id, current.id, added.id],
-    );
-  });
+      await handler.reorderQueue(handler.queue.value, 0, 1);
+      await handler.playNextEpisode(current.id);
+      expect(
+        (await harness.database.watchQueuedEpisodes().first).map(
+          (item) => item.id,
+        ),
+        [selected.id, current.id, added.id],
+      );
+      await handler.playNextEpisode(selected.id);
+      expect(handler.queue.value.map((item) => item.id), [
+        current.id,
+        selected.id,
+        added.id,
+      ]);
+    },
+  );
 
   test('a failed queue edit leaves the queue visible and reloadable', () async {
     final harness = createPlaybackHarness();
@@ -1226,11 +1236,15 @@ void main() {
       expect((await resolver.resolve(episode)).resource, localFile.path);
       expect(adapter.requests, 0);
 
-      for (final missing in [true, false]) {
-        if (missing) {
+      for (final contents in [
+        null,
+        '<html>expired download</html>',
+        '#EXTM3U\n#EXTINF:3,\nsample.ts',
+      ]) {
+        if (contents == null) {
           await localFile.delete();
         } else {
-          await localFile.writeAsString('<html>expired download</html>');
+          await localFile.writeAsString(contents);
         }
         await database
             .update(database.mediaDownloads)
@@ -1248,7 +1262,7 @@ void main() {
         expect(row.totalBytes, isNull);
         expect(row.filePath, 'media/episode-task.mp3');
       }
-      expect(adapter.requests, 2);
+      expect(adapter.requests, 3);
 
       final old = await database.select(database.mediaDownloads).getSingle();
       await database

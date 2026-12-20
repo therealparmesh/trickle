@@ -6,8 +6,8 @@
 - On-device name: trickle
 - Apple ID: 6792352845
 - Bundle ID: com.parmscript.trickle
-- Version: 1.4.1
-- Build: 93
+- Version: 1.4.2
+- Build: 94
 
 ## Name
 
@@ -100,13 +100,11 @@ The checked-in 1320×2868 iPhone images use the original fictional fixtures. Fol
 - Distribution: Public App Store
 - Release option: Automatically release after App Review approval
 
-## Version 1.4.1 release notes
+## Version 1.4.2 release notes
 
-Open an article in reader view and save it to keep a copy for offline reading. If a page won’t load, trickle tries your last readable copy, then any text from the feed.
+Saved articles keep their readable copy when a website returns an error.
 
-Choose View feed content from the article menu to read the feed’s text without leaving the page.
-
-Ordinary links in private feeds now use the same reader view as other links. Feed sign-in details stay out of the embedded browser.
+Private podcast downloads now use your current sign-in when you resume or retry them. This update also fixes issues with Play next, feed links, and sharing backups.
 
 ## Privacy declarations
 

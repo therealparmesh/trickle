@@ -36,7 +36,8 @@ Future<bool> isUsableAudioFile(File file) async {
         .decode(bytes, allowMalformed: true)
         .trimLeft()
         .toLowerCase();
-    return !prefix.startsWith('<!doctype html') &&
+    return !prefix.startsWith('#extm3u') &&
+        !prefix.startsWith('<!doctype html') &&
         !prefix.startsWith('<html') &&
         !prefix.startsWith('<?xml');
   } on Object {

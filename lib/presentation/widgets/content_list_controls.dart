@@ -24,6 +24,20 @@ const contentPageSize = 100;
   return (page, false);
 }
 
+/// Lists without a visible total can check for another page with one extra row.
+(AsyncValue<List<T>>, bool loadingMore, bool hasMore) watchContentPageWithMore<
+  T
+>(WidgetRef ref, int limit, StreamProvider<List<T>> Function(int) query) {
+  final (page, loadingMore) = watchContentPage(ref, limit, (n) => query(n + 1));
+  final visible = loadingMore ? limit - contentPageSize : limit;
+  final hasMore = (page.value?.length ?? 0) > visible;
+  return (
+    hasMore ? page.whenData((rows) => rows.sublist(0, visible)) : page,
+    loadingMore,
+    hasMore,
+  );
+}
+
 final class ContentListController {
   ContentListController(this._onChanged);
 

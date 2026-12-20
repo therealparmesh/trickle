@@ -9,6 +9,7 @@ import '../../core/content_filters.dart';
 import '../../core/errors.dart';
 import '../../core/formatters.dart';
 import '../../core/feed_category.dart';
+import '../../core/url_identity.dart';
 import '../../core/youtube_support.dart';
 import '../../data/database/app_database.dart';
 import '../../domain/feed_models.dart';
@@ -94,52 +95,6 @@ class _FeedDetailPageState extends ConsumerState<FeedDetailPage> {
     );
     final canShowEpisodes = kind == FeedKind.podcast;
     final canShowArticles = kind == FeedKind.reader;
-    episodePage(int limit) => filteredEpisodesForFeedProvider((
-      feedId: feedId,
-      limit: limit,
-      sort: _sort,
-      filter: _episodeFilter,
-      query: _list.query,
-    ));
-    articlePage(int limit) => filteredArticlesProvider((
-      feedId: feedId,
-      category: null,
-      limit: limit,
-      sort: _sort,
-      filter: _articleFilter,
-      query: _list.query,
-    ));
-    final (episodes, loadingEpisodes) = canShowEpisodes
-        ? watchContentPage(ref, _list.limit, episodePage)
-        : (const AsyncData(<Episode>[]), false);
-    final (articles, loadingArticles) = canShowArticles
-        ? watchContentPage(ref, _list.limit, articlePage)
-        : (const AsyncData(<Article>[]), false);
-    final episodeTotal = canShowEpisodes
-        ? ref
-                  .watch(
-                    filteredEpisodeCountForFeedProvider((
-                      feedId: feedId,
-                      filter: _episodeFilter,
-                      query: _list.query,
-                    )),
-                  )
-                  .value ??
-              0
-        : 0;
-    final articleTotal = canShowArticles
-        ? ref
-                  .watch(
-                    filteredArticleCountProvider((
-                      feedId: feedId,
-                      category: null,
-                      filter: _articleFilter,
-                      query: _list.query,
-                    )),
-                  )
-                  .value ??
-              0
-        : 0;
     return Scaffold(
       appBar: AppBar(
         title: PageTitle(switch (kind) {
@@ -209,110 +164,43 @@ class _FeedDetailPageState extends ConsumerState<FeedDetailPage> {
                   if (canShowEpisodes) ...[
                     const SliverToBoxAdapter(child: SectionHeader('Episodes')),
                     SliverToBoxAdapter(child: _episodeControls()),
-                    episodes.when(
-                      data: (items) => items.isEmpty
-                          ? SliverToBoxAdapter(
-                              child: _filteredEmptyState(
-                                noun: 'episodes',
-                                allEmptyMessage: value.subscribed
-                                    ? 'Pull down to refresh this podcast.'
-                                    : 'Subscribe to check for new episodes.',
-                              ),
-                            )
-                          : StableSliverList(
-                              key: ValueKey((
-                                feedId,
-                                _episodeFilter,
-                                _sort,
-                                _list.query,
-                              )),
-                              items: items,
-                              itemId: (item) => item.id,
-                              itemBuilder: (_, item) =>
-                                  EpisodeTile(item, showSource: false),
-                            ),
-                      loading: () => const SliverToBoxAdapter(
-                        child: SizedBox(
-                          height: AppSizes.loadingHeight,
-                          child: LoadingView(),
-                        ),
-                      ),
-                      error: (error, _) => SliverToBoxAdapter(
-                        child: ErrorView(
-                          friendlyError(error),
-                          onRetry: () =>
-                              ref.invalidate(episodePage(_list.limit)),
-                        ),
-                      ),
+                    ..._feedItems<Episode>(
+                      page: (limit) => filteredEpisodesForFeedProvider((
+                        feedId: feedId,
+                        limit: limit,
+                        sort: _sort,
+                        filter: _episodeFilter,
+                        query: _list.query,
+                      )),
+                      itemId: (item) => item.id,
+                      itemBuilder: (_, item) =>
+                          EpisodeTile(item, showSource: false),
+                      noun: 'episodes',
+                      allEmptyMessage: value.subscribed
+                          ? 'Pull down to refresh this podcast.'
+                          : 'Subscribe to check for new episodes.',
                     ),
-                  ],
-                  if (canShowArticles) ...[
+                  ] else ...[
                     SliverToBoxAdapter(child: SectionHeader(itemLabel)),
                     SliverToBoxAdapter(child: _articleControls()),
-                    articles.when(
-                      data: (items) => items.isEmpty
-                          ? SliverToBoxAdapter(
-                              child: _filteredEmptyState(
-                                noun: itemLabel.toLowerCase(),
-                                allEmptyMessage: value.subscribed
-                                    ? 'Pull down to refresh this feed.'
-                                    : 'Subscribe to check for new items.',
-                              ),
-                            )
-                          : StableSliverList(
-                              key: ValueKey((
-                                feedId,
-                                _articleFilter,
-                                _sort,
-                                _list.query,
-                              )),
-                              items: items,
-                              itemId: (item) => item.id,
-                              itemBuilder: (_, item) =>
-                                  ArticleTile(item, showSource: false),
-                            ),
-                      loading: () => const SliverToBoxAdapter(
-                        child: SizedBox(
-                          height: AppSizes.loadingHeight,
-                          child: LoadingView(),
-                        ),
-                      ),
-                      error: (error, _) => SliverToBoxAdapter(
-                        child: ErrorView(
-                          friendlyError(error),
-                          onRetry: () =>
-                              ref.invalidate(articlePage(_list.limit)),
-                        ),
-                      ),
+                    ..._feedItems<Article>(
+                      page: (limit) => filteredArticlesProvider((
+                        feedId: feedId,
+                        category: null,
+                        limit: limit,
+                        sort: _sort,
+                        filter: _articleFilter,
+                        query: _list.query,
+                      )),
+                      itemId: (item) => item.id,
+                      itemBuilder: (_, item) =>
+                          ArticleTile(item, showSource: false),
+                      noun: itemLabel.toLowerCase(),
+                      allEmptyMessage: value.subscribed
+                          ? 'Pull down to refresh this feed.'
+                          : 'Subscribe to check for new items.',
                     ),
                   ],
-                  if ((canShowEpisodes &&
-                          episodes.hasValue &&
-                          episodes.requireValue.length < episodeTotal) ||
-                      (canShowArticles &&
-                          articles.hasValue &&
-                          articles.requireValue.length < articleTotal))
-                    SliverToBoxAdapter(
-                      child: Padding(
-                        padding: const EdgeInsets.fromLTRB(
-                          AppSpacing.lg,
-                          AppSpacing.md,
-                          AppSpacing.lg,
-                          0,
-                        ),
-                        child: OutlinedButton.icon(
-                          onPressed: loadingEpisodes || loadingArticles
-                              ? null
-                              : () => setState(_list.loadMore),
-                          icon: const Icon(Icons.expand_more_rounded),
-                          label: Text(
-                            canShowEpisodes
-                                ? 'Load more episodes'
-                                : 'Load more feed items',
-                          ),
-                        ),
-                      ),
-                    ),
                   const SliverPadding(
                     padding: EdgeInsets.only(bottom: AppSpacing.xl),
                   ),
@@ -373,20 +261,72 @@ class _FeedDetailPageState extends ConsumerState<FeedDetailPage> {
     );
   }
 
-  Widget _filteredEmptyState({
+  List<Widget> _feedItems<T>({
+    required StreamProvider<List<T>> Function(int) page,
+    required String Function(T) itemId,
+    required Widget Function(BuildContext, T) itemBuilder,
     required String noun,
     required String allEmptyMessage,
   }) {
+    final (items, loadingMore, hasMore) = watchContentPageWithMore(
+      ref,
+      _list.limit,
+      page,
+    );
     final filtered =
         _list.query.isNotEmpty ||
         _episodeFilter != EpisodeFeedFilter.all ||
         _articleFilter != ArticleFeedFilter.all;
-    return EmptyState(
-      icon: Icons.filter_alt_off_outlined,
-      title: filtered ? 'No matching $noun' : 'No $noun yet',
-      message: filtered ? 'Try another search or filter.' : allEmptyMessage,
-      compact: true,
-    );
+    return [
+      items.when(
+        data: (rows) => rows.isEmpty
+            ? SliverToBoxAdapter(
+                child: EmptyState(
+                  icon: Icons.filter_alt_off_outlined,
+                  title: filtered ? 'No matching $noun' : 'No $noun yet',
+                  message: filtered
+                      ? 'Try another search or filter.'
+                      : allEmptyMessage,
+                  compact: true,
+                ),
+              )
+            : StableSliverList(
+                key: ValueKey((
+                  _feedId,
+                  _episodeFilter,
+                  _articleFilter,
+                  _sort,
+                  _list.query,
+                )),
+                items: rows,
+                itemId: itemId,
+                itemBuilder: itemBuilder,
+              ),
+        loading: () => LoadingView.sliver,
+        error: (error, _) => SliverToBoxAdapter(
+          child: ErrorView(
+            friendlyError(error),
+            onRetry: () => ref.invalidate(page(_list.limit + 1)),
+          ),
+        ),
+      ),
+      if (hasMore)
+        SliverToBoxAdapter(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(
+              AppSpacing.lg,
+              AppSpacing.md,
+              AppSpacing.lg,
+              0,
+            ),
+            child: OutlinedButton.icon(
+              onPressed: loadingMore ? null : () => setState(_list.loadMore),
+              icon: const Icon(Icons.expand_more_rounded),
+              label: Text('Load more $noun'),
+            ),
+          ),
+        ),
+    ];
   }
 
   void _setSort(ContentSort value) {
@@ -1154,14 +1094,13 @@ class _FeedSettingsSheetState extends ConsumerState<FeedSettingsSheet> {
                   AdaptiveDropdownField<int>(
                     initialValue: _limit,
                     label: 'Maximum new episodes per refresh',
-                    items: [1, 2, 3, 5, 10]
-                        .map(
-                          (value) => DropdownMenuItem(
-                            value: value,
-                            child: Text(formatCount(value, 'episode')),
-                          ),
-                        )
-                        .toList(),
+                    items: [
+                      for (var n = 1; n <= 10; n++)
+                        DropdownMenuItem(
+                          value: n,
+                          child: Text(formatCount(n, 'episode')),
+                        ),
+                    ],
                     onChanged: _busy
                         ? null
                         : (value) => setState(() => _limit = value ?? 3),
@@ -1193,34 +1132,24 @@ class _FeedSettingsSheetState extends ConsumerState<FeedSettingsSheet> {
                 },
                 subtitle: 'Alerts arrive when your device refreshes this feed.',
               ),
-              if (!_isReader) ...[
-                const SizedBox(height: AppSpacing.sm),
-                Column(
-                  children: [
-                    TextField(
+              if (!_isReader)
+                for (final (label, controller) in [
+                  ('intro', _intro),
+                  ('outro', _outro),
+                ])
+                  Padding(
+                    padding: const EdgeInsets.only(top: AppSpacing.sm),
+                    child: TextField(
                       enabled: !_busy,
-                      controller: _intro,
+                      controller: controller,
                       keyboardType: TextInputType.number,
                       inputFormatters: [FilteringTextInputFormatter.digitsOnly],
-                      decoration: const InputDecoration(
-                        labelText: 'Skip intro (seconds)',
+                      decoration: InputDecoration(
+                        labelText: 'Skip $label (seconds)',
                         helperText: '0–600',
                       ),
                     ),
-                    const SizedBox(height: AppSpacing.sm),
-                    TextField(
-                      enabled: !_busy,
-                      controller: _outro,
-                      keyboardType: TextInputType.number,
-                      inputFormatters: [FilteringTextInputFormatter.digitsOnly],
-                      decoration: const InputDecoration(
-                        labelText: 'Skip outro (seconds)',
-                        helperText: '0–600',
-                      ),
-                    ),
-                  ],
-                ),
-              ],
+                  ),
               const SizedBox(height: AppSpacing.lg),
               if (_saveError case final message?) ...[
                 InlineErrorView(message, title: 'Couldn’t save settings'),
@@ -1308,7 +1237,6 @@ class _FeedSettingsSheetState extends ConsumerState<FeedSettingsSheet> {
             category: category,
           );
       if (!mounted) return;
-      setState(() => _operation = null);
       if (change) {
         showMessageSnackBar(context, 'Feed URL updated');
       } else if (categoryChanged) {
@@ -1374,7 +1302,6 @@ class _FeedSettingsSheetState extends ConsumerState<FeedSettingsSheet> {
             password: replacement.password,
             bearerToken: replacement.bearer,
           );
-      ref.invalidate(privateFeedSecretProvider(widget.feed.id));
       if (!mounted) return;
       showMessageSnackBar(context, 'Private access updated');
     } on Object catch (error) {
@@ -1481,11 +1408,7 @@ class _PrivateAccessDialogState extends State<_PrivateAccessDialog> {
 
   void _submit() {
     final rawUrl = _url.text.trim();
-    final uri = Uri.tryParse(rawUrl);
-    if (uri == null ||
-        !const {'http', 'https'}.contains(uri.scheme.toLowerCase()) ||
-        uri.host.isEmpty ||
-        uri.userInfo.isNotEmpty) {
+    if (resolveWebUri(rawUrl) == null) {
       setState(() => _error = 'Enter a valid HTTP or HTTPS feed URL.');
       return;
     }

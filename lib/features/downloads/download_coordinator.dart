@@ -19,7 +19,17 @@ import '../../data/repositories/settings_repository.dart';
 // Match the native downloader's recovery window for undelivered task updates.
 const interruptedDownloadRecoveryDelay = Duration(seconds: 5);
 
-DownloadState downloadStateForTaskStatus(TaskStatus status) => switch (status) {
+// Check both when selecting work and when starting it. A manual transfer
+// can take ownership of an episode while a refresh is still running.
+bool canAutoDownload(Episode episode, MediaDownload? existing) {
+  if (existing == null) return !episode.automationApplied;
+  return existing.automatic &&
+      (existing.status == DownloadState.failed.index ||
+          (!episode.automationApplied &&
+              existing.status == DownloadState.canceled.index));
+}
+
+DownloadState _downloadState(TaskStatus status) => switch (status) {
   TaskStatus.enqueued => DownloadState.queued,
   TaskStatus.running || TaskStatus.waitingToRetry => DownloadState.running,
   TaskStatus.paused => DownloadState.paused,
@@ -27,13 +37,6 @@ DownloadState downloadStateForTaskStatus(TaskStatus status) => switch (status) {
   TaskStatus.canceled => DownloadState.canceled,
   TaskStatus.notFound || TaskStatus.failed => DownloadState.failed,
 };
-
-bool shouldClearStoredDownloadPath({
-  required String? filePath,
-  required DownloadState state,
-}) =>
-    filePath != null &&
-    (state == DownloadState.failed || state == DownloadState.canceled);
 
 final class DownloadCoordinator {
   DownloadCoordinator({
@@ -87,7 +90,11 @@ final class DownloadCoordinator {
   }
 
   Future<void> _cancelSubscriptions() async {
-    await _updates?.cancel();
+    if (_updates != null) {
+      await _updates?.cancel();
+      // The downloader is a singleton with a single-subscription stream.
+      await _downloader.resetUpdates();
+    }
     await _taskRecords?.cancel();
     await _connectivity?.cancel();
     await _autoDeleteSubscription?.cancel();
@@ -95,13 +102,6 @@ final class DownloadCoordinator {
     _taskRecords = null;
     _connectivity = null;
     _autoDeleteSubscription = null;
-  }
-
-  bool _isTerminal(TaskStatus status) {
-    return status == TaskStatus.complete ||
-        status == TaskStatus.notFound ||
-        status == TaskStatus.failed ||
-        status == TaskStatus.canceled;
   }
 
   Future<void> _deleteTaskRecord(String taskId) async {
@@ -116,7 +116,7 @@ final class DownloadCoordinator {
 
   Future<void> _initialize() async {
     _taskRecords = _downloader.database.updates.listen((record) {
-      if (record.group == 'media' && _isTerminal(record.status)) {
+      if (record.group == 'media' && record.status.isFinalState) {
         _terminalRecordPersisted.add(record.taskId);
         _runDetached(_deleteCommittedTaskRecord(record.taskId));
       }
@@ -133,7 +133,11 @@ final class DownloadCoordinator {
     await _applyConnectivity(await Connectivity().checkConnectivity());
     // Persist terminal task state in the app database before removing the
     // downloader's durable completion record.
-    await _downloader.start(doRescheduleKilledTasks: false);
+    await _downloader.start(
+      doRescheduleKilledTasks: false,
+      canReschedule: (task) async =>
+          task.group != 'media' || await _canReuseRequest(task),
+    );
     _downloader.configureNotificationForGroup(
       'media',
       running: const TaskNotification(
@@ -183,7 +187,7 @@ final class DownloadCoordinator {
     for (final task in restarted) {
       if (task.group != 'media') continue;
       // A removal can finish before the downloader re-enqueues its snapshot.
-      if ((await _download(task.metaData))?.taskId != task.taskId) {
+      if (await _downloadForTask(task.taskId) == null) {
         await _downloader.cancelTaskWithId(task.taskId);
         await _deleteTaskRecord(task.taskId);
       }
@@ -194,7 +198,6 @@ final class DownloadCoordinator {
         task.taskId,
         DownloadState.failed,
         whileTransferring: true,
-        clearProgress: true,
       );
     }
   }
@@ -213,7 +216,7 @@ final class DownloadCoordinator {
     String episodeId, {
     bool automatic = false,
     Duration Function()? remainingNetworkTime,
-    String? replacingTaskId,
+    MediaDownload? replacing,
   }) async {
     await initialize();
     if (!_startingDownloads.add(episodeId)) return;
@@ -222,7 +225,7 @@ final class DownloadCoordinator {
         episodeId,
         automatic: automatic,
         remainingNetworkTime: remainingNetworkTime,
-        replacingTaskId: replacingTaskId,
+        replacing: replacing,
       );
     } finally {
       _startingDownloads.remove(episodeId);
@@ -233,55 +236,39 @@ final class DownloadCoordinator {
     String episodeId, {
     required bool automatic,
     required Duration Function()? remainingNetworkTime,
-    required String? replacingTaskId,
+    required MediaDownload? replacing,
   }) async {
     final episode = await _database.episodeById(episodeId);
     if (episode == null) return;
     final existing = await _download(episodeId);
-    if (replacingTaskId != null && existing?.taskId != replacingTaskId) {
+    if (replacing != null) {
+      if (existing?.taskId != replacing.taskId ||
+          existing?.status != replacing.status) {
+        return;
+      }
+    } else if (existing != null && _isActiveDownload(existing)) {
       return;
     }
-    if (existing != null && _isActiveDownload(existing)) return;
-    // Recheck a retry after the automation query. The user may have removed
-    // the transfer or replaced it with a manual task in the meantime.
-    if (automatic &&
-        episode.automationApplied &&
-        (existing?.automatic != true ||
-            existing?.status != DownloadState.failed.index)) {
-      return;
-    }
+    if (automatic && !canAutoDownload(episode, existing)) return;
     if (await _isUsableCompletedDownload(existing)) return;
-    final enclosurePath = Uri.tryParse(episode.enclosureUrl)?.path
-        .toLowerCase();
-    final mimeType = episode.mimeType?.toLowerCase() ?? '';
-    if (enclosurePath?.endsWith('.m3u8') == true ||
-        mimeType.contains('mpegurl')) {
-      throw const UnsupportedDownloadException(
-        'This streaming episode can be played online but can’t be downloaded.',
-      );
-    }
+    _checkDownloadable(Uri.tryParse(episode.enclosureUrl), episode.mimeType);
     await _ensureStorageReserve(episode.fileSize);
     final remaining =
         remainingNetworkTime?.call() ?? AppConstants.interactiveRequestTimeout;
     if (remaining <= Duration.zero) {
       throw const NetworkException('The request timed out.');
     }
-    final source = await _sources.resolveRemote(
+    final (source, credential) = await _sources.resolveRemote(
       episode,
       totalTimeout: remaining,
     );
-    if (source.url.path.toLowerCase().endsWith('.m3u8')) {
-      throw const UnsupportedDownloadException(
-        'This streaming episode can be played online but can’t be downloaded.',
-      );
-    }
+    _checkDownloadable(source.url, source.contentType);
     final taskId = _uuid.v4();
     final task = DownloadTask(
       taskId: taskId,
       url: source.url.toString(),
       headers: source.headers,
-      filename:
-          '$episodeId-$taskId.${_extension(episode.mimeType, source.url)}',
+      filename: '$taskId.${_extension(episode.mimeType, source.url)}',
       directory: downloadMediaDirectory,
       baseDirectory: BaseDirectory.applicationSupport,
       group: 'media',
@@ -290,7 +277,9 @@ final class DownloadCoordinator {
       retries: 3,
       allowPause: true,
       priority: automatic ? 5 : 0,
-      metaData: episodeId,
+      // The native resume data includes the original URL and headers.
+      // Keep the opaque sign-in ID so a later resume can check ownership.
+      metaData: credential ?? '',
       displayName: episode.title,
     );
     // Foreground and background workers can resolve the same URL at once.
@@ -302,12 +291,14 @@ final class DownloadCoordinator {
       'SELECT episodes.id, ?, ?, ?, ?, (? = 0 AND (episodes.played = 1 OR EXISTS '
       '(SELECT 1 FROM playback_progresses WHERE episode_id = episodes.id AND completed = 1))) '
       'FROM episodes JOIN feeds ON feeds.id = episodes.feed_id '
-      'WHERE episodes.id = ? AND (? = 0 OR (feeds.subscribed = 1 AND feeds.auto_download = 1)) '
+      'WHERE episodes.id = ? AND episodes.enclosure_url = ? AND feeds.credential_ref IS ? '
+      'AND (? = 0 OR (feeds.subscribed = 1 AND feeds.auto_download = 1)) '
       'AND (SELECT task_id FROM media_downloads WHERE episode_id = episodes.id) IS ? '
       'ON CONFLICT(episode_id) DO UPDATE SET task_id = excluded.task_id, '
       'status = excluded.status, automatic = excluded.automatic, file_path = NULL, bytes_downloaded = 0, '
       'total_bytes = NULL, updated_at = excluded.updated_at, '
-      'keep = media_downloads.keep OR excluded.keep WHERE media_downloads.status = ?',
+      'keep = media_downloads.keep OR excluded.keep WHERE media_downloads.status = ? '
+      'AND (excluded.automatic = 0 OR media_downloads.automatic = 1)',
       variables: [
         Variable(taskId),
         Variable(DownloadState.queued.index),
@@ -315,6 +306,8 @@ final class DownloadCoordinator {
         Variable(automatic ? 1 : 0),
         Variable(automatic ? 1 : 0),
         Variable(episodeId),
+        Variable(episode.enclosureUrl),
+        Variable<String>(credential),
         Variable(automatic ? 1 : 0),
         Variable(existing?.taskId),
         Variable(existing?.status),
@@ -328,6 +321,7 @@ final class DownloadCoordinator {
         await _downloader.cancelTaskWithId(existing.taskId);
         await _deleteTaskRecord(existing.taskId);
         await _deleteStoredFile(existing.filePath);
+        await _sources.verifyCurrent(episode, credential);
       }
       final queued = await _downloader.enqueue(task);
       if (!queued) throw StateError('The download could not be queued.');
@@ -343,14 +337,23 @@ final class DownloadCoordinator {
     }
   }
 
+  void _checkDownloadable(Uri? url, String? type) {
+    if (url?.path.toLowerCase().endsWith('.m3u8') == true ||
+        type?.toLowerCase().contains('mpegurl') == true) {
+      throw const UnsupportedDownloadException(
+        'This streaming episode can be played online but can’t be downloaded.',
+      );
+    }
+  }
+
   bool _isActiveDownload(MediaDownload download) =>
-      _reportsProgress(download) ||
+      _reportsProgress(download.status) ||
       download.status == DownloadState.paused.index;
 
   Future<void> pause(String episodeId) async {
     await initialize();
     final row = await _download(episodeId);
-    if (row == null || !_reportsProgress(row)) return;
+    if (row == null || !_reportsProgress(row.status)) return;
     final task = await _downloader.taskForId(row.taskId);
     // A successful request does not mean the downloader has saved resume data.
     if (task is DownloadTask && !await _downloader.pause(task)) {
@@ -364,31 +367,22 @@ final class DownloadCoordinator {
     if (row == null) return;
     if (row.status == DownloadState.paused.index) {
       final task = await _downloader.taskForId(row.taskId);
-      if (task is DownloadTask && await _downloader.resume(task)) {
+      if (task is DownloadTask &&
+          await _canReuseRequest(task, paused: true) &&
+          await _downloader.resume(task)) {
         if ((await _download(episodeId))?.taskId != row.taskId) {
           await _downloader.cancelTaskWithId(row.taskId);
           await _deleteTaskRecord(row.taskId);
         }
         return;
       }
-      // If the platform lost its paused task, a retry needs a fresh task.
-      final changed =
-          await (_database.update(_database.mediaDownloads)..where(
-                (candidate) =>
-                    candidate.taskId.equals(row.taskId) &
-                    candidate.status.equals(DownloadState.paused.index),
-              ))
-              .write(
-                MediaDownloadsCompanion(
-                  status: Value(DownloadState.failed.index),
-                ),
-              );
-      if (changed == 0) return;
     } else if (row.status != DownloadState.failed.index &&
         row.status != DownloadState.canceled.index) {
       return;
     }
-    await _requestDownload(episodeId, replacingTaskId: row.taskId);
+    // Keep the old state until the replacement has claimed this exact task.
+    // A temporary failure would invite an automatic retry during preflight.
+    await _requestDownload(episodeId, replacing: row);
   }
 
   Future<void> delete(String episodeId) async {
@@ -501,14 +495,14 @@ final class DownloadCoordinator {
   Future<void> _reconcile() async {
     final records = await _downloader.database.allRecords(group: 'media');
     for (final record in records) {
-      if (_isTerminal(record.status)) {
+      if (record.status.isFinalState) {
         _terminalRecordPersisted.add(record.taskId);
       }
       await _handleUpdate(
         TaskStatusUpdate(record.task, record.status, record.exception),
       );
     }
-    final recordsById = {for (final record in records) record.taskId: record};
+    final trackedIds = {for (final record in records) record.taskId};
     final rows = await _database.select(_database.mediaDownloads).get();
     for (final row in rows) {
       if (row.status == DownloadState.complete.index) {
@@ -517,7 +511,7 @@ final class DownloadCoordinator {
         }
         continue;
       }
-      if (recordsById.containsKey(row.taskId)) continue;
+      if (trackedIds.contains(row.taskId)) continue;
       final task = await _downloader.taskForId(row.taskId);
       if (task == null &&
           row.status != DownloadState.failed.index &&
@@ -583,11 +577,9 @@ final class DownloadCoordinator {
   }
 
   Future<void> _handleUpdate(TaskUpdate update) async {
-    final episodeId = update.task.metaData;
-    final current = episodeId.isEmpty ? null : await _download(episodeId);
-    if (current == null || current.taskId != update.task.taskId) {
-      if (update is TaskStatusUpdate && _isTerminal(update.status)) {
-        _lastProgressWrite.remove(update.task.taskId);
+    final current = await _downloadForTask(update.task.taskId);
+    if (current == null) {
+      if (update is TaskStatusUpdate && update.status.isFinalState) {
         if (update.status == TaskStatus.complete) {
           final staleFile = File(await update.task.filePath());
           if (await staleFile.exists()) await staleFile.delete();
@@ -600,7 +592,7 @@ final class DownloadCoordinator {
         current.status == DownloadState.complete.index &&
         update.status != TaskStatus.complete &&
         await _isUsableCompletedDownload(current)) {
-      if (_isTerminal(update.status)) {
+      if (update.status.isFinalState) {
         await _markTerminalStateCommitted(update.task.taskId);
       }
       return;
@@ -609,7 +601,7 @@ final class DownloadCoordinator {
       case TaskProgressUpdate():
         // Task progress is advisory. A late event must not change paused or
         // terminal rows, even when another isolate wrote the new state.
-        if (!_reportsProgress(current) || update.progress < 0) return;
+        if (!_reportsProgress(current.status) || update.progress < 0) return;
         final now = DateTime.now().toUtc();
         final last = _lastProgressWrite[current.taskId];
         if (last != null &&
@@ -653,7 +645,7 @@ final class DownloadCoordinator {
               ),
             );
       case TaskStatusUpdate():
-        final state = downloadStateForTaskStatus(update.status);
+        final state = _downloadState(update.status);
         if (state == DownloadState.complete) {
           final file = File(await update.task.filePath());
           if (_isClearlyNotAudio(update.responseHeaders) ||
@@ -663,7 +655,6 @@ final class DownloadCoordinator {
               current.taskId,
               DownloadState.failed,
               clearPath: true,
-              clearProgress: true,
             );
             await _markTerminalStateCommitted(update.task.taskId);
             return;
@@ -677,7 +668,6 @@ final class DownloadCoordinator {
             totalBytes: length,
           );
           if (updated == 0 && await file.exists()) await file.delete();
-          _lastProgressWrite.remove(current.taskId);
           await _markTerminalStateCommitted(update.task.taskId);
           if (_initialized) await cleanupPlayed();
           return;
@@ -689,23 +679,16 @@ final class DownloadCoordinator {
           await _markTerminalStateCommitted(current.taskId);
           return;
         }
-        final clearStoredPath = shouldClearStoredDownloadPath(
-          filePath: current.filePath,
-          state: state,
-        );
-        if (clearStoredPath) {
+        if (update.status.isFinalState) {
           try {
             await _deleteStoredFile(current.filePath);
           } on Object {
             // The database path must not keep advertising an unusable file.
           }
-        }
-        await _setState(current.taskId, state, clearPath: clearStoredPath);
-        if (state == DownloadState.failed || state == DownloadState.canceled) {
-          _lastProgressWrite.remove(current.taskId);
-        }
-        if (_isTerminal(update.status)) {
-          await _markTerminalStateCommitted(update.task.taskId);
+          await _setState(current.taskId, state, clearPath: true);
+          await _markTerminalStateCommitted(current.taskId);
+        } else {
+          await _setState(current.taskId, state);
         }
     }
   }
@@ -716,9 +699,30 @@ final class DownloadCoordinator {
     )..where((row) => row.episodeId.equals(episodeId))).getSingleOrNull();
   }
 
-  bool _reportsProgress(MediaDownload row) =>
-      row.status == DownloadState.queued.index ||
-      row.status == DownloadState.running.index;
+  Future<MediaDownload?> _downloadForTask(String taskId) {
+    return (_database.select(
+      _database.mediaDownloads,
+    )..where((row) => row.taskId.equals(taskId))).getSingleOrNull();
+  }
+
+  Future<bool> _canReuseRequest(Task task, {bool paused = false}) async {
+    final match = await _database
+        .customSelect(
+          'SELECT d.status FROM media_downloads d JOIN episodes e ON e.id = d.episode_id '
+          'JOIN feeds f ON f.id = e.feed_id '
+          'WHERE d.task_id = ? AND (NOT f.is_private OR f.credential_ref = ?)',
+          variables: [Variable(task.taskId), Variable(task.metaData)],
+        )
+        .getSingleOrNull();
+    final status = match?.read<int>('status');
+    return paused
+        ? status == DownloadState.paused.index
+        : _reportsProgress(status);
+  }
+
+  bool _reportsProgress(int? status) =>
+      status == DownloadState.queued.index ||
+      status == DownloadState.running.index;
 
   Expression<bool> _transferring(MediaDownloads row) => row.status.isIn([
     DownloadState.queued.index,
@@ -737,6 +741,7 @@ final class DownloadCoordinator {
   }
 
   Future<void> _markTerminalStateCommitted(String taskId) async {
+    _lastProgressWrite.remove(taskId);
     _terminalStateCommitted.add(taskId);
     await _deleteCommittedTaskRecord(taskId);
   }
@@ -746,13 +751,7 @@ final class DownloadCoordinator {
         !_terminalRecordPersisted.contains(taskId)) {
       return;
     }
-    try {
-      await _downloader.database.deleteRecordWithId(taskId);
-      _terminalStateCommitted.remove(taskId);
-      _terminalRecordPersisted.remove(taskId);
-    } on Object {
-      // The record stays durable and will be retried on the next update/start.
-    }
+    await _deleteTaskRecord(taskId);
   }
 
   Future<int> _setState(
@@ -760,12 +759,12 @@ final class DownloadCoordinator {
     DownloadState state, {
     String? path,
     bool clearPath = false,
-    bool clearProgress = false,
     bool whileTransferring = false,
     int? downloadedBytes,
     int? totalBytes,
   }) async {
-    final now = DateTime.now().toUtc();
+    final clearProgress =
+        state == DownloadState.failed || state == DownloadState.canceled;
     return (_database.update(_database.mediaDownloads)..where(
           (row) =>
               row.taskId.equals(taskId) &
@@ -781,7 +780,7 @@ final class DownloadCoordinator {
             totalBytes: clearProgress
                 ? const Value(null)
                 : Value.absentIfNull(totalBytes),
-            updatedAt: Value(now),
+            updatedAt: Value(DateTime.now().toUtc()),
           ),
         );
   }
@@ -820,10 +819,8 @@ final class DownloadCoordinator {
       _ => null,
     };
     if (byMime != null) return byMime;
-    final segment = url.pathSegments.lastOrNull;
-    final raw = segment?.contains('.') == true
-        ? segment!.split('.').last.toLowerCase()
-        : null;
+    final extension = p.posix.extension(url.path);
+    final raw = extension.isEmpty ? '' : extension.substring(1).toLowerCase();
     if (const {
       'mp3',
       'm4a',
@@ -833,7 +830,7 @@ final class DownloadCoordinator {
       'flac',
       'wav',
     }.contains(raw)) {
-      return raw!;
+      return raw;
     }
     return 'audio';
   }
@@ -853,7 +850,8 @@ final class DownloadCoordinator {
 
   bool _isClearlyNotAudio(Map<String, String>? headers) {
     final type = headers?['content-type']?.toLowerCase() ?? '';
-    return type.contains('text/html') ||
+    return type.contains('mpegurl') ||
+        type.contains('text/html') ||
         type.contains('application/json') ||
         type.contains('application/xml');
   }

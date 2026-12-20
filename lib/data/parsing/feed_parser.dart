@@ -6,6 +6,7 @@ import 'package:xml/xml.dart';
 import '../../core/constants.dart';
 import '../../core/errors.dart';
 import '../../core/formatters.dart';
+import '../../core/url_identity.dart';
 import '../../domain/feed_models.dart';
 
 final class FeedParser {
@@ -33,30 +34,30 @@ final class FeedParser {
   }
 
   ParsedFeed _parseRss(XmlElement root, Uri sourceUrl, FeedKind? kind) {
-    final discoveredChannel = root.children.whereType<XmlElement>().firstWhere(
-      (element) => element.name.local.toLowerCase() == 'channel',
-      orElse: () => XmlElement(const XmlName.parts('missing')),
-    );
     final channel = root.name.local.toLowerCase() == 'channel'
         ? root
-        : discoveredChannel;
-    if (channel.name.local == 'missing') {
+        : root.childElements
+              .where((e) => e.name.local.toLowerCase() == 'channel')
+              .firstOrNull;
+    if (channel == null) {
       throw const FeedParseException('The RSS feed has no channel.');
     }
     final title = _childText(channel, 'title') ?? sourceUrl.host;
     final image = _rssImage(channel, sourceUrl);
-    final channelItems = channel.children.whereType<XmlElement>().where(
-      _isRssItem,
-    );
+    final channelItems = channel.childElements.where(_isRssItem);
     final items = identical(root, channel)
         ? channelItems
-        : channelItems.followedBy(
-            root.children.whereType<XmlElement>().where(_isRssItem),
-          );
+        : channelItems.followedBy(root.childElements.where(_isRssItem));
     final episodes = <ParsedEpisode>[];
     final articles = <ParsedArticle>[];
     for (final item in items.take(5000)) {
-      final enclosure = _audioEnclosure(item, sourceUrl);
+      final enclosure = _audioEnclosure(
+        item.childElements.where((element) {
+          final name = element.name.local.toLowerCase();
+          return name == 'enclosure' || name == 'content';
+        }),
+        sourceUrl,
+      );
       if (enclosure != null) {
         episodes.add(_rssEpisode(item, sourceUrl, image, enclosure));
       }
@@ -66,10 +67,11 @@ final class FeedParser {
       kind: kind,
       title: title,
       description: _plainText(_childText(channel, 'description')),
-      siteUrl: _uri(_childText(channel, 'link'), sourceUrl),
+      siteUrl: _childUri(channel, 'link', sourceUrl),
       imageUrl: image,
       author:
           _childText(channel, 'author') ??
+          _childText(channel, 'itunes:author') ??
           _childText(channel, 'managingEditor'),
       episodes: episodes,
       articles: articles,
@@ -78,20 +80,19 @@ final class FeedParser {
   }
 
   Uri? _chapterLink(XmlElement item, Uri sourceUrl) {
-    final chapters = _qualifiedChild(item, 'podcast:chapters');
+    final chapters = _child(item, 'podcast:chapters');
     return _xmlUri(chapters, chapters?.getAttribute('url'), sourceUrl);
   }
 
   List<ParsedTranscript> _transcripts(XmlElement item, Uri sourceUrl) => [
-    for (final element in item.children.whereType<XmlElement>())
-      if (_isQualified(element, 'podcast:transcript'))
-        if (_xmlUri(element, element.getAttribute('url'), sourceUrl)
-            case final url?)
-          ParsedTranscript(
-            url: url,
-            mimeType: element.getAttribute('type'),
-            language: element.getAttribute('language')?.trim(),
-          ),
+    for (final element in _children(item, 'podcast:transcript'))
+      if (_xmlUri(element, element.getAttribute('url'), sourceUrl)
+          case final url?)
+        ParsedTranscript(
+          url: url,
+          mimeType: element.getAttribute('type'),
+          language: element.getAttribute('language')?.trim(),
+        ),
   ];
 
   ParsedEpisode _rssEpisode(
@@ -102,20 +103,23 @@ final class FeedParser {
   ) {
     return ParsedEpisode(
       guid: _childText(item, 'guid'),
-      title: _childText(item, 'title') ?? 'Untitled episode',
+      title:
+          _childText(item, 'title') ??
+          _childText(item, 'itunes:title') ??
+          'Untitled episode',
       description:
-          _qualifiedText(item, 'content:encoded') ??
+          _childText(item, 'content:encoded') ??
           _childText(item, 'description'),
       enclosureUrl: enclosure.url,
-      webpageUrl: _uri(_childText(item, 'link'), sourceUrl),
+      webpageUrl: _childUri(item, 'link', sourceUrl),
       mimeType: enclosure.type,
       imageUrl: _itemImage(item, sourceUrl) ?? feedImage,
       publishedAt: _date(
         _childText(item, 'pubDate') ?? _childText(item, 'published'),
       ),
-      duration: _duration(_qualifiedText(item, 'itunes:duration')),
+      duration: _duration(_childText(item, 'itunes:duration')),
       fileSize: enclosure.length,
-      explicit: _explicit(_qualifiedText(item, 'itunes:explicit')),
+      explicit: _explicit(_childText(item, 'itunes:explicit')),
       chaptersUrl: _chapterLink(item, sourceUrl),
       transcripts: _transcripts(item, sourceUrl),
     );
@@ -123,18 +127,23 @@ final class FeedParser {
 
   ParsedArticle _rssArticle(XmlElement item, Uri sourceUrl) {
     final content =
-        _qualifiedText(item, 'content:encoded') ??
-        _childText(item, 'description');
+        _childText(item, 'content:encoded') ?? _childText(item, 'description');
     return ParsedArticle(
       guid: _childText(item, 'guid'),
-      title: _childText(item, 'title') ?? 'Untitled article',
-      author: _childText(item, 'author') ?? _qualifiedText(item, 'dc:creator'),
+      title:
+          _childText(item, 'title') ??
+          _childText(item, 'itunes:title') ??
+          'Untitled article',
+      author:
+          _childText(item, 'author') ??
+          _childText(item, 'itunes:author') ??
+          _childText(item, 'dc:creator'),
       summary: _plainText(_childText(item, 'description')),
       contentHtml: content,
-      canonicalUrl: _uri(_childText(item, 'link'), sourceUrl),
+      canonicalUrl: _childUri(item, 'link', sourceUrl),
       imageUrl: _itemImage(item, sourceUrl),
       publishedAt: _date(
-        _childText(item, 'pubDate') ?? _qualifiedText(item, 'dc:date'),
+        _childText(item, 'pubDate') ?? _childText(item, 'dc:date'),
       ),
     );
   }
@@ -142,36 +151,15 @@ final class FeedParser {
   ParsedFeed _parseAtom(XmlElement root, Uri sourceUrl, FeedKind? kind) {
     final episodes = <ParsedEpisode>[];
     final articles = <ParsedArticle>[];
-    final logo = _qualifiedChild(root, 'logo') ?? _qualifiedChild(root, 'icon');
-    final feedImage = _xmlUri(logo, logo?.innerText, sourceUrl);
-    for (final entry
-        in root.children
-            .whereType<XmlElement>()
-            .where((element) => element.name.local.toLowerCase() == 'entry')
-            .take(5000)) {
-      final enclosureElement = entry.children
-          .whereType<XmlElement>()
-          .firstWhere(
-            (element) =>
-                element.name.local.toLowerCase() == 'link' &&
-                element.getAttribute('rel')?.toLowerCase() == 'enclosure' &&
-                _isAudioType(
-                  element.getAttribute('type'),
-                  element.getAttribute('href'),
-                ),
-            orElse: () => XmlElement(const XmlName.parts('missing')),
-          );
-      final enclosureUrl = _xmlUri(
-        enclosureElement,
-        enclosureElement.getAttribute('href'),
-        sourceUrl,
-      );
-      final alternate = entry.children.whereType<XmlElement>().firstWhere(
-        (element) =>
-            element.name.local.toLowerCase() == 'link' &&
-            (element.getAttribute('rel') == null ||
-                element.getAttribute('rel')?.toLowerCase() == 'alternate'),
-        orElse: () => XmlElement(const XmlName.parts('missing')),
+    final feedImage =
+        _childUri(root, 'logo', sourceUrl) ??
+        _childUri(root, 'icon', sourceUrl);
+    for (final entry in _children(root, 'entry').take(5000)) {
+      final enclosure = _audioEnclosure(_atomEnclosures(entry), sourceUrl);
+      final alternate = _atomAlternate(entry, sourceUrl);
+      final id = _childText(entry, 'id');
+      final published = _date(
+        _childText(entry, 'published') ?? _childText(entry, 'updated'),
       );
       final summary =
           _atomHtml(entry, 'summary') ??
@@ -179,25 +167,19 @@ final class FeedParser {
       final content = _atomHtml(entry, 'content') ?? summary;
       final title = _plainText(_atomHtml(entry, 'title'));
       final entryImage = _atomEntryImage(entry, sourceUrl);
-      if (enclosureUrl != null) {
+      if (enclosure != null) {
         episodes.add(
           ParsedEpisode(
-            guid: _childText(entry, 'id'),
+            guid: id,
             title: title ?? 'Untitled episode',
             description: content,
-            enclosureUrl: enclosureUrl,
-            webpageUrl: _xmlUri(
-              alternate,
-              alternate.getAttribute('href'),
-              sourceUrl,
-            ),
-            mimeType: enclosureElement.getAttribute('type'),
+            enclosureUrl: enclosure.url,
+            webpageUrl: alternate,
+            mimeType: enclosure.type,
             imageUrl: entryImage ?? feedImage,
-            publishedAt: _date(
-              _childText(entry, 'published') ?? _childText(entry, 'updated'),
-            ),
+            publishedAt: published,
             duration: null,
-            fileSize: _positiveInt(enclosureElement.getAttribute('length')),
+            fileSize: enclosure.length,
             explicit: false,
             chaptersUrl: _chapterLink(entry, sourceUrl),
             transcripts: _transcripts(entry, sourceUrl),
@@ -206,41 +188,24 @@ final class FeedParser {
       }
       articles.add(
         ParsedArticle(
-          guid: _childText(entry, 'id'),
+          guid: id,
           title: title ?? 'Untitled article',
-          author: _descendant(entry, 'author') == null
-              ? null
-              : _childText(_descendant(entry, 'author')!, 'name'),
+          author: _childText(_child(entry, 'author'), 'name'),
           summary: _plainText(summary),
           contentHtml: content,
-          canonicalUrl: _xmlUri(
-            alternate,
-            alternate.getAttribute('href'),
-            sourceUrl,
-          ),
+          canonicalUrl: alternate,
           imageUrl: entryImage,
-          publishedAt: _date(
-            _childText(entry, 'published') ?? _childText(entry, 'updated'),
-          ),
+          publishedAt: published,
         ),
       );
     }
-    final alternate = root.children.whereType<XmlElement>().firstWhere(
-      (element) =>
-          element.name.local.toLowerCase() == 'link' &&
-          (element.getAttribute('rel') == null ||
-              element.getAttribute('rel')?.toLowerCase() == 'alternate'),
-      orElse: () => XmlElement(const XmlName.parts('missing')),
-    );
     return _exclusiveFeed(
       kind: kind,
       title: _plainText(_atomHtml(root, 'title')) ?? sourceUrl.host,
       description: _plainText(_atomHtml(root, 'subtitle')),
-      siteUrl: _xmlUri(alternate, alternate.getAttribute('href'), sourceUrl),
+      siteUrl: _atomAlternate(root, sourceUrl),
       imageUrl: feedImage,
-      author: _descendant(root, 'author') == null
-          ? null
-          : _childText(_descendant(root, 'author')!, 'name'),
+      author: _childText(_child(root, 'author'), 'name'),
       episodes: episodes,
       articles: articles,
       hasPodcastMetadata: _hasPodcastMetadata(root),
@@ -250,7 +215,8 @@ final class FeedParser {
   ParsedFeed _parseJson(String source, Uri sourceUrl, FeedKind? kind) {
     try {
       final data = (jsonDecode(source) as Map).cast<String, Object?>();
-      if (data['items'] is! List ||
+      final items = data['items'];
+      if (items is! List ||
           !const {
             'https://jsonfeed.org/version/1',
             'https://jsonfeed.org/version/1.1',
@@ -261,46 +227,51 @@ final class FeedParser {
       }
       final episodes = <ParsedEpisode>[];
       final articles = <ParsedArticle>[];
-      for (final raw in (data['items'] as List? ?? const []).take(5000)) {
+      final icon = resolveWebUri(
+        data['icon'] as String? ?? data['favicon'] as String?,
+        sourceUrl,
+      );
+      for (final raw in items.take(5000)) {
         try {
           if (raw is! Map) continue;
           final item = raw.cast<String, Object?>();
-          final attachments = (item['attachments'] as List? ?? const [])
+          final audio = (item['attachments'] as List? ?? const [])
               .whereType<Map>()
-              .map((raw) => raw.cast<String, Object?>())
-              .toList();
-          final audio = attachments.firstWhere(
-            (attachment) => _isAudioType(
-              attachment['mime_type'] as String?,
-              attachment['url'] as String?,
-            ),
-            orElse: () => const {},
+              .where(
+                (attachment) => _isAudioType(
+                  attachment['mime_type'] as String?,
+                  attachment['url'] as String?,
+                ),
+              )
+              .firstOrNull;
+          final audioUrl = resolveWebUri(audio?['url'] as String?, sourceUrl);
+          final id = item['id']?.toString();
+          final title = item['title'] as String?;
+          final summary = item['summary'] as String?;
+          final url = resolveWebUri(
+            item['url'] as String? ?? item['external_url'] as String?,
+            sourceUrl,
           );
-          final audioUrl = _uri(audio['url'] as String?, sourceUrl);
+          final image = resolveWebUri(
+            item['image'] as String? ?? item['banner_image'] as String?,
+            sourceUrl,
+          );
+          final published = _date(item['date_published'] as String?);
           final html = (item['content_html'] as String?)?.trim();
           final content = html?.isNotEmpty == true
               ? html
               : _escapedText(item['content_text'] as String?);
-          if (audioUrl != null) {
+          if (audio != null && audioUrl != null) {
             episodes.add(
               ParsedEpisode(
-                guid: item['id']?.toString(),
-                title: item['title'] as String? ?? 'Untitled episode',
-                description:
-                    content ?? _escapedText(item['summary'] as String?),
+                guid: id,
+                title: title ?? 'Untitled episode',
+                description: content ?? _escapedText(summary),
                 enclosureUrl: audioUrl,
-                webpageUrl: _uri(
-                  item['url'] as String? ?? item['external_url'] as String?,
-                  sourceUrl,
-                ),
+                webpageUrl: url,
                 mimeType: audio['mime_type'] as String?,
-                imageUrl: _uri(
-                  item['image'] as String? ??
-                      item['banner_image'] as String? ??
-                      data['icon'] as String?,
-                  sourceUrl,
-                ),
-                publishedAt: _date(item['date_published'] as String?),
+                imageUrl: image ?? icon,
+                publishedAt: published,
                 duration: _jsonDuration(audio['duration_in_seconds']),
                 fileSize: _positiveNumber(audio['size_in_bytes']),
                 explicit: false,
@@ -311,20 +282,14 @@ final class FeedParser {
           }
           articles.add(
             ParsedArticle(
-              guid: item['id']?.toString(),
-              title: item['title'] as String? ?? 'Untitled article',
+              guid: id,
+              title: title ?? 'Untitled article',
               author: _jsonAuthor(item),
-              summary: item['summary'] as String?,
+              summary: summary,
               contentHtml: content,
-              canonicalUrl: _uri(
-                item['url'] as String? ?? item['external_url'] as String?,
-                sourceUrl,
-              ),
-              imageUrl: _uri(
-                item['image'] as String? ?? item['banner_image'] as String?,
-                sourceUrl,
-              ),
-              publishedAt: _date(item['date_published'] as String?),
+              canonicalUrl: url,
+              imageUrl: image,
+              publishedAt: published,
             ),
           );
         } on Object {
@@ -335,11 +300,8 @@ final class FeedParser {
         kind: kind,
         title: data['title'] as String? ?? sourceUrl.host,
         description: _plainText(data['description'] as String?),
-        siteUrl: _uri(data['home_page_url'] as String?, sourceUrl),
-        imageUrl: _uri(
-          data['icon'] as String? ?? data['favicon'] as String?,
-          sourceUrl,
-        ),
+        siteUrl: resolveWebUri(data['home_page_url'] as String?, sourceUrl),
+        imageUrl: icon,
         author: _jsonAuthor(data),
         episodes: episodes,
         articles: articles,
@@ -365,15 +327,26 @@ final class FeedParser {
   bool _isRssItem(XmlElement element) =>
       element.name.local.toLowerCase() == 'item';
 
-  String? _atomHtml(XmlElement parent, String localName) {
-    XmlElement? element;
-    final lower = localName.toLowerCase();
-    for (final child in parent.children.whereType<XmlElement>()) {
-      if (child.name.local.toLowerCase() == lower) {
-        element = child;
-        break;
-      }
+  Uri? _atomAlternate(XmlElement parent, Uri sourceUrl) {
+    for (final link in _children(parent, 'link')) {
+      final rel = link.getAttribute('rel')?.trim().toLowerCase();
+      if (rel != null && rel != 'alternate') continue;
+      final url = _xmlUri(link, link.getAttribute('href'), sourceUrl);
+      if (url != null) return url;
     }
+    return null;
+  }
+
+  Iterable<XmlElement> _atomEnclosures(XmlElement entry) =>
+      _children(entry, 'link').where(
+        (link) => (link.getAttribute('rel') ?? '')
+            .toLowerCase()
+            .split(RegExp(r'\s+'))
+            .contains('enclosure'),
+      );
+
+  String? _atomHtml(XmlElement parent, String localName) {
+    final element = _child(parent, localName);
     if (element == null) return null;
 
     final type = (element.getAttribute('type') ?? 'text').trim().toLowerCase();
@@ -385,11 +358,7 @@ final class FeedParser {
       return value.isEmpty ? null : value;
     }
     if (type == 'xhtml' || type == 'application/xhtml+xml') {
-      XmlElement? wrapper;
-      for (final child in element.children.whereType<XmlElement>()) {
-        wrapper = child;
-        break;
-      }
+      final wrapper = element.childElements.firstOrNull;
       if (wrapper == null || wrapper.name.local.toLowerCase() != 'div') {
         return null;
       }
@@ -407,24 +376,20 @@ final class FeedParser {
     return const HtmlEscape(HtmlEscapeMode.element).convert(value);
   }
 
-  _Enclosure? _audioEnclosure(XmlElement item, Uri sourceUrl) {
-    for (final element in item.children.whereType<XmlElement>()) {
-      final local = element.name.local.toLowerCase();
-      if (local != 'enclosure' && local != 'content') continue;
-      final url = element.getAttribute('url');
+  _Enclosure? _audioEnclosure(Iterable<XmlElement> elements, Uri sourceUrl) {
+    for (final element in elements) {
+      final url = element.getAttribute('url') ?? element.getAttribute('href');
       final medium = element.getAttribute('medium')?.trim().toLowerCase();
       if (medium == 'video' || medium == 'image') continue;
       final type = element.getAttribute('type') ?? medium;
       if (!_isAudioType(type, url)) continue;
-      final parsed = _uri(url, sourceUrl);
+      final parsed = _xmlUri(element, url, sourceUrl);
       if (parsed != null) {
         return _Enclosure(
           parsed,
           type,
           _positiveInt(
-            element.getAttribute('length') ??
-                element.getAttribute('fileSize') ??
-                '',
+            element.getAttribute('length') ?? element.getAttribute('fileSize'),
           ),
         );
       }
@@ -454,16 +419,9 @@ final class FeedParser {
   }
 
   Uri? _rssImage(XmlElement channel, Uri sourceUrl) {
-    final itunesImage = _qualifiedChild(
-      channel,
-      'itunes:image',
-    )?.getAttribute('href');
-    if (itunesImage != null) return _uri(itunesImage, sourceUrl);
-    final image = channel.children.whereType<XmlElement>().firstWhere(
-      (element) => element.name.local.toLowerCase() == 'image',
-      orElse: () => XmlElement(const XmlName.parts('missing')),
-    );
-    return _uri(_childText(image, 'url'), sourceUrl);
+    final itunesImage = _child(channel, 'itunes:image');
+    return _xmlUri(itunesImage, itunesImage?.getAttribute('href'), sourceUrl) ??
+        _childUri(_child(channel, 'image'), 'url', sourceUrl);
   }
 
   Uri? _itemImage(XmlElement item, Uri sourceUrl) {
@@ -491,7 +449,7 @@ final class FeedParser {
       final url = _xmlUri(content, raw, sourceUrl);
       if (url != null) return url;
     }
-    for (final enclosure in item.children.whereType<XmlElement>()) {
+    for (final enclosure in item.childElements) {
       if (enclosure.name.local.toLowerCase() != 'enclosure') continue;
       final raw = enclosure.getAttribute('url');
       if (!_isImageType(type: enclosure.getAttribute('type'), url: raw)) {
@@ -506,13 +464,7 @@ final class FeedParser {
   Uri? _atomEntryImage(XmlElement entry, Uri sourceUrl) {
     final mediaImage = _itemImage(entry, sourceUrl);
     if (mediaImage != null) return mediaImage;
-    for (final link in entry.children.whereType<XmlElement>()) {
-      if (link.name.local.toLowerCase() != 'link') continue;
-      final relationships = (link.getAttribute('rel') ?? '')
-          .trim()
-          .toLowerCase()
-          .split(RegExp(r'\s+'));
-      if (!relationships.contains('enclosure')) continue;
+    for (final link in _atomEnclosures(entry)) {
       final raw = link.getAttribute('href');
       if (!_isImageType(type: link.getAttribute('type'), url: raw)) continue;
       final url = _xmlUri(link, raw, sourceUrl);
@@ -577,21 +529,32 @@ final class FeedParser {
     });
   }
 
-  String? _childText(XmlElement parent, String localName) {
-    final lower = localName.toLowerCase();
-    for (final child in parent.children.whereType<XmlElement>()) {
-      if (child.name.local.toLowerCase() == lower) {
-        final value = child.innerText.trim();
-        return value.isEmpty ? null : value;
-      }
+  // Keep extension fields (e.g. media:content) out of the parent vocabulary.
+  Iterable<XmlElement> _children(XmlElement parent, String name) {
+    final lower = name.toLowerCase();
+    if (lower.contains(':')) {
+      return parent.childElements.where((child) => _isQualified(child, lower));
     }
-    return null;
+    return parent.childElements.where((child) {
+      if (child.name.local.toLowerCase() != lower) return false;
+      final namespace = child.name.namespaceUri;
+      return namespace == null
+          ? child.name.prefix == null
+          : namespace == parent.name.namespaceUri;
+    });
   }
 
-  String? _qualifiedText(XmlElement parent, String qualifiedName) {
-    final child = _qualifiedChild(parent, qualifiedName);
-    final value = child?.innerText.trim();
+  XmlElement? _child(XmlElement? parent, String name) =>
+      parent == null ? null : _children(parent, name).firstOrNull;
+
+  String? _childText(XmlElement? parent, String name) {
+    final value = _child(parent, name)?.innerText.trim();
     return value == null || value.isEmpty ? null : value;
+  }
+
+  Uri? _childUri(XmlElement? parent, String name, Uri sourceUrl) {
+    final child = _child(parent, name);
+    return _xmlUri(child, child?.innerText, sourceUrl);
   }
 
   String? _qualifiedDescendantText(XmlElement parent, String qualifiedName) {
@@ -599,14 +562,6 @@ final class FeedParser {
       if (!_isQualified(child, qualifiedName)) continue;
       final value = child.innerText.trim();
       return value.isEmpty ? null : value;
-    }
-    return null;
-  }
-
-  XmlElement? _qualifiedChild(XmlElement parent, String qualifiedName) {
-    final lower = qualifiedName.toLowerCase();
-    for (final child in parent.children.whereType<XmlElement>()) {
-      if (_isQualified(child, lower)) return child;
     }
     return null;
   }
@@ -657,14 +612,6 @@ final class FeedParser {
     return Duration(milliseconds: (raw * 1000).round());
   }
 
-  XmlElement? _descendant(XmlElement parent, String localName) {
-    final lower = localName.toLowerCase();
-    for (final child in parent.descendants.whereType<XmlElement>()) {
-      if (child.name.local.toLowerCase() == lower) return child;
-    }
-    return null;
-  }
-
   Uri? _xmlUri(XmlElement? element, String? raw, Uri documentUrl) {
     if (element == null || raw == null) return null;
     var base = documentUrl;
@@ -678,18 +625,7 @@ final class FeedParser {
       if (relative == null) return null;
       base = base.resolveUri(relative);
     }
-    return _uri(raw, base);
-  }
-
-  Uri? _uri(String? raw, Uri base) {
-    if (raw == null || raw.trim().isEmpty) return null;
-    try {
-      final resolved = base.resolve(raw.trim());
-      if (resolved.scheme == 'http') return resolved.replace(scheme: 'https');
-      return resolved.scheme == 'https' ? resolved : null;
-    } on FormatException {
-      return null;
-    }
+    return resolveWebUri(raw, base);
   }
 
   DateTime? _date(String? raw) {
