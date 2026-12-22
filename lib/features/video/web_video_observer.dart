@@ -64,12 +64,6 @@ String webVideoObserverScript(int observerToken) =>
     '''
 (() => {
   const observerToken = $observerToken;
-  if (window.__trickleVideoObserverToken === observerToken) {
-    if (typeof window.__trickleVideoReportState === 'function') {
-      window.__trickleVideoReportState();
-    }
-    return;
-  }
   if (typeof window.__trickleVideoObserverCleanup === 'function') {
     window.__trickleVideoObserverCleanup();
   }
@@ -126,21 +120,20 @@ String webVideoObserverScript(int observerToken) =>
   };
   const reportState = (buffering = false, force = false) => {
     const video = selectVideo();
-    if (!video) return;
+    if (!video || video.error) return;
     const details = playbackDetails(video, buffering);
     const signature = details.playing + ':' + details.buffering;
     if (!force && signature === lastPlaybackSignature) return;
     lastPlaybackSignature = signature;
     send('video-state', details);
   };
-  window.__trickleVideoReportState = reportState;
 
   const observe = (video) => {
     if (video.__trickleObservedToken === observerToken) return;
     video.__trickleObservedToken = observerToken;
     video.setAttribute('playsinline', '');
     video.setAttribute('webkit-playsinline', '');
-    let inPictureInPicture = false;
+    let inPictureInPicture = mode(video) === 'picture-in-picture';
 
     const listen = (event, callback) => {
       video.addEventListener(event, callback);
@@ -178,6 +171,10 @@ String webVideoObserverScript(int observerToken) =>
     listen('error', () => {
       if (selectVideo() === video) send('video-error');
     });
+    if (video.error && selectVideo() === video) {
+      send('video-error');
+      return;
+    }
     reportState();
   };
   const command = (video, action, controlRevision) => {

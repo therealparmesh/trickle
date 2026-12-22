@@ -9,6 +9,7 @@ import '../../core/serial_operations.dart';
 import '../../services/opml_service.dart';
 import '../links.dart';
 import '../widgets/common.dart';
+import '../widgets/design_system.dart';
 
 enum _SettingsAction {
   refresh,
@@ -65,7 +66,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                     onRetry: _reloadSettings,
                   ),
                 const SectionHeader('Playback', horizontalPadding: 0),
-                AppCard(
+                SignalPanel(
                   accent: AppConstants.cyan,
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -110,7 +111,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                   ),
                 ),
                 const SectionHeader('Feeds', horizontalPadding: 0),
-                AppCard(
+                SignalPanel(
                   accent: AppConstants.magenta,
                   child: Column(
                     children: [
@@ -168,7 +169,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                   ),
                 ),
                 const SectionHeader('Import and export', horizontalPadding: 0),
-                AppCard(
+                SignalPanel(
                   accent: AppConstants.acid,
                   child: Column(
                     children: [
@@ -223,7 +224,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                   ),
                 ),
                 const SectionHeader('Privacy', horizontalPadding: 0),
-                const AppCard(
+                const SignalPanel(
                   accent: AppConstants.magenta,
                   child: Text(
                     'Your library stays on this device. Searches in Apple Podcasts go to Apple. Opening a web page connects to the publisher.',
@@ -234,7 +235,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                   ),
                 ),
                 const SizedBox(height: AppSpacing.md),
-                AppCard(
+                SignalPanel(
                   onTap: () => showLicensePage(
                     context: context,
                     applicationName: 'trickle',

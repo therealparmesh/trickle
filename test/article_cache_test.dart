@@ -449,6 +449,9 @@ void main() {
     await db.customStatement('DROP TRIGGER invalidate_article_file');
     await db.customStatement('DROP TRIGGER invalidate_feed_files');
     await db.customStatement('DROP TABLE article_cache_files');
+    await db.customStatement(
+      'ALTER TABLE articles DROP COLUMN source_created_at',
+    );
     await db.customStatement('PRAGMA user_version = 16');
     await db.close();
     db = AppDatabase.forTesting(NativeDatabase(dbFile));

@@ -37,6 +37,26 @@ void main() {
     },
   );
 
+  testWidgets('state events resume after the video page reloads itself', (
+    tester,
+  ) async {
+    await _withVideo(tester, (_, platform) async {
+      final web = platform.controller;
+      web.emit('video-state', playing: true);
+      web.emit('video-state');
+      await tester.pump();
+      expect(find.byTooltip('Play video'), findsOneWidget);
+
+      // A new document installs a fresh observer whose revisions restart.
+      web._navigation.finished(web._url);
+      web._revision = 0;
+      await tester.pump();
+      web.emit('video-state', playing: true);
+      await tester.pump();
+      expect(find.text('Playing'), findsOneWidget);
+    });
+  });
+
   testWidgets('a late play event cannot keep inline video playing offscreen', (
     tester,
   ) async {
@@ -172,6 +192,60 @@ void main() {
       }
     });
   });
+
+  testWidgets(
+    'iOS HTTP load errors fall back, ready subresource errors are ignored, and WebContent crashes show error',
+    (tester) async {
+      await _withVideo(tester, (_, platform) async {
+        platform.openYouTube('dQw4w9WgXcQ');
+        await tester.pump();
+        await tester.pump();
+        final web = platform.controller;
+        expect(web.loadedUris, [
+          Uri.parse('https://www.yout-ube.com/watch?v=dQw4w9WgXcQ'),
+        ]);
+
+        // WKWebView reports HTTP >= 400 with null request and response URI.
+        web._navigation.httpError(
+          const HttpResponseError(
+            response: WebResourceResponse(uri: null, statusCode: 500),
+          ),
+        );
+        await tester.pump();
+        await tester.pump();
+        expect(web.loadedUris, [
+          Uri.parse('https://www.yout-ube.com/watch?v=dQw4w9WgXcQ'),
+          Uri.parse('https://www.youtube.com/watch?v=dQw4w9WgXcQ'),
+        ]);
+
+        // Once playback is ready, an unattributed iOS subresource 4xx must not
+        // interrupt playback.
+        web.emit('video-state', playing: true);
+        await tester.pump();
+        expect(find.text('Playing'), findsOneWidget);
+        web._navigation.httpError(
+          const HttpResponseError(
+            response: WebResourceResponse(uri: null, statusCode: 404),
+          ),
+        );
+        await tester.pump();
+        expect(find.text('Playing'), findsOneWidget);
+        expect(find.byTooltip('Try video again'), findsNothing);
+
+        // A WKWebView content process crash has url: null but must still fail.
+        web._navigation.webResourceError(
+          const WebResourceError(
+            errorCode: 1,
+            description: 'WebContent process terminated',
+            errorType: WebResourceErrorType.webContentProcessTerminated,
+            isForMainFrame: true,
+          ),
+        );
+        await tester.pump();
+        expect(find.byTooltip('Try video again'), findsOneWidget);
+      });
+    },
+  );
 }
 
 Future<void> _withVideo(
@@ -210,6 +284,17 @@ Future<void> _withVideo(
       );
       session.minimize();
     };
+    web.openYouTube = (id) {
+      final source = Uri.parse('https://www.youtube.com/watch?v=$id');
+      session.open(
+        intentRevision: harness.handler.beginWebVideoPlayback(),
+        articleId: 'video',
+        title: 'Video',
+        sourceUri: source,
+        playbackUri: source,
+      );
+      session.minimize();
+    };
     web.openVideo('video.mp4');
     await tester.pump();
     await tester.pump();
@@ -236,6 +321,7 @@ final class _UnavailableAudioService extends NoOpAudioService {
 final class _WebPlatform extends WebViewPlatform {
   late _WebController controller;
   late void Function(String) openVideo;
+  late void Function(String) openYouTube;
 
   @override
   PlatformWebViewController createPlatformWebViewController(
@@ -266,6 +352,7 @@ final class _WebController extends PlatformWebViewController {
   int _revision = 0;
   int? resumeRevision;
   final commands = <String>[];
+  final loadedUris = <Uri>[];
 
   @override
   Future<void> setJavaScriptMode(JavaScriptMode mode) async {}
@@ -290,6 +377,14 @@ final class _WebController extends PlatformWebViewController {
     if (baseUrl == null) return;
     _url = baseUrl;
     loadedPath = Uri.parse(baseUrl).path;
+    _navigation.finished(_url);
+  }
+
+  @override
+  Future<void> loadRequest(LoadRequestParams params) async {
+    loadedUris.add(params.uri);
+    _url = params.uri.toString();
+    loadedPath = params.uri.path;
     _navigation.finished(_url);
   }
 
@@ -334,6 +429,8 @@ final class _WebNavigation extends PlatformNavigationDelegate {
   _WebNavigation(super.params) : super.implementation();
 
   late PageEventCallback finished;
+  late HttpResponseErrorCallback httpError;
+  late WebResourceErrorCallback webResourceError;
 
   @override
   Future<void> setOnPageFinished(PageEventCallback callback) async {
@@ -346,13 +443,17 @@ final class _WebNavigation extends PlatformNavigationDelegate {
   ) async {}
 
   @override
-  Future<void> setOnHttpError(HttpResponseErrorCallback callback) async {}
+  Future<void> setOnHttpError(HttpResponseErrorCallback callback) async {
+    httpError = callback;
+  }
 
   @override
   Future<void> setOnProgress(ProgressCallback callback) async {}
 
   @override
-  Future<void> setOnWebResourceError(WebResourceErrorCallback callback) async {}
+  Future<void> setOnWebResourceError(WebResourceErrorCallback callback) async {
+    webResourceError = callback;
+  }
 }
 
 final class _WebWidget extends PlatformWebViewWidget {

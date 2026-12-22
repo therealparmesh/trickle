@@ -109,7 +109,7 @@ Use the Picture in Picture button on a supported device to keep video and audio 
 
 Paste an `npub`, `nprofile`, or `nostr:` profile address into Add feed. trickle reads verified root posts from a small finite set of secure relays. Replies and reposts are omitted so the feed stays focused on the profile's own posts.
 
-Posts can contain text, Markdown articles, content warnings, images, audio, and direct video. For posts with a content warning, lists and search results show the warning instead of a preview. Open the post and tap **Show content** to read it. Audio uses the native player and saves progress. Relay and media availability remain controlled by their respective operators; retry the feed or attachment if one is temporarily unavailable.
+Posts can contain text, Markdown articles, content warnings, images, audio, and direct video. An edited article keeps its original publication date. For posts with a content warning, lists and search results show the warning instead of a preview. Open the post and tap **Show content** to read it. Audio uses the native player and saves progress. Relay and media availability remain controlled by their respective operators; retry the feed or attachment if one is temporarily unavailable.
 
 ### Background refresh or downloads
 

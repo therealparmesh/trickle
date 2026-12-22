@@ -33,15 +33,15 @@ final class NostrEvent {
     return null;
   }
 
-  bool get isReply => tags.any(
-    (tag) =>
-        tag.isNotEmpty &&
-        (tag.first == 'e' || tag.first == 'a') &&
-        (tag.length < 4 ||
-            tag[3].isEmpty ||
-            tag[3] == 'root' ||
-            tag[3] == 'reply'),
-  );
+  /// Replies carry a `root` or `reply` marker. Only kind 1 notes still use the
+  /// deprecated positional form, where any unmarked `e` tag means a reply.
+  bool get isReply => tags.any((tag) {
+    if (tag.isEmpty || (tag.first != 'e' && tag.first != 'a')) return false;
+    final marker = tag.length < 4 ? '' : tag[3];
+    return marker == 'root' ||
+        marker == 'reply' ||
+        (kind == 1 && tag.first == 'e' && marker.isEmpty);
+  });
 
   String? get address {
     if (kind < 30000 || kind >= 40000) return null;
@@ -84,6 +84,7 @@ final class NostrPostData {
     required this.contentWarning,
     required this.mediaKind,
     required this.publishedAt,
+    required this.createdAt,
     required this.attachments,
   });
 
@@ -95,7 +96,12 @@ final class NostrPostData {
   final ArticleContentFormat contentFormat;
   final String? contentWarning;
   final ArticleMediaKind mediaKind;
+
+  /// The author's original publication time, which stays fixed across edits.
   final DateTime publishedAt;
+
+  /// The signed time of this version, used to order edits and deletions.
+  final DateTime createdAt;
   final List<NostrAttachmentData> attachments;
 }
 
@@ -213,12 +219,11 @@ bool isNostrPostDeleted(
   Map<String, DateTime> deletions, {
   required String? eventId,
   required String? address,
-  required DateTime? publishedAt,
+  required DateTime? createdAt,
 }) {
   if (eventId != null && deletions.containsKey('e:$eventId')) return true;
   final cutoff = address == null ? null : deletions['a:$address'];
-  return cutoff != null &&
-      (publishedAt == null || !publishedAt.isAfter(cutoff));
+  return cutoff != null && (createdAt == null || !createdAt.isAfter(cutoff));
 }
 
 NostrEvent? _verifiedEvent(Map<String, Object?> json, String expectedKey) {
@@ -322,9 +327,22 @@ NostrPostData _post(NostrEvent event) {
         : ArticleContentFormat.plainText,
     contentWarning: warning,
     mediaKind: _mediaKind(attachments),
-    publishedAt: event.createdAt,
+    publishedAt: _originalPublishedAt(event),
+    createdAt: event.createdAt,
     attachments: attachments,
   );
+}
+
+/// Editable posts keep their first `published_at` time. A later or oversized
+/// value cannot move a post ahead of the version that carries it.
+DateTime _originalPublishedAt(NostrEvent event) {
+  if (event.address == null) return event.createdAt;
+  final seconds = int.tryParse(event.firstTag('published_at') ?? '');
+  final createdSeconds = event.createdAt.millisecondsSinceEpoch ~/ 1000;
+  if (seconds == null || seconds < 0 || seconds >= createdSeconds) {
+    return event.createdAt;
+  }
+  return DateTime.fromMillisecondsSinceEpoch(seconds * 1000, isUtc: true);
 }
 
 ArticleMediaKind _mediaKind(List<NostrAttachmentData> attachments) {

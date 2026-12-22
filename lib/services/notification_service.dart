@@ -73,7 +73,6 @@ final class NotificationService {
         ),
         iOS: DarwinNotificationDetails(),
       ),
-      payload: 'home',
     );
   }
 }

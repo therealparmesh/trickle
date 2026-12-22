@@ -1,6 +1,8 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:audio_service_platform_interface/audio_service_platform_interface.dart';
+import 'package:audio_service_platform_interface/no_op_audio_service.dart';
 import 'package:dio/dio.dart' hide ProgressCallback;
 import 'package:drift/drift.dart' hide isNotNull, isNull;
 import 'package:drift/native.dart';
@@ -17,10 +19,15 @@ import 'package:trickle/data/network/safe_network_client.dart';
 import 'package:trickle/data/repositories/article_cache.dart';
 import 'package:trickle/data/repositories/article_repository.dart';
 import 'package:trickle/data/repositories/feed_repository.dart';
+import 'package:trickle/data/repositories/playback_source_resolver.dart';
+import 'package:trickle/data/repositories/settings_repository.dart';
 import 'package:trickle/data/security/private_feed_store.dart';
+import 'package:trickle/features/player/trickle_audio_handler.dart';
+import 'package:trickle/features/video/video_session.dart';
 import 'package:trickle/presentation/pages/article_page.dart';
 import 'package:trickle/presentation/pages/episode_page.dart';
 import 'package:trickle/presentation/widgets/article_content.dart';
+import 'package:trickle/presentation/widgets/article_image.dart';
 import 'package:trickle/presentation/widgets/content_tiles.dart';
 import 'package:webview_flutter_platform_interface/webview_flutter_platform_interface.dart';
 
@@ -371,6 +378,48 @@ void main() {
       expect(find.byKey(const ValueKey('article-webview')), findsOneWidget);
       expect(find.byTooltip('Reader view unavailable'), findsOneWidget);
       expect(adapter.requests, hasLength(1));
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump(const Duration(milliseconds: 1));
+    },
+  );
+
+  testWidgets(
+    'a private feed shows images in the offline copy of a public page',
+    (tester) async {
+      final article = await subscribe(tester, 'https://news.test/rss?sort=new');
+      expect((await database.feedById(article.feedId))!.isPrivate, isTrue);
+      await openArticle(tester, article.id);
+      await pumpUntilCondition(
+        tester,
+        () => web.created > 0 && web.controller._results.isNotEmpty,
+      );
+      web.controller.emitReader(
+        ok: true,
+        url: article.canonicalUrl!,
+        content:
+            '<p>${'Public story ' * 24}</p>'
+            '<img src="https://publisher.test/photo.jpg" alt="Photo">',
+      );
+      await pumpUntilCondition(tester, () => files.data.isNotEmpty);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump(const Duration(milliseconds: 1));
+
+      await openArticle(tester, article.id);
+      await pumpUntilCondition(
+        tester,
+        () => web.created == 2 && web.controller._results.isNotEmpty,
+      );
+      web.controller.emitError(
+        errorCode: -1009,
+        description: 'Offline',
+        errorType: WebResourceErrorType.connect,
+      );
+      await pumpUntil(tester, find.text('Offline copy'));
+      expect(
+        tester.widget<ArticleImage>(find.byType(ArticleImage)).allowed,
+        isTrue,
+      );
+      web.controller.emitReader(ok: false);
       await tester.pumpWidget(const SizedBox.shrink());
       await tester.pump(const Duration(milliseconds: 1));
     },
@@ -1152,6 +1201,8 @@ void main() {
       <a href="https://other.test/article#note">External</a><p id="note">Note</p>
       <ol start="10"><li>Outer<ul><li>Inner</li></ul></li></ol>
       <picture><source srcset="/small.jpg 1x, /large.jpg 2x"><img src="data:image/gif;base64,a" alt="Artwork"></picture>
+      <picture><source type="image/avif" srcset="/cover.avif"><source type="image/webp" srcset="/cover.webp"><img src="/cover.jpg" alt="Cover"></picture>
+      <picture><source type="image/avif" srcset="/only.avif"><img src="/only.jpg" alt="Only"></picture>
       <img srcset="/small.jpg 1x, /w_800,c_fill/photo.jpg 2x" alt="Photo">
       <img srcset="data:image/gif;base64,R0lGODlh 1x" src="/fallback.jpg">
       <img src="file:///private/key"><script>secret()</script><iframe>Tracking</iframe>
@@ -1166,6 +1217,9 @@ void main() {
       expect(result.html, contains('href="https://other.test/article#note"'));
       expect(result.html, contains('https://publisher.test/large.jpg'));
       expect(result.html, contains('https://publisher.test/fallback.jpg'));
+      expect(result.html, contains('https://publisher.test/cover.webp'));
+      expect(result.html, contains('https://publisher.test/only.jpg'));
+      expect(result.html, isNot(contains('.avif')));
       expect(
         result.html,
         contains('https://publisher.test/w_800,c_fill/photo.jpg'),
@@ -1307,6 +1361,112 @@ void main() {
       expect(tester.takeException(), isNull);
     },
   );
+
+  testWidgets(
+    're-opening a YouTube article expands its active mini-player without restarting',
+    (tester) async {
+      final audioPlatform = AudioServicePlatform.instance;
+      AudioServicePlatform.instance = _UnavailableAudioService();
+      addTearDown(() => AudioServicePlatform.instance = audioPlatform);
+      final article = await _seed(
+        database,
+        canonicalUrl: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ',
+      );
+      final audio = TrickleAudioHandler(
+        database: database,
+        settings: SettingsRepository(database),
+        sourceResolver: PlaybackSourceResolver(database, secrets, network),
+      );
+      final container = ProviderContainer(
+        overrides: [
+          databaseProvider.overrideWithValue(database),
+          articleRepositoryProvider.overrideWithValue(repository),
+          privateFeedStoreProvider.overrideWithValue(secrets),
+          feedRepositoryProvider.overrideWithValue(
+            FeedRepository(
+              database: database,
+              network: network,
+              privateFeeds: secrets,
+              articleCache: repository.cache,
+            ),
+          ),
+          audioHandlerProvider.overrideWithValue(audio),
+          remoteImagesProvider.overrideWith((_) => Stream.value(false)),
+        ],
+      );
+      try {
+        await tester.pumpWidget(
+          UncontrolledProviderScope(
+            container: container,
+            child: MaterialApp(
+              theme: TrickleTheme.dark,
+              home: Builder(
+                builder: (context) => Scaffold(
+                  body: FilledButton(
+                    onPressed: () => Navigator.of(context).push(
+                      MaterialPageRoute<void>(
+                        builder: (_) => ArticlePage(articleId: article.id),
+                      ),
+                    ),
+                    child: const Text('Open video item'),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+
+        await tester.tap(find.text('Open video item'));
+        await tester.pumpAndSettle();
+        await pumpUntilCondition(
+          tester,
+          () => container.read(videoSessionProvider) != null,
+        );
+        final first = container.read(videoSessionProvider)!;
+        expect(first.articleId, article.id);
+        expect(first.presentation, VideoPresentation.expanded);
+        expect(first.attachmentId, isNull);
+
+        container.read(videoSessionProvider.notifier).minimize();
+        await tester.pump();
+        expect(
+          container.read(videoSessionProvider)?.presentation,
+          VideoPresentation.minimized,
+        );
+
+        await tester.tap(find.byType(BackButton));
+        await tester.pumpAndSettle();
+        expect(find.byType(ArticlePage), findsNothing);
+
+        await tester.tap(find.text('Open video item'));
+        await tester.pumpAndSettle();
+        await pumpUntilCondition(
+          tester,
+          () =>
+              container.read(videoSessionProvider)?.presentation ==
+              VideoPresentation.expanded,
+        );
+
+        final reopened = container.read(videoSessionProvider)!;
+        expect(reopened.intentRevision, first.intentRevision);
+        expect(reopened.playbackUri, first.playbackUri);
+        expect(tester.takeException(), isNull);
+      } finally {
+        await tester.pumpWidget(const SizedBox.shrink());
+        container.dispose();
+        final disposal = audio.disposeHandler();
+        await tester.pump(const Duration(milliseconds: 1));
+        await disposal;
+      }
+    },
+  );
+}
+
+final class _UnavailableAudioService extends NoOpAudioService {
+  @override
+  Future<void> configure(ConfigureRequest request) async {
+    throw StateError('No native audio in this test');
+  }
 }
 
 List<String> _recordExternalLinks(WidgetTester tester) {

@@ -505,7 +505,7 @@ final class _BackupRestore {
           deletions,
           eventId: article.sourceEventId,
           address: article.sourceAddress,
-          publishedAt: article.publishedAt,
+          createdAt: article.sourceCreatedAt ?? article.publishedAt,
         );
   }
 
@@ -571,7 +571,6 @@ final class _BackupRestore {
         'automationApplied': json['automationApplied'] ?? false,
         'queueAutomationApplied': json['queueAutomationApplied'] ?? false,
       });
-      final enclosure = Uri.tryParse(episode.enclosureUrl);
       final actualFeedId = acceptedFeeds[episode.feedId];
       final missingMedia =
           feeds[actualFeedId]?.isPrivate == true &&
@@ -579,10 +578,7 @@ final class _BackupRestore {
       if (actualFeedId == null ||
           (feeds[actualFeedId]?.kind != FeedKind.podcast.index &&
               feeds[actualFeedId]?.protocol != FeedProtocol.nostr.index) ||
-          (!missingMedia &&
-              (enclosure?.scheme != 'https' ||
-                  enclosure!.host.isEmpty ||
-                  enclosure.userInfo.isNotEmpty))) {
+          (!missingMedia && _https(episode.enclosureUrl) == null)) {
         continue;
       }
       String? linkedAttachmentId;
@@ -634,7 +630,10 @@ final class _BackupRestore {
       if (!identities.containsKey(identity)) newEpisodes.add(actualEpisodeId);
       identities[identity] = actualEpisodeId;
       if (private && !missingMedia) {
-        await _saveMissingMedia(actualEpisodeId, enclosure!);
+        await _saveMissingMedia(
+          actualEpisodeId,
+          Uri.parse(episode.enclosureUrl),
+        );
       }
       final sanitized = episode.copyWith(
         id: actualEpisodeId,
@@ -644,11 +643,7 @@ final class _BackupRestore {
         webpageUrl: Value(private ? null : _https(episode.webpageUrl)),
         imageUrl: Value(_https(episode.imageUrl)),
         chaptersUrl: Value(_https(episode.chaptersUrl)),
-        fileSize: Value(
-          (episode.fileSize ?? 0) > 0 && episode.fileSize! <= 0x7FFFFFFFFFFFFFFF
-              ? episode.fileSize
-              : null,
-        ),
+        fileSize: Value((episode.fileSize ?? 0) > 0 ? episode.fileSize : null),
         durationMs: Value(
           (episode.durationMs ?? 0) > 0 &&
                   episode.durationMs! <= _maxMediaDurationMs
@@ -706,7 +701,7 @@ final class _BackupRestore {
     if (wasDeleted(feedId, article)) return null;
     final identities = await _articleIds(feedId);
     final identity = stableContentId(feedId, _articleIdentity(article));
-    final articleId = identities[identity] ??= identity;
+    final articleId = identities[identity] ?? identity;
     final id = stableContentId(
       articleId,
       '${attachment.position.clamp(0, 1000)}:$mediaUrl',
@@ -1083,6 +1078,10 @@ final class _BackupRestore {
     }
     for (final feedId in affected) {
       final articles = _database.articles;
+      final versionTime = coalesce([
+        articles.sourceCreatedAt,
+        articles.publishedAt,
+      ]);
       final matches = _database.selectOnly(table)
         ..addColumns([table.target])
         ..where(
@@ -1093,10 +1092,8 @@ final class _BackupRestore {
                   (table.target.equalsExp(
                         const Constant('a:') + articles.sourceAddress,
                       ) &
-                      (articles.publishedAt.isNull() |
-                          table.deletedAt.isBiggerOrEqual(
-                            articles.publishedAt,
-                          )))),
+                      (versionTime.isNull() |
+                          table.deletedAt.isBiggerOrEqual(versionTime)))),
         );
       final deleted = articles.feedId.equals(feedId) & existsQuery(matches);
       final ids =

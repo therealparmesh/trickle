@@ -468,6 +468,8 @@ class _ArticlePageState extends ConsumerState<ArticlePage> {
                     null,
                     cached!.requireValue!,
                     storageKey: 'offline:${article.id}:${feed.credentialRef}',
+                    // The copy came from the public page, like the live view.
+                    allowRemoteImages: true,
                     beforeContent: _retryCopy(
                       () => _loadWebArticle(initialUri),
                     ),
@@ -611,6 +613,7 @@ class _ArticlePageState extends ConsumerState<ArticlePage> {
     String html, {
     required String storageKey,
     Widget? beforeContent,
+    bool? allowRemoteImages,
   }) => _readerScrollView(
     storageKey: storageKey,
     title: article.title,
@@ -621,7 +624,9 @@ class _ArticlePageState extends ConsumerState<ArticlePage> {
     beforeContent: beforeContent,
     html: html,
     secret: secret,
-    allowRemoteImages: feed != null && (!feed.isPrivate || secret != null),
+    allowRemoteImages:
+        allowRemoteImages ??
+        (feed != null && (!feed.isPrivate || secret != null)),
   );
 
   Widget _readerScrollView({
@@ -1130,6 +1135,14 @@ class _ArticlePageState extends ConsumerState<ArticlePage> {
     _presentedVideoArticleId = article.id;
     WidgetsBinding.instance.addPostFrameCallback((_) async {
       if (!_isCurrentVideo(presentation)) return;
+      final active = ref.read(videoSessionProvider);
+      if (active != null &&
+          active.articleId == article.id &&
+          active.playbackUri == playbackUri &&
+          active.attachmentId == null) {
+        ref.read(videoSessionProvider.notifier).expand();
+        return;
+      }
       final handler = ref.read(audioHandlerProvider);
       final intent = handler.beginWebVideoPlayback();
       try {

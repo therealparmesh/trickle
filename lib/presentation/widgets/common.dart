@@ -1023,31 +1023,6 @@ final class AdaptiveTabBar extends StatelessWidget
   }
 }
 
-final class AppCard extends StatelessWidget {
-  const AppCard({
-    required this.child,
-    this.padding = const EdgeInsets.all(AppSpacing.lg),
-    this.onTap,
-    this.accent,
-    super.key,
-  });
-
-  final Widget child;
-  final EdgeInsetsGeometry padding;
-  final VoidCallback? onTap;
-  final Color? accent;
-
-  @override
-  Widget build(BuildContext context) {
-    return SignalPanel(
-      onTap: onTap,
-      padding: padding,
-      accent: accent,
-      child: child,
-    );
-  }
-}
-
 final class LibraryShortcut extends StatelessWidget {
   const LibraryShortcut({
     required this.icon,

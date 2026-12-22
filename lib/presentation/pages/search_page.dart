@@ -17,7 +17,7 @@ import '../widgets/common.dart';
 typedef _CatalogSubscriptionState = ({Feed? feed, bool resolving});
 
 final _publicCatalogSubscriptionsProvider =
-    Provider<({Map<String, Feed> feeds, bool loading})>((ref) {
+    Provider.autoDispose<({Map<String, Feed> feeds, bool loading})>((ref) {
       final value = ref.watch(podcastFeedsProvider);
       final feeds = value.value ?? const <Feed>[];
       return (
@@ -29,29 +29,28 @@ final _publicCatalogSubscriptionsProvider =
       );
     });
 
-final _privateCatalogSubscriptionsProvider = FutureProvider<Map<String, Feed>>((
-  ref,
-) async {
-  final feeds = ref.watch(podcastFeedsProvider).value ?? const <Feed>[];
-  final privateFeeds = feeds.where((feed) => feed.isPrivate).toList();
-  if (privateFeeds.isEmpty) return const <String, Feed>{};
-  final store = ref.watch(privateFeedStoreProvider);
-  final entries = await Future.wait(
-    privateFeeds.map((feed) async {
-      try {
-        final secret = await store.read(feed.credentialRef ?? '');
-        if (secret == null || secret.headers.isNotEmpty) return null;
-        return MapEntry(feedUrlIdentity(secret.url.toString()), feed);
-      } on Object {
-        return null;
-      }
-    }),
-  );
-  return {
-    for (final entry in entries)
-      if (entry != null) entry.key: entry.value,
-  };
-});
+final _privateCatalogSubscriptionsProvider =
+    FutureProvider.autoDispose<Map<String, Feed>>((ref) async {
+      final feeds = ref.watch(podcastFeedsProvider).value ?? const <Feed>[];
+      final privateFeeds = feeds.where((feed) => feed.isPrivate).toList();
+      if (privateFeeds.isEmpty) return const <String, Feed>{};
+      final store = ref.watch(privateFeedStoreProvider);
+      final entries = await Future.wait(
+        privateFeeds.map((feed) async {
+          try {
+            final secret = await store.read(feed.credentialRef ?? '');
+            if (secret == null || secret.headers.isNotEmpty) return null;
+            return MapEntry(feedUrlIdentity(secret.url.toString()), feed);
+          } on Object {
+            return null;
+          }
+        }),
+      );
+      return {
+        for (final entry in entries)
+          if (entry != null) entry.key: entry.value,
+      };
+    });
 
 final _catalogSubscriptionProvider = Provider.autoDispose
     .family<_CatalogSubscriptionState, String>((ref, identity) {
@@ -313,6 +312,17 @@ class _CatalogResultRowState extends ConsumerState<_CatalogResultRow> {
         setState(() => _optimisticFeed = null);
       }
     });
+    // A redirected feed is stored under another address, so the catalog
+    // lookup above may never match it. Follow the stored row directly.
+    if (_optimisticFeed case final optimistic?) {
+      ref.listen(feedSnapshotProvider(optimistic.id), (_, next) {
+        if (mounted &&
+            identical(_optimisticFeed, optimistic) &&
+            next?.subscribed != true) {
+          setState(() => _optimisticFeed = null);
+        }
+      });
+    }
     final subscription = ref.watch(provider);
     final feed = subscription.feed ?? _optimisticFeed;
     final title = EpisodeTitle(

@@ -223,6 +223,35 @@ Second <b>segment</b> &amp; signal
     expect(transcript?.plainText, 'Hello\n\nWorld');
   });
 
+  test('JSON transcripts keep seconds units when startMs or endMs keys are present', () async {
+    final adapter = _TranscriptAdapter('''
+      {"segments":[
+        {"startTime":12.5,"endTime":15,"startMs":null,"endMs":null,"body":"Null ms"},
+        {"start":2.5,"end":4,"startMs":2500,"endMs":4000,"body":"Both"},
+        {"startMs":1500,"endMs":3250,"body":"Ms only"}
+      ]}
+    ''');
+    await _seedTranscript(
+      database,
+      mimeType: 'application/json',
+      suffix: 'json',
+    );
+    final repository = repositoryFor(adapter);
+
+    final transcript = await repository.transcript('episode').first;
+
+    expect(transcript?.segments.map((segment) => segment.startMs), [
+      12500,
+      2500,
+      1500,
+    ]);
+    expect(transcript?.segments.map((segment) => segment.endMs), [
+      15000,
+      4000,
+      3250,
+    ]);
+  });
+
   test('automatic selection skips a broken JSON source and manual choice stays explicit', () async {
     final adapter = _TranscriptAdapter(
       'WEBVTT\n\n00:00:01.250 --> 00:00:03.000\nHello',

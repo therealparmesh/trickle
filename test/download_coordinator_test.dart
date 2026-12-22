@@ -237,6 +237,20 @@ void main() {
           ),
         );
 
+    // A request still waiting in the native queue has nothing to pause yet.
+    await database
+        .into(database.mediaDownloads)
+        .insert(
+          MediaDownloadsCompanion.insert(
+            episodeId: 'episode',
+            taskId: 'queued',
+            status: Value(DownloadState.queued.index),
+            updatedAt: now,
+          ),
+        );
+    await coordinator.pause('episode');
+    expect(downloader.pauseRequests, isEmpty);
+
     for (final delete in [false, true]) {
       await database
           .into(database.mediaDownloads)
@@ -961,6 +975,43 @@ void main() {
       expect(row.totalBytes, retained ? 6 : null);
     }
   });
+
+  test('automatic downloads skip played episodes while manual downloads still keep them', () async {
+    final media = _MediaAdapter();
+    final (database, downloader, coordinator) = createDownloads(media: media);
+    await database.customStatement(
+      "INSERT INTO feeds(id,title,feed_url,auto_download,created_at,updated_at) "
+      "VALUES ('feed','Feed','https://example.test/feed',1,1,1)",
+    );
+    await database.customStatement(
+      "INSERT INTO episodes(id,feed_id,title,enclosure_url,discovered_at,played) "
+      "VALUES ('played','feed','Played','https://example.test/played.mp3',1,1)",
+    );
+    await database.customStatement(
+      "INSERT INTO episodes(id,feed_id,title,enclosure_url,discovered_at,played) "
+      "VALUES ('midflight','feed','Midflight','https://example.test/midflight.mp3',1,0)",
+    );
+
+    await coordinator.startDownload('played', automatic: true);
+    expect(downloader.enqueued, isEmpty);
+
+    media.beforeResponse = () async {
+      await database.customStatement(
+        "UPDATE episodes SET played = 1 WHERE id = 'midflight'",
+      );
+    };
+    await coordinator.startDownload('midflight', automatic: true);
+    expect(downloader.enqueued, isEmpty);
+    expect(await database.select(database.mediaDownloads).get(), isEmpty);
+
+    media.beforeResponse = null;
+    await coordinator.startDownload('played');
+    expect(downloader.enqueued, hasLength(1));
+    final row = await database.select(database.mediaDownloads).getSingle();
+    expect(row.episodeId, 'played');
+    expect(row.automatic, isFalse);
+    expect(row.keep, isTrue);
+  });
 }
 
 class _FakeDownloader extends Fake implements FileDownloader {
@@ -972,6 +1023,7 @@ class _FakeDownloader extends Fake implements FileDownloader {
   StreamController<TaskUpdate>? _events;
   StreamController<TaskUpdate> get events => _events ??= StreamController();
   final enqueued = <Task>[];
+  final pauseRequests = <String>[];
   final resumeRequests = <String>[];
   final cancellations = <String>[];
 
@@ -1050,6 +1102,7 @@ class _FakeDownloader extends Fake implements FileDownloader {
 
   @override
   Future<bool> pause(DownloadTask task) async {
+    pauseRequests.add(task.taskId);
     await beforeMutation?.call(task.taskId);
     return true;
   }

@@ -214,7 +214,7 @@ final class _HomeEmptyCard extends StatelessWidget {
       AppSpacing.lg,
       0,
     ),
-    child: AppCard(
+    child: SignalPanel(
       onTap: onTap,
       child: Row(
         children: [

@@ -469,11 +469,15 @@ final class _PlaybackProgress extends ConsumerStatefulWidget {
 
 class _PlaybackProgressState extends ConsumerState<_PlaybackProgress> {
   int? _scrubPositionMs;
+  int _scrubGeneration = 0;
 
   @override
   void didUpdateWidget(covariant _PlaybackProgress oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.episodeId != widget.episodeId) _scrubPositionMs = null;
+    if (oldWidget.episodeId != widget.episodeId) {
+      _scrubPositionMs = null;
+      _scrubGeneration++;
+    }
   }
 
   @override
@@ -481,6 +485,14 @@ class _PlaybackProgressState extends ConsumerState<_PlaybackProgress> {
     final position = ref.watch(playbackPositionProvider).value ?? Duration.zero;
     final duration =
         ref.watch(playbackDurationProvider).value ?? widget.fallbackDuration;
+    final enabled =
+        duration > Duration.zero &&
+        !widget.phase.isBusy &&
+        !widget.phase.isError;
+    if (!enabled && _scrubPositionMs != null) {
+      _scrubPositionMs = null;
+      _scrubGeneration++;
+    }
     final displayPosition = _scrubPositionMs == null
         ? position
         : Duration(milliseconds: _scrubPositionMs!);
@@ -495,19 +507,18 @@ class _PlaybackProgressState extends ConsumerState<_PlaybackProgress> {
     final remaining = duration > displayPosition
         ? duration - displayPosition
         : Duration.zero;
-    final enabled =
-        duration > Duration.zero &&
-        !widget.phase.isBusy &&
-        !widget.phase.isError;
     return Column(
       children: [
         Slider(
           value: sliderPosition,
           max: max,
-          semanticFormatterCallback: (_) =>
-              '${formatDuration(displayPosition)} of ${formatDuration(duration)}',
+          semanticFormatterCallback: (value) =>
+              '${formatDuration(Duration(milliseconds: value.round()))} of ${formatDuration(duration)}',
           onChangeStart: enabled
-              ? (value) => setState(() => _scrubPositionMs = value.round())
+              ? (value) => setState(() {
+                  _scrubGeneration++;
+                  _scrubPositionMs = value.round();
+                })
               : null,
           onChanged: enabled
               ? (value) {
@@ -518,7 +529,7 @@ class _PlaybackProgressState extends ConsumerState<_PlaybackProgress> {
           onChangeEnd: enabled
               ? (value) {
                   if (_scrubPositionMs != null) {
-                    unawaited(_commitSeek(value.round()));
+                    unawaited(_commitSeek(value.round(), _scrubGeneration));
                   }
                 }
               : null,
@@ -537,7 +548,7 @@ class _PlaybackProgressState extends ConsumerState<_PlaybackProgress> {
     );
   }
 
-  Future<void> _commitSeek(int milliseconds) async {
+  Future<void> _commitSeek(int milliseconds, int generation) async {
     final episodeId = widget.episodeId;
     try {
       if (ref.read(currentMediaProvider).value?.id != episodeId) return;
@@ -547,7 +558,9 @@ class _PlaybackProgressState extends ConsumerState<_PlaybackProgress> {
     } on Object catch (error) {
       if (mounted) showErrorSnackBar(context, error);
     } finally {
-      if (mounted && widget.episodeId == episodeId) {
+      if (mounted &&
+          widget.episodeId == episodeId &&
+          _scrubGeneration == generation) {
         setState(() => _scrubPositionMs = null);
       }
     }

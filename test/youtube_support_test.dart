@@ -3,6 +3,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter/widgets.dart';
 import 'package:trickle/core/youtube_support.dart';
 import 'package:trickle/features/video/video_session.dart';
+import 'package:trickle/features/video/web_video_observer.dart';
 
 void main() {
   group('YouTube feed discovery', () {
@@ -372,4 +373,33 @@ void main() {
       );
     }
   });
+
+  test(
+    'web video observer reports pre-existing video errors without masking them',
+    () {
+      final script = webVideoObserverScript(3);
+      final observeStart = script.indexOf('const observe = (video) => {');
+      final observeEnd = script.indexOf('const command =', observeStart);
+      final observeBody = script.substring(observeStart, observeEnd);
+      final errorIndex = observeBody.indexOf(
+        'if (video.error && selectVideo() === video)',
+      );
+      final trailingReportIndex = observeBody.lastIndexOf('reportState();');
+      expect(errorIndex, isNonNegative);
+      expect(
+        observeBody.substring(errorIndex),
+        contains("send('video-error');"),
+      );
+      expect(errorIndex, lessThan(trailingReportIndex));
+      expect(script, contains('if (!video || video.error) return;'));
+
+      final decoded = WebVideoEvent.decode(
+        '{"state":"video-error","url":"https://example.test/video.mp4",'
+        '"observerToken":3,"revision":1}',
+      );
+      expect(decoded, isNotNull);
+      expect(decoded!.state, 'video-error');
+      expect(decoded.observerToken, 3);
+    },
+  );
 }

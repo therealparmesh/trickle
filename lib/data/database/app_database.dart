@@ -164,6 +164,9 @@ class Articles extends Table {
   TextColumn get sourceAddress => text().nullable()();
   IntColumn get mediaKind => integer().withDefault(const Constant(0))();
   DateTimeColumn get publishedAt => dateTime().nullable()();
+
+  /// The signed time of the stored Nostr version. Edits keep [publishedAt].
+  DateTimeColumn get sourceCreatedAt => dateTime().nullable()();
   DateTimeColumn get discoveredAt => dateTime()();
   DateTimeColumn get readAt => dateTime().nullable()();
   BoolColumn get starred => boolean().withDefault(const Constant(false))();
@@ -396,7 +399,7 @@ class AppDatabase extends _$AppDatabase {
       );
 
   @override
-  int get schemaVersion => 17;
+  int get schemaVersion => 18;
 
   @override
   MigrationStrategy get migration => MigrationStrategy(
@@ -412,6 +415,9 @@ class AppDatabase extends _$AppDatabase {
         throw StateError('Unsupported database migration from $from to $to.');
       }
       await _createArticleCopies();
+      if (from < 18) {
+        await migrator.addColumn(articles, articles.sourceCreatedAt);
+      }
       if (from >= 15) return;
       if (from >= 7) {
         final articleColumns = (await customSelect(

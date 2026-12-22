@@ -589,9 +589,7 @@ final class FeedParser {
 
   int? _positiveInt(String? raw) {
     final value = int.tryParse(raw ?? '');
-    return value != null && value > 0 && value <= 0x7FFFFFFFFFFFFFFF
-        ? value
-        : null;
+    return value != null && value > 0 ? value : null;
   }
 
   int? _positiveNumber(Object? raw) {

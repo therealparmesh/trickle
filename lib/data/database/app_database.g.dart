@@ -3084,6 +3084,18 @@ class $ArticlesTable extends Articles with TableInfo<$ArticlesTable, Article> {
     type: DriftSqlType.dateTime,
     requiredDuringInsert: false,
   );
+  static const VerificationMeta _sourceCreatedAtMeta = const VerificationMeta(
+    'sourceCreatedAt',
+  );
+  @override
+  late final GeneratedColumn<DateTime> sourceCreatedAt =
+      GeneratedColumn<DateTime>(
+        'source_created_at',
+        aliasedName,
+        true,
+        type: DriftSqlType.dateTime,
+        requiredDuringInsert: false,
+      );
   static const VerificationMeta _discoveredAtMeta = const VerificationMeta(
     'discoveredAt',
   );
@@ -3137,6 +3149,7 @@ class $ArticlesTable extends Articles with TableInfo<$ArticlesTable, Article> {
     sourceAddress,
     mediaKind,
     publishedAt,
+    sourceCreatedAt,
     discoveredAt,
     readAt,
     starred,
@@ -3273,6 +3286,15 @@ class $ArticlesTable extends Articles with TableInfo<$ArticlesTable, Article> {
         ),
       );
     }
+    if (data.containsKey('source_created_at')) {
+      context.handle(
+        _sourceCreatedAtMeta,
+        sourceCreatedAt.isAcceptableOrUnknown(
+          data['source_created_at']!,
+          _sourceCreatedAtMeta,
+        ),
+      );
+    }
     if (data.containsKey('discovered_at')) {
       context.handle(
         _discoveredAtMeta,
@@ -3369,6 +3391,10 @@ class $ArticlesTable extends Articles with TableInfo<$ArticlesTable, Article> {
         DriftSqlType.dateTime,
         data['${effectivePrefix}published_at'],
       ),
+      sourceCreatedAt: attachedDatabase.typeMapping.read(
+        DriftSqlType.dateTime,
+        data['${effectivePrefix}source_created_at'],
+      ),
       discoveredAt: attachedDatabase.typeMapping.read(
         DriftSqlType.dateTime,
         data['${effectivePrefix}discovered_at'],
@@ -3407,6 +3433,9 @@ class Article extends DataClass implements Insertable<Article> {
   final String? sourceAddress;
   final int mediaKind;
   final DateTime? publishedAt;
+
+  /// The signed time of the stored Nostr version. Edits keep [publishedAt].
+  final DateTime? sourceCreatedAt;
   final DateTime discoveredAt;
   final DateTime? readAt;
   final bool starred;
@@ -3427,6 +3456,7 @@ class Article extends DataClass implements Insertable<Article> {
     this.sourceAddress,
     required this.mediaKind,
     this.publishedAt,
+    this.sourceCreatedAt,
     required this.discoveredAt,
     this.readAt,
     required this.starred,
@@ -3471,6 +3501,9 @@ class Article extends DataClass implements Insertable<Article> {
     map['media_kind'] = Variable<int>(mediaKind);
     if (!nullToAbsent || publishedAt != null) {
       map['published_at'] = Variable<DateTime>(publishedAt);
+    }
+    if (!nullToAbsent || sourceCreatedAt != null) {
+      map['source_created_at'] = Variable<DateTime>(sourceCreatedAt);
     }
     map['discovered_at'] = Variable<DateTime>(discoveredAt);
     if (!nullToAbsent || readAt != null) {
@@ -3518,6 +3551,9 @@ class Article extends DataClass implements Insertable<Article> {
       publishedAt: publishedAt == null && nullToAbsent
           ? const Value.absent()
           : Value(publishedAt),
+      sourceCreatedAt: sourceCreatedAt == null && nullToAbsent
+          ? const Value.absent()
+          : Value(sourceCreatedAt),
       discoveredAt: Value(discoveredAt),
       readAt: readAt == null && nullToAbsent
           ? const Value.absent()
@@ -3548,6 +3584,7 @@ class Article extends DataClass implements Insertable<Article> {
       sourceAddress: serializer.fromJson<String?>(json['sourceAddress']),
       mediaKind: serializer.fromJson<int>(json['mediaKind']),
       publishedAt: serializer.fromJson<DateTime?>(json['publishedAt']),
+      sourceCreatedAt: serializer.fromJson<DateTime?>(json['sourceCreatedAt']),
       discoveredAt: serializer.fromJson<DateTime>(json['discoveredAt']),
       readAt: serializer.fromJson<DateTime?>(json['readAt']),
       starred: serializer.fromJson<bool>(json['starred']),
@@ -3573,6 +3610,7 @@ class Article extends DataClass implements Insertable<Article> {
       'sourceAddress': serializer.toJson<String?>(sourceAddress),
       'mediaKind': serializer.toJson<int>(mediaKind),
       'publishedAt': serializer.toJson<DateTime?>(publishedAt),
+      'sourceCreatedAt': serializer.toJson<DateTime?>(sourceCreatedAt),
       'discoveredAt': serializer.toJson<DateTime>(discoveredAt),
       'readAt': serializer.toJson<DateTime?>(readAt),
       'starred': serializer.toJson<bool>(starred),
@@ -3596,6 +3634,7 @@ class Article extends DataClass implements Insertable<Article> {
     Value<String?> sourceAddress = const Value.absent(),
     int? mediaKind,
     Value<DateTime?> publishedAt = const Value.absent(),
+    Value<DateTime?> sourceCreatedAt = const Value.absent(),
     DateTime? discoveredAt,
     Value<DateTime?> readAt = const Value.absent(),
     bool? starred,
@@ -3622,6 +3661,9 @@ class Article extends DataClass implements Insertable<Article> {
         : this.sourceAddress,
     mediaKind: mediaKind ?? this.mediaKind,
     publishedAt: publishedAt.present ? publishedAt.value : this.publishedAt,
+    sourceCreatedAt: sourceCreatedAt.present
+        ? sourceCreatedAt.value
+        : this.sourceCreatedAt,
     discoveredAt: discoveredAt ?? this.discoveredAt,
     readAt: readAt.present ? readAt.value : this.readAt,
     starred: starred ?? this.starred,
@@ -3658,6 +3700,9 @@ class Article extends DataClass implements Insertable<Article> {
       publishedAt: data.publishedAt.present
           ? data.publishedAt.value
           : this.publishedAt,
+      sourceCreatedAt: data.sourceCreatedAt.present
+          ? data.sourceCreatedAt.value
+          : this.sourceCreatedAt,
       discoveredAt: data.discoveredAt.present
           ? data.discoveredAt.value
           : this.discoveredAt,
@@ -3685,6 +3730,7 @@ class Article extends DataClass implements Insertable<Article> {
           ..write('sourceAddress: $sourceAddress, ')
           ..write('mediaKind: $mediaKind, ')
           ..write('publishedAt: $publishedAt, ')
+          ..write('sourceCreatedAt: $sourceCreatedAt, ')
           ..write('discoveredAt: $discoveredAt, ')
           ..write('readAt: $readAt, ')
           ..write('starred: $starred')
@@ -3710,6 +3756,7 @@ class Article extends DataClass implements Insertable<Article> {
     sourceAddress,
     mediaKind,
     publishedAt,
+    sourceCreatedAt,
     discoveredAt,
     readAt,
     starred,
@@ -3734,6 +3781,7 @@ class Article extends DataClass implements Insertable<Article> {
           other.sourceAddress == this.sourceAddress &&
           other.mediaKind == this.mediaKind &&
           other.publishedAt == this.publishedAt &&
+          other.sourceCreatedAt == this.sourceCreatedAt &&
           other.discoveredAt == this.discoveredAt &&
           other.readAt == this.readAt &&
           other.starred == this.starred);
@@ -3756,6 +3804,7 @@ class ArticlesCompanion extends UpdateCompanion<Article> {
   final Value<String?> sourceAddress;
   final Value<int> mediaKind;
   final Value<DateTime?> publishedAt;
+  final Value<DateTime?> sourceCreatedAt;
   final Value<DateTime> discoveredAt;
   final Value<DateTime?> readAt;
   final Value<bool> starred;
@@ -3777,6 +3826,7 @@ class ArticlesCompanion extends UpdateCompanion<Article> {
     this.sourceAddress = const Value.absent(),
     this.mediaKind = const Value.absent(),
     this.publishedAt = const Value.absent(),
+    this.sourceCreatedAt = const Value.absent(),
     this.discoveredAt = const Value.absent(),
     this.readAt = const Value.absent(),
     this.starred = const Value.absent(),
@@ -3799,6 +3849,7 @@ class ArticlesCompanion extends UpdateCompanion<Article> {
     this.sourceAddress = const Value.absent(),
     this.mediaKind = const Value.absent(),
     this.publishedAt = const Value.absent(),
+    this.sourceCreatedAt = const Value.absent(),
     required DateTime discoveredAt,
     this.readAt = const Value.absent(),
     this.starred = const Value.absent(),
@@ -3824,6 +3875,7 @@ class ArticlesCompanion extends UpdateCompanion<Article> {
     Expression<String>? sourceAddress,
     Expression<int>? mediaKind,
     Expression<DateTime>? publishedAt,
+    Expression<DateTime>? sourceCreatedAt,
     Expression<DateTime>? discoveredAt,
     Expression<DateTime>? readAt,
     Expression<bool>? starred,
@@ -3846,6 +3898,7 @@ class ArticlesCompanion extends UpdateCompanion<Article> {
       if (sourceAddress != null) 'source_address': sourceAddress,
       if (mediaKind != null) 'media_kind': mediaKind,
       if (publishedAt != null) 'published_at': publishedAt,
+      if (sourceCreatedAt != null) 'source_created_at': sourceCreatedAt,
       if (discoveredAt != null) 'discovered_at': discoveredAt,
       if (readAt != null) 'read_at': readAt,
       if (starred != null) 'starred': starred,
@@ -3870,6 +3923,7 @@ class ArticlesCompanion extends UpdateCompanion<Article> {
     Value<String?>? sourceAddress,
     Value<int>? mediaKind,
     Value<DateTime?>? publishedAt,
+    Value<DateTime?>? sourceCreatedAt,
     Value<DateTime>? discoveredAt,
     Value<DateTime?>? readAt,
     Value<bool>? starred,
@@ -3892,6 +3946,7 @@ class ArticlesCompanion extends UpdateCompanion<Article> {
       sourceAddress: sourceAddress ?? this.sourceAddress,
       mediaKind: mediaKind ?? this.mediaKind,
       publishedAt: publishedAt ?? this.publishedAt,
+      sourceCreatedAt: sourceCreatedAt ?? this.sourceCreatedAt,
       discoveredAt: discoveredAt ?? this.discoveredAt,
       readAt: readAt ?? this.readAt,
       starred: starred ?? this.starred,
@@ -3950,6 +4005,9 @@ class ArticlesCompanion extends UpdateCompanion<Article> {
     if (publishedAt.present) {
       map['published_at'] = Variable<DateTime>(publishedAt.value);
     }
+    if (sourceCreatedAt.present) {
+      map['source_created_at'] = Variable<DateTime>(sourceCreatedAt.value);
+    }
     if (discoveredAt.present) {
       map['discovered_at'] = Variable<DateTime>(discoveredAt.value);
     }
@@ -3984,6 +4042,7 @@ class ArticlesCompanion extends UpdateCompanion<Article> {
           ..write('sourceAddress: $sourceAddress, ')
           ..write('mediaKind: $mediaKind, ')
           ..write('publishedAt: $publishedAt, ')
+          ..write('sourceCreatedAt: $sourceCreatedAt, ')
           ..write('discoveredAt: $discoveredAt, ')
           ..write('readAt: $readAt, ')
           ..write('starred: $starred, ')

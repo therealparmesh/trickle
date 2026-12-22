@@ -2,11 +2,11 @@
 
 ## What to test
 
-Save a readable article, then reopen it offline or while the site is unavailable. Verify that the saved copy remains readable. Reconnect and choose Retry loading page.
+Follow a Nostr author who posts often and refresh. Check that their name, picture and long-form articles appear, and that an edited article keeps its original date.
 
-Pause a private podcast download, update the sign-in and resume. Check that the episode downloads with the new access. Try Play next on the current episode and confirm the queue stays in order.
+During the last minute of an episode, skip to the next one. Check that the finished episode leaves Up next and doesn't play again.
 
-Export a backup, cancel sharing, then export it again and restore it. Check saved items and playback positions.
+Open articles whose images use modern formats and confirm they appear in reader view. Queue several downloads and check that Pause appears only once a download starts.
 
 ## Internal regression checklist
 

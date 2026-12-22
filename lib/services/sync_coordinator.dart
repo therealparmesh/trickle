@@ -146,73 +146,95 @@ Future<void> applyPodcastAutomation({
         ]);
   final pendingByFeed = <String, List<Episode>>{};
   final downloadsByEpisode = <String, MediaDownload>{};
+  final appliedIds = <String>[];
+  final retiredRetryTaskIds = <String>[];
   for (final row in await pendingQuery.get()) {
     final episode = row.readTable(episodes);
+    final download = row.readTableOrNull(downloads);
+    if (episode.played) {
+      if (!episode.automationApplied) appliedIds.add(episode.id);
+      if (download != null &&
+          download.automatic &&
+          download.status == DownloadState.failed.index) {
+        retiredRetryTaskIds.add(download.taskId);
+      }
+      continue;
+    }
     if (episode.automationApplied &&
         feedsById[episode.feedId]?.autoDownload != true) {
       continue;
     }
     pendingByFeed.putIfAbsent(episode.feedId, () => []).add(episode);
-    if (row.readTableOrNull(downloads) case final download?) {
+    if (download != null) {
       downloadsByEpisode[episode.id] = download;
     }
   }
-  if (pendingByFeed.isEmpty) return;
-  final queueIds = [
-    for (final feed in feeds)
-      if (feed.autoQueue)
-        for (final episode in pendingByFeed[feed.id] ?? const <Episode>[])
-          if (!episode.automationApplied && !episode.queueAutomationApplied)
-            episode.id,
-  ];
-  var queueSucceeded = true;
-  if (queueIds.isNotEmpty) {
-    try {
-      await database.stageAutomaticQueueAdditions(queueIds);
-    } on Object {
-      queueSucceeded = false;
-    }
-    if (queueSucceeded && onQueueStaged != null) {
-      try {
-        await onQueueStaged();
-      } on Object {
-        // The staged queue is durable; a later reload can publish it.
-      }
-    }
+  for (final chunk in AppDatabase.idBatches(retiredRetryTaskIds)) {
+    await (database.update(downloads)..where(
+          (row) =>
+              row.taskId.isIn(chunk) &
+              row.status.equals(DownloadState.failed.index),
+        ))
+        .write(const MediaDownloadsCompanion(automatic: Value(false)));
   }
-  final appliedIds = <String>[];
-  for (final feed in feeds) {
-    final pending = pendingByFeed[feed.id] ?? const <Episode>[];
-    if (pending.isEmpty) continue;
-    final limit = feed.autoDownloadLimit.clamp(1, 10);
-    var newItems = 0;
-    for (final episode in pending) {
-      if (!episode.automationApplied) newItems++;
-      if (!episode.automationApplied &&
-          feed.autoQueue &&
-          !episode.queueAutomationApplied &&
-          !queueSucceeded) {
-        continue;
+  if (pendingByFeed.isNotEmpty) {
+    final queueIds = [
+      for (final feed in feeds)
+        if (feed.autoQueue)
+          for (final episode in pendingByFeed[feed.id] ?? const <Episode>[])
+            if (!episode.automationApplied && !episode.queueAutomationApplied)
+              episode.id,
+    ];
+    var queueSucceeded = true;
+    if (queueIds.isNotEmpty) {
+      try {
+        await database.stageAutomaticQueueAdditions(queueIds);
+      } on Object {
+        queueSucceeded = false;
       }
-      final existing = downloadsByEpisode[episode.id];
-      if (feed.autoDownload &&
-          (existing != null || newItems <= limit) &&
-          canAutoDownload(episode, existing)) {
-        if (canStartDownload?.call() == false) continue;
+      if (queueSucceeded && onQueueStaged != null) {
         try {
-          await downloadEpisode(episode.id);
-        } on UnsupportedDownloadException {
-          // A changed enclosure may no longer support a pending retry.
-          if (existing != null) {
-            await (database.update(downloads)
-                  ..where((row) => row.taskId.equals(existing.taskId)))
-                .write(const MediaDownloadsCompanion(automatic: Value(false)));
-          }
+          await onQueueStaged();
         } on Object {
-          continue;
+          // The staged queue is durable; a later reload can publish it.
         }
       }
-      if (!episode.automationApplied) appliedIds.add(episode.id);
+    }
+    for (final feed in feeds) {
+      final pending = pendingByFeed[feed.id] ?? const <Episode>[];
+      if (pending.isEmpty) continue;
+      final limit = feed.autoDownloadLimit.clamp(1, 10);
+      var newItems = 0;
+      for (final episode in pending) {
+        if (!episode.automationApplied) newItems++;
+        if (!episode.automationApplied &&
+            feed.autoQueue &&
+            !episode.queueAutomationApplied &&
+            !queueSucceeded) {
+          continue;
+        }
+        final existing = downloadsByEpisode[episode.id];
+        if (feed.autoDownload &&
+            (existing != null || newItems <= limit) &&
+            canAutoDownload(episode, existing)) {
+          if (canStartDownload?.call() == false) continue;
+          try {
+            await downloadEpisode(episode.id);
+          } on UnsupportedDownloadException {
+            // A changed enclosure may no longer support a pending retry.
+            if (existing != null) {
+              await (database.update(
+                downloads,
+              )..where((row) => row.taskId.equals(existing.taskId))).write(
+                const MediaDownloadsCompanion(automatic: Value(false)),
+              );
+            }
+          } on Object {
+            continue;
+          }
+        }
+        if (!episode.automationApplied) appliedIds.add(episode.id);
+      }
     }
   }
   for (final chunk in AppDatabase.idBatches(appliedIds)) {

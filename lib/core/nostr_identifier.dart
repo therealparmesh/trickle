@@ -204,7 +204,8 @@ Uri? normalizeNostrRelay(String raw) {
       uri.hasQuery) {
     return null;
   }
-  return uri.replace(scheme: 'wss');
+  // `wss://relay` and `wss://relay/` name the same relay.
+  return uri.replace(scheme: 'wss', path: uri.path == '/' ? '' : uri.path);
 }
 
 String _hex(List<int> bytes) =>

@@ -187,7 +187,8 @@ final class SafeNetworkClient {
     var current = normalizeHttps(requested);
     var requestHeaders = Map<String, String>.of(headers);
     var canKeepRedirectTarget = !current.hasQuery;
-    for (var redirects = 0; redirects <= 5; redirects++) {
+    // The redirect limit below ends this loop.
+    for (var redirects = 0; ; redirects++) {
       await _validateAddress(current, _remaining(totalTimeout, stopwatch));
       final cancelToken = CancelToken();
       var deadlineExpired = false;
@@ -227,7 +228,15 @@ final class SafeNetworkClient {
               'The server redirected too many times.',
             );
           }
-          final next = normalizeHttps(current.resolve(location));
+          final Uri resolved;
+          try {
+            resolved = current.resolve(location);
+          } on FormatException {
+            throw const NetworkException(
+              'The server returned an invalid redirect.',
+            );
+          }
+          final next = normalizeHttps(resolved);
           final permanent = status == 301 || status == 308;
           canKeepRedirectTarget =
               canKeepRedirectTarget && permanent && !next.hasQuery;
@@ -305,7 +314,6 @@ final class SafeNetworkClient {
         }
       }
     }
-    throw const NetworkException('The server redirected too many times.');
   }
 
   /// Resolves a media redirect chain without buffering its body.
@@ -353,7 +361,15 @@ final class SafeNetworkClient {
             );
           }
           redirects++;
-          final next = normalizeHttps(current.resolve(location));
+          final Uri resolved;
+          try {
+            resolved = current.resolve(location);
+          } on FormatException {
+            throw const NetworkException(
+              'The media server returned an invalid redirect.',
+            );
+          }
+          final next = normalizeHttps(resolved);
           requestHeaders = _redirectHeaders(current, next, requestHeaders);
           current = next;
           useRange = true;
@@ -565,11 +581,7 @@ bool isPrivateOrReservedAddress(InternetAddress address) {
   }
   if (bytes.length != 16) return true;
 
-  final allZero = bytes.every((value) => value == 0);
-  final loopback =
-      bytes.take(15).every((value) => value == 0) && bytes[15] == 1;
-  if (allZero || loopback) return true;
-
+  // Also covers the unspecified (::) and loopback (::1) addresses.
   final ipv4Compatible = bytes.take(12).every((value) => value == 0);
   if (ipv4Compatible) return true;
   final mappedIpv4 =

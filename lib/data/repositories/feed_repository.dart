@@ -137,7 +137,7 @@ final class FeedRepository {
       );
       final atDestination = redirectTarget == null
           ? null
-          : await _database.feedByUrl(storedUrl);
+          : await _feedByAddress(redirectTarget, resolved.refreshHeaders);
       final existing =
           (await _feedByAddress(
             resolved.refreshUrl,
@@ -492,7 +492,8 @@ final class FeedRepository {
     Duration totalTimeout = AppConstants.feedRefreshTimeout,
   }) async {
     final feed = await _database.feedById(requestedFeed.id);
-    if (feed == null || !feed.subscribed) return false;
+    // A feed removed after the caller read it has nothing left to refresh.
+    if (feed == null || !feed.subscribed) return true;
     if (feed.protocol == FeedProtocol.nostr.index) {
       return _nostr.refresh(
         feed,
@@ -556,22 +557,20 @@ final class FeedRepository {
       );
       if (document.statusCode == 304) {
         final now = DateTime.now().toUtc();
-        final updated =
-            await (_database.update(_database.feeds)..where(
-                  (row) =>
-                      row.id.equals(feed.id) &
-                      row.subscribed.equals(true) &
-                      row.updatedAt.equals(previousRevision),
-                ))
-                .write(
-                  FeedsCompanion(
-                    lastRefresh: Value(now),
-                    refreshError: const Value(null),
-                    updatedAt: Value(feed.nextFeedRevision(now)),
-                  ),
-                );
-        return updated > 0 ||
-            (await _database.feedById(feed.id))?.subscribed == true;
+        await (_database.update(_database.feeds)..where(
+              (row) =>
+                  row.id.equals(feed.id) &
+                  row.subscribed.equals(true) &
+                  row.updatedAt.equals(previousRevision),
+            ))
+            .write(
+              FeedsCompanion(
+                lastRefresh: Value(now),
+                refreshError: const Value(null),
+                updatedAt: Value(feed.nextFeedRevision(now)),
+              ),
+            );
+        return true;
       }
       final prepared = await _prepare(
         document,
@@ -598,6 +597,10 @@ final class FeedRepository {
       // callers should observe, so the obsolete response is a successful no-op.
       return true;
     } on Object catch (error) {
+      // The user removed the feed while its response was in flight.
+      if (await _feedWasRemoved(feed.id)) {
+        return true;
+      }
       await _recordRefreshError(
         feed.id,
         error is TimeoutException
@@ -607,6 +610,16 @@ final class FeedRepository {
       );
       return false;
     }
+  }
+
+  Future<bool> _feedWasRemoved(String feedId) async {
+    try {
+      await _feedDeletions[feedId]?.future;
+    } on Object {
+      // A failed deletion leaves the feed in the library.
+    }
+    final current = await _database.feedById(feedId);
+    return current == null || !current.subscribed;
   }
 
   Future<RefreshAllResult> refreshAll({
@@ -1304,26 +1317,6 @@ final class FeedRepository {
               updatedAt: updatedAt,
             ),
           );
-      if (kind == FeedKind.podcast) {
-        await _database.customStatement(
-          "DELETE FROM search_documents WHERE kind = 'article' AND entity_id "
-          'IN (SELECT id FROM articles WHERE feed_id = ?)',
-          [feedId],
-        );
-        final removed = await (_database.delete(
-          _database.articles,
-        )..where((row) => row.feedId.equals(feedId))).go();
-        if (removed > 0) pruneArticleCache = true;
-      } else {
-        await _database.customStatement(
-          "DELETE FROM search_documents WHERE kind = 'episode' AND entity_id "
-          'IN (SELECT id FROM episodes WHERE feed_id = ?)',
-          [feedId],
-        );
-        await (_database.delete(
-          _database.episodes,
-        )..where((row) => row.feedId.equals(feedId))).go();
-      }
 
       final int added;
       if (kind == FeedKind.podcast) {
@@ -1502,7 +1495,7 @@ final class FeedRepository {
         mimeType: Value(parsedEpisode.mimeType),
         imageUrl: Value(parsedEpisode.imageUrl?.toString()),
         chaptersUrl: Value(parsedEpisode.chaptersUrl?.toString()),
-        publishedAt: Value(parsedEpisode.publishedAt),
+        publishedAt: Value(_storedDate(parsedEpisode.publishedAt)),
         discoveredAt: existing?.discoveredAt ?? now,
         durationMs: Value(parsedEpisode.duration?.inMilliseconds),
         fileSize: Value(
@@ -1652,7 +1645,7 @@ final class FeedRepository {
           parsedArticle.imageUrl?.toString() ??
               (keepPreview ? existing?.imageUrl : null),
         ),
-        publishedAt: Value(parsedArticle.publishedAt),
+        publishedAt: Value(_storedDate(parsedArticle.publishedAt)),
         discoveredAt: existing?.discoveredAt ?? now,
         readAt: Value(existing?.readAt),
         starred: Value(existing?.starred ?? false),
@@ -1679,6 +1672,12 @@ final class FeedRepository {
     }
     return (added: added.length, urlsChanged: urlsChanged);
   }
+
+  DateTime? _storedDate(DateTime? value) => value == null
+      ? null
+      : DateTime.fromMillisecondsSinceEpoch(
+          (value.millisecondsSinceEpoch ~/ 1000) * 1000,
+        );
 
   Future<void> _writePrivateMedia(String feedId, Map<String, Uri> media) async {
     // The SQLite write transaction already owns the feed revision. Another

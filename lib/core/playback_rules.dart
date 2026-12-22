@@ -54,12 +54,10 @@ bool shouldRecoverUnexpectedPlaybackStop({
 
 /// A native completion must belong to started audio that reached the end.
 bool shouldHandlePlayerCompletion({
-  required bool completed,
   required bool playbackStarted,
   required Duration position,
   required Duration duration,
 }) =>
-    completed &&
     playbackStarted &&
     (duration > Duration.zero
         ? isPlaybackComplete(position, duration)

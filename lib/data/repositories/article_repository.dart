@@ -422,6 +422,11 @@ Iterable<String> _imageCandidates(Element image) sync* {
   final parent = image.parent;
   if (parent is Element && parent.localName?.toLowerCase() == 'picture') {
     for (final source in parent.querySelectorAll('source')) {
+      // Browsers skip unsupported types; Flutter can't decode AVIF or JPEG XL.
+      final type =
+          source.attributes['type']?.split(';').first.trim().toLowerCase() ??
+          '';
+      if (type.isNotEmpty && !_decodableImageTypes.contains(type)) continue;
       for (final name in const ['data-srcset', 'srcset']) {
         yield* _srcsetUrls(source.attributes[name]).reversed;
       }
@@ -430,6 +435,15 @@ Iterable<String> _imageCandidates(Element image) sync* {
   final source = image.attributes['src']?.trim();
   if (source != null && source.isNotEmpty) yield source;
 }
+
+const _decodableImageTypes = {
+  'image/bmp',
+  'image/gif',
+  'image/jpeg',
+  'image/jpg',
+  'image/png',
+  'image/webp',
+};
 
 List<String> _srcsetUrls(String? source) {
   if (source == null) return const [];

@@ -190,10 +190,10 @@ class _AddFeedDialogState extends ConsumerState<AddFeedDialog> {
       );
     }
     final parsed = Uri.tryParse(url);
-    final candidate = parsed?.hasScheme == true
+    final rawCandidate = parsed?.hasScheme == true
         ? parsed
         : Uri.tryParse('https://$url');
-    if (candidate == null || candidate.host.isEmpty) {
+    if (rawCandidate == null || rawCandidate.host.isEmpty) {
       setState(
         () => _error = widget.podcastIntent
             ? 'Enter a valid podcast RSS address.'
@@ -201,10 +201,14 @@ class _AddFeedDialogState extends ConsumerState<AddFeedDialog> {
       );
       return;
     }
-    if (!const {'http', 'https'}.contains(candidate.scheme.toLowerCase())) {
+    final scheme = rawCandidate.scheme.toLowerCase();
+    if (!const {'http', 'https'}.contains(scheme)) {
       setState(() => _error = 'Use an HTTP or HTTPS address.');
       return;
     }
+    final candidate = scheme == 'http'
+        ? rawCandidate.replace(scheme: 'https')
+        : rawCandidate;
     if (widget.youtubeOnly && youtubeFeedKind(candidate) == null) {
       setState(
         () => _error =

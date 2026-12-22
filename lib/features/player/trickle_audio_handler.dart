@@ -297,6 +297,18 @@ final class TrickleAudioHandler extends BaseAudioHandler with SeekHandler {
         player.playingStream.listen((_) {
           if (!_hasCurrentSource) return;
           final playing = player.playing;
+          if (playing && player.processingState == ProcessingState.completed) {
+            // Play at the end of the source does not emit another completion.
+            _currentItemStarted = true;
+            if (_handleNativeCompletion(player)) {
+              _broadcastState(playing: true);
+            } else {
+              _checkpointTimer?.cancel();
+              _schedulePlaybackRecovery();
+              _broadcastState(playing: false);
+            }
+            return;
+          }
           if (playing) {
             _currentItemStarted = true;
             _androidInterruptionTimer?.cancel();
@@ -343,6 +355,14 @@ final class TrickleAudioHandler extends BaseAudioHandler with SeekHandler {
             _checkpointTimer?.cancel();
             _schedulePlaybackRecovery();
           }
+          if (state == ProcessingState.completed &&
+              !_handleNativeCompletion(player)) {
+            // An early or unstarted end leaves the episode resumable.
+            _checkpointTimer?.cancel();
+            _schedulePlaybackRecovery();
+            _broadcastState(playing: false);
+            return;
+          }
           _processingState = switch (state) {
             ProcessingState.idle => _processingState,
             ProcessingState.loading => AudioProcessingState.loading,
@@ -350,15 +370,6 @@ final class TrickleAudioHandler extends BaseAudioHandler with SeekHandler {
             ProcessingState.ready => AudioProcessingState.ready,
             ProcessingState.completed => AudioProcessingState.completed,
           };
-          final position = player.position;
-          if (shouldHandlePlayerCompletion(
-            completed: state == ProcessingState.completed,
-            playbackStarted: _currentItemStarted,
-            position: position,
-            duration: _effectiveDuration,
-          )) {
-            _handleCompletion(position: position);
-          }
           _broadcastState();
         }),
         player.errorStream.listen((_) {
@@ -646,8 +657,7 @@ final class TrickleAudioHandler extends BaseAudioHandler with SeekHandler {
       if (_disposed || transport != _transportRevision) return;
     }
     if (_hasCurrentSource &&
-        _player?.playing == true &&
-        _player?.processingState != ProcessingState.idle &&
+        _isAdvancing(_player) &&
         _isPlayRequested(_loadGeneration) &&
         _pendingEpisodeSelectionId == null) {
       _playbackResolutionGeneration++;
@@ -716,8 +726,26 @@ final class TrickleAudioHandler extends BaseAudioHandler with SeekHandler {
     )) {
       return;
     }
-    if (!activated || _player?.processingState == ProcessingState.idle) {
-      await recoverPlaybackIfNeeded();
+    final playerState = _player?.processingState;
+    if (!activated ||
+        playerState == ProcessingState.idle ||
+        (playerState == ProcessingState.completed &&
+            !shouldHandlePlayerCompletion(
+              playbackStarted: true,
+              position: _player!.position,
+              duration: _effectiveDuration,
+            ))) {
+      if (_needsPlaybackRecovery(expectedLoadGeneration, current.id)) {
+        await recoverPlaybackIfNeeded();
+      } else if (_canActivatePlayback(
+            expectedLoadGeneration,
+            expectedTransportRevision,
+            interruptionResumeGeneration,
+          ) &&
+          !_isAdvancing(_player) &&
+          !_completionsInFlight.contains(current.id)) {
+        _setPlaybackError();
+      }
       return;
     }
     await _playerOperations.run(() async {
@@ -894,7 +922,13 @@ final class TrickleAudioHandler extends BaseAudioHandler with SeekHandler {
     final generation = ++_episodeSelectionGeneration;
     _pendingEpisodeSelectionId = episodeId;
     try {
-      await _persistProgress(markPlayedIfNearEnd: markPlayedIfNearEnd);
+      final previous = mediaItem.value;
+      if (await _persistProgress(markPlayedIfNearEnd: markPlayedIfNearEnd) &&
+          previous != null &&
+          previous.extras?['standalone'] != true) {
+        // Leaving an episode near its end finishes it like a natural end.
+        await _removeFinishedQueueEpisode(previous.id);
+      }
       if (generation != _episodeSelectionGeneration ||
           !_isAudioPlaybackIntentCurrent(intent)) {
         return;
@@ -1257,6 +1291,21 @@ final class TrickleAudioHandler extends BaseAudioHandler with SeekHandler {
     }
   }
 
+  /// Handles a native end only for started audio that reached the episode end.
+  bool _handleNativeCompletion(AudioPlayer player) {
+    final position = player.position;
+    if (!shouldHandlePlayerCompletion(
+      playbackStarted: _currentItemStarted,
+      position: position,
+      duration: _effectiveDuration,
+    )) {
+      return false;
+    }
+    _processingState = AudioProcessingState.completed;
+    _handleCompletion(position: position);
+    return true;
+  }
+
   void _handleCompletion({Duration? position}) {
     final item = mediaItem.value;
     if (item == null || !_completionsInFlight.add(item.id)) return;
@@ -1436,20 +1485,22 @@ final class TrickleAudioHandler extends BaseAudioHandler with SeekHandler {
     );
   }
 
-  Future<void> _persistProgress({
+  /// Saves the current position and returns whether it newly finished the
+  /// episode.
+  Future<bool> _persistProgress({
     bool markPlayedIfNearEnd = false,
     bool allowZero = false,
-  }) {
+  }) async {
     final id = mediaItem.value?.id;
     if (id == null ||
         _loadingMedia ||
         (!allowZero && _completionsInFlight.contains(id)) ||
         _processingState == AudioProcessingState.error) {
-      return Future<void>.value();
+      return false;
     }
     final position = _position;
     if (position == Duration.zero && !_currentItemStarted && !allowZero) {
-      return Future<void>.value();
+      return false;
     }
     final duration = _effectiveDuration;
     final startedSource = _hasCurrentSource && _currentItemStarted;
@@ -1497,8 +1548,22 @@ final class TrickleAudioHandler extends BaseAudioHandler with SeekHandler {
       if (newlyCompleted) {
         customEvent.add({'type': 'completed', 'episodeId': id});
       }
+      return newlyCompleted;
     });
   }
+
+  Future<void> _removeFinishedQueueEpisode(String id) =>
+      _queueOperations.run(() async {
+        if (!_queueIndexes.containsKey(id)) return;
+        final rows = await _progressOperations.run(
+          () => _database.transaction(() async {
+            await _database.removeFinishedQueueEpisode(id);
+            return _database.loadQueue();
+          }),
+        );
+        _publishStoredQueue(rows);
+        _broadcastState();
+      });
 
   int _currentQueueIndex(List<MediaItem> items) {
     final currentId = mediaItem.value?.id;
@@ -1822,8 +1887,7 @@ final class TrickleAudioHandler extends BaseAudioHandler with SeekHandler {
     }
     return shouldRecoverUnexpectedPlaybackStop(
       playRequested: _isPlayRequested(generation),
-      playerPlaying:
-          player.playing && player.processingState != ProcessingState.idle,
+      playerPlaying: _isAdvancing(player),
       loadingMedia: _loadingMedia,
       handlingCompletion: _completionsInFlight.contains(episodeId),
       terminalState:
@@ -1844,7 +1908,9 @@ final class TrickleAudioHandler extends BaseAudioHandler with SeekHandler {
     final player = _player!;
     final transport = _transportRevision;
     try {
-      if (player.processingState == ProcessingState.idle) {
+      // An idle or prematurely ended source needs a fresh load.
+      if (player.processingState == ProcessingState.idle ||
+          player.processingState == ProcessingState.completed) {
         try {
           await _persistProgress();
         } on Object {
@@ -1888,6 +1954,13 @@ final class TrickleAudioHandler extends BaseAudioHandler with SeekHandler {
       rethrow;
     }
   }
+
+  /// just_audio keeps `playing` true after a native stop or end of source.
+  static bool _isAdvancing(AudioPlayer? player) =>
+      player != null &&
+      player.playing &&
+      player.processingState != ProcessingState.idle &&
+      player.processingState != ProcessingState.completed;
 
   void _startPlayer(AudioPlayer player, int generation, int transport) {
     unawaited(
@@ -2023,7 +2096,11 @@ final class TrickleAudioHandler extends BaseAudioHandler with SeekHandler {
     if (_disposed) return;
     final interrupted = _androidInterruptionTimer?.isActive == true;
     final nativePlaying =
-        playing ?? (_hasCurrentSource && _player?.playing == true);
+        playing ??
+        (_hasCurrentSource &&
+            _player?.playing == true &&
+            (_player?.processingState != ProcessingState.completed ||
+                _processingState == AudioProcessingState.completed));
     final requested = _isPlayRequested(_loadGeneration);
     final waitingToPlay =
         requested &&

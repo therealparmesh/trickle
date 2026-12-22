@@ -1911,6 +1911,230 @@ void main() {
     expect(restoredProgress.episodeId, restoredEpisodeId);
     expect(restoredProgress.positionMs, 15000);
   });
+
+  test('restore skips unstarred posts on unsubscribed Nostr feeds even with cached audio', () async {
+    final older = DateTime.utc(2026, 7, 26, 10);
+    final newer = DateTime.utc(2026, 7, 26, 12);
+    const publicKey =
+        '3bf0c63fcb93463407af97a5e5ee64fa883d107ef9e558472c4eb9aaaefa459d';
+    const feedUrl =
+        'nostr:npub180cvv07tjdrrgpa0j7j7tmnyl2yr6yr7l8j4s3evf6u64th6gkwsyjh6w6';
+    const eventId =
+        '7e7e9c42a91bfef19fa929e5fda1b72e0ebc1a4c1141673e2794234d86addf4e';
+    await database
+        .into(database.feeds)
+        .insert(
+          FeedsCompanion.insert(
+            id: 'nostr-feed',
+            title: 'Voice Author',
+            feedUrl: feedUrl,
+            kind: Value(FeedKind.reader.index),
+            protocol: Value(FeedProtocol.nostr.index),
+            subscribed: const Value(true),
+            createdAt: older,
+            updatedAt: older,
+          ),
+        );
+    await database
+        .into(database.nostrProfiles)
+        .insert(
+          NostrProfilesCompanion.insert(
+            feedId: 'nostr-feed',
+            publicKey: publicKey,
+          ),
+        );
+    await database
+        .into(database.articles)
+        .insert(
+          ArticlesCompanion.insert(
+            id: 'nostr-post',
+            feedId: 'nostr-feed',
+            guid: const Value(eventId),
+            title: 'Unstarred audio note',
+            canonicalUrl: const Value(
+              'nostr:note10elfcs4fr0l0r8af98jlmgdh9c8tcxjvz9qkw038js35mp4dma8qkz8z5',
+            ),
+            sourceEventId: const Value(eventId),
+            mediaKind: Value(ArticleMediaKind.audio.index),
+            publishedAt: Value(older),
+            discoveredAt: older,
+            readAt: Value(older),
+          ),
+        );
+    await database
+        .into(database.articleAttachments)
+        .insert(
+          ArticleAttachmentsCompanion.insert(
+            id: 'nostr-audio',
+            articleId: 'nostr-post',
+            position: 0,
+            url: 'https://cdn.example/unstarred.opus',
+            mimeType: const Value('audio/opus'),
+          ),
+        );
+    await database
+        .into(database.episodes)
+        .insert(
+          EpisodesCompanion.insert(
+            id: 'nostr-audio',
+            feedId: 'nostr-feed',
+            guid: const Value('nostr-media:nostr-post'),
+            title: 'Unstarred audio note',
+            enclosureUrl: 'https://cdn.example/unstarred.opus',
+            discoveredAt: older,
+            automationApplied: const Value(true),
+          ),
+        );
+    final bytes = await backups.exportBytes();
+
+    final target = SecondaryDeviceDatabase.inMemory();
+    try {
+      await target
+          .into(target.feeds)
+          .insert(
+            FeedsCompanion.insert(
+              id: 'local-nostr',
+              title: 'Voice Author',
+              feedUrl: feedUrl,
+              kind: Value(FeedKind.reader.index),
+              protocol: Value(FeedProtocol.nostr.index),
+              subscribed: const Value(false),
+              createdAt: older,
+              updatedAt: newer,
+            ),
+          );
+      await target
+          .into(target.nostrProfiles)
+          .insert(
+            NostrProfilesCompanion.insert(
+              feedId: 'local-nostr',
+              publicKey: publicKey,
+            ),
+          );
+
+      await BackupService(target).importBytes(bytes);
+
+      expect(await target.select(target.articles).get(), isEmpty);
+      expect(await target.select(target.episodes).get(), isEmpty);
+      expect(await target.search('Unstarred audio note'), isEmpty);
+    } finally {
+      await target.close();
+    }
+
+    // On a fresh device, repeated archive rows for an audio post still coalesce readAt.
+    final archive = ZipDecoder().decodeBytes(bytes);
+    final articlesEntry = archive.findFile('articles-000000.json')!;
+    final articleRecord =
+        (jsonDecode(utf8.decode(articlesEntry.readBytes()!)) as List).single
+            as Map<String, dynamic>;
+    final unreadRecord = {...articleRecord, 'readAt': null};
+    final split = Archive();
+    for (final file in archive.files) {
+      split.addFile(
+        file.name == 'articles-000000.json'
+            ? ArchiveFile.string(
+                'articles-000000.json',
+                jsonEncode([unreadRecord, articleRecord]),
+              )
+            : file,
+      );
+    }
+    final fresh = SecondaryDeviceDatabase.inMemory();
+    addTearDown(fresh.close);
+    await BackupService(fresh).importBytes(ZipEncoder().encode(split));
+    final restored = await fresh.select(fresh.articles).getSingle();
+    expect(restored.readAt, isNotNull);
+  });
+
+  test('restore compares Nostr address deletions against sourceCreatedAt instead of publishedAt', () async {
+    DateTime at(int seconds) =>
+        DateTime.fromMillisecondsSinceEpoch(seconds * 1000, isUtc: true);
+    const publicKey =
+        '3bf0c63fcb93463407af97a5e5ee64fa883d107ef9e558472c4eb9aaaefa459d';
+    const feedUrl =
+        'nostr:npub180cvv07tjdrrgpa0j7j7tmnyl2yr6yr7l8j4s3evf6u64th6gkwsyjh6w6';
+    const eventId =
+        '7e7e9c42a91bfef19fa929e5fda1b72e0ebc1a4c1141673e2794234d86addf4e';
+    const address = '30023:$publicKey:essay';
+    Future<void> seedFeed(AppDatabase db) async {
+      await db
+          .into(db.feeds)
+          .insert(
+            FeedsCompanion.insert(
+              id: 'nostr-feed',
+              title: 'Essayist',
+              feedUrl: feedUrl,
+              kind: Value(FeedKind.reader.index),
+              protocol: Value(FeedProtocol.nostr.index),
+              createdAt: at(80),
+              updatedAt: at(120),
+            ),
+          );
+      await db
+          .into(db.nostrProfiles)
+          .insert(
+            NostrProfilesCompanion.insert(
+              feedId: 'nostr-feed',
+              publicKey: publicKey,
+            ),
+          );
+    }
+
+    await seedFeed(database);
+    await database
+        .into(database.articles)
+        .insert(
+          ArticlesCompanion.insert(
+            id: 'edited-essay',
+            feedId: 'nostr-feed',
+            guid: const Value(address),
+            title: 'Edited essay',
+            sourceEventId: const Value(eventId),
+            sourceAddress: const Value(address),
+            publishedAt: Value(at(90)),
+            sourceCreatedAt: Value(at(120)),
+            discoveredAt: at(120),
+          ),
+        );
+    final articleBytes = await backups.exportBytes();
+
+    // A deletion cutoff between publishedAt (90) and sourceCreatedAt (120)
+    // must not block or delete the edited post.
+    final target = SecondaryDeviceDatabase.inMemory();
+    addTearDown(target.close);
+    await seedFeed(target);
+    await target
+        .into(target.nostrDeletions)
+        .insert(
+          NostrDeletionsCompanion.insert(
+            feedId: 'nostr-feed',
+            target: 'a:$address',
+            deletedAt: at(100),
+          ),
+        );
+    final olderDeletionBytes = await BackupService(target).exportBytes();
+    await BackupService(target).importBytes(articleBytes);
+    expect(await target.select(target.articles).get(), hasLength(1));
+    await BackupService(target).importBytes(olderDeletionBytes);
+    expect(await target.select(target.articles).get(), hasLength(1));
+
+    // A deletion at or after sourceCreatedAt (120) removes and blocks it.
+    await database.delete(database.articles).go();
+    await database
+        .into(database.nostrDeletions)
+        .insert(
+          NostrDeletionsCompanion.insert(
+            feedId: 'nostr-feed',
+            target: 'a:$address',
+            deletedAt: at(120),
+          ),
+        );
+    final newerDeletionBytes = await backups.exportBytes();
+    await BackupService(target).importBytes(newerDeletionBytes);
+    expect(await target.select(target.articles).get(), isEmpty);
+    await BackupService(target).importBytes(articleBytes);
+    expect(await target.select(target.articles).get(), isEmpty);
+  });
 }
 
 extension on BackupService {

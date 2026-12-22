@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'package:bip340/bip340.dart' as bip340;
 import 'package:crypto/crypto.dart';
 import 'package:dio/dio.dart';
+import 'package:drift/drift.dart' hide isNotNull, isNull;
 import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:trickle/core/constants.dart';
@@ -688,6 +689,276 @@ void main() {
       },
     );
   }
+
+  test('citations are not replies and edits keep the original date', () {
+    const privateKey =
+        '0000000000000000000000000000000000000000000000000000000000000003';
+    final publicKey = bip340.getPublicKey(privateKey);
+    Map<String, Object?> signed(int date, int kind, List<List<String>> tags) =>
+        _signedEvent(
+          privateKey: privateKey,
+          publicKey: publicKey,
+          createdAt: date,
+          kind: kind,
+          tags: tags,
+          content: 'Body $date',
+        );
+    final cited = 'a' * 64;
+    final article = signed(120, 30023, [
+      ['d', 'essay'],
+      ['title', 'Edited essay'],
+      ['published_at', '90'],
+      ['e', cited, 'wss://relay.example'],
+      ['a', '30023:$publicKey:other', 'wss://relay.example'],
+    ]);
+    final futureDate = signed(130, 30023, [
+      ['d', 'future'],
+      ['title', 'Future date'],
+      ['published_at', '999999999999999999'],
+    ]);
+    final quote = signed(110, 1, [
+      ['a', '30023:$publicKey:essay', 'wss://relay.example'],
+    ]);
+    final positionalReply = signed(111, 1, [
+      ['e', cited, 'wss://relay.example'],
+    ]);
+    final markedReply = signed(112, 30023, [
+      ['d', 'answer'],
+      ['e', cited, '', 'reply'],
+    ]);
+
+    final parsed = parseAndVerifyNostrEvents({
+      'publicKey': publicKey,
+      'events': [article, futureDate, quote, positionalReply, markedReply],
+    });
+
+    DateTime at(int seconds) =>
+        DateTime.fromMillisecondsSinceEpoch(seconds * 1000, isUtc: true);
+    final posts = {for (final post in parsed.posts) post.eventId: post};
+    expect(posts.keys, {article['id'], futureDate['id'], quote['id']});
+    expect(posts[article['id']]!.publishedAt, at(90));
+    expect(posts[article['id']]!.createdAt, at(120));
+    expect(posts[futureDate['id']]!.publishedAt, at(130));
+  });
+
+  test('an active author keeps their profile and relay list', () async {
+    const privateKey =
+        '0000000000000000000000000000000000000000000000000000000000000003';
+    final publicKey = bip340.getPublicKey(privateKey);
+    Map<String, Object?> signed(
+      int date,
+      int kind,
+      List<List<String>> tags,
+      String content,
+    ) => _signedEvent(
+      privateKey: privateKey,
+      publicKey: publicKey,
+      createdAt: date,
+      kind: kind,
+      tags: tags,
+      content: content,
+    );
+    var events = <Map<String, Object?>>[];
+    final database = AppDatabase.forTesting(NativeDatabase.memory());
+    final network = _testNetwork(() => _ScriptedRelaySocket(events: events));
+    addTearDown(database.close);
+    addTearDown(network.close);
+    final repository = NostrRepository(database: database, network: network);
+    final feed = await repository.subscribe(encodeNpub(publicKey));
+
+    events = [
+      signed(100, 0, const [], jsonEncode({'name': 'Prolific Author'})),
+      signed(101, 10002, const [
+        ['r', 'wss://relay.damus.io/'],
+        ['r', 'wss://nos.lol/'],
+      ], ''),
+      // More posts than the post limit, all newer than the profile.
+      for (var index = 0; index < 201; index++)
+        signed(200 + index, 1, const [], 'Note $index'),
+    ];
+    expect(await repository.refresh(feed), isTrue);
+
+    expect((await database.feedById(feed.id))?.title, 'Prolific Author');
+    final relays = await database.select(database.nostrRelays).get();
+    expect(
+      relays.map((relay) => relay.url),
+      unorderedEquals(const [
+        'wss://relay.damus.io',
+        'wss://nos.lol',
+        'wss://relay.primal.net',
+      ]),
+    );
+    expect(await database.select(database.articles).get(), hasLength(200));
+  });
+
+  test('a newer edit replaces the post without changing its date', () async {
+    const privateKey =
+        '0000000000000000000000000000000000000000000000000000000000000003';
+    final publicKey = bip340.getPublicKey(privateKey);
+    Map<String, Object?> edit(int date, String title) => _signedEvent(
+      privateKey: privateKey,
+      publicKey: publicKey,
+      createdAt: date,
+      kind: 30023,
+      tags: [
+        ['d', 'essay'],
+        ['title', title],
+        ['published_at', '90'],
+      ],
+      content: title,
+    );
+    final first = edit(100, 'First version');
+    final second = edit(110, 'Second version');
+    var events = [first];
+    final database = AppDatabase.forTesting(NativeDatabase.memory());
+    final network = _testNetwork(() => _ScriptedRelaySocket(events: events));
+    addTearDown(database.close);
+    addTearDown(network.close);
+    final repository = NostrRepository(database: database, network: network);
+    final feed = await repository.subscribe(encodeNpub(publicKey));
+
+    events = [second];
+    expect(await repository.refresh(feed), isTrue);
+    events = [first];
+    expect(await repository.refresh(feed), isTrue);
+
+    final stored = await database.select(database.articles).getSingle();
+    expect(stored.title, 'Second version');
+    expect(
+      stored.publishedAt?.toUtc(),
+      DateTime.fromMillisecondsSinceEpoch(90000, isUtc: true),
+    );
+    expect(
+      stored.sourceCreatedAt?.toUtc(),
+      DateTime.fromMillisecondsSinceEpoch(110000, isUtc: true),
+    );
+  });
+
+  test('same-refresh deletion and replacement starts a fresh post', () async {
+    const privateKey =
+        '0000000000000000000000000000000000000000000000000000000000000003';
+    final publicKey = bip340.getPublicKey(privateKey);
+    final address = '30023:$publicKey:essay';
+    Map<String, Object?> post(int date, String title) => _signedEvent(
+      privateKey: privateKey,
+      publicKey: publicKey,
+      createdAt: date,
+      kind: 30023,
+      tags: [
+        ['d', 'essay'],
+        ['title', title],
+      ],
+      content: title,
+    );
+    var events = [post(100, 'Original')];
+    final database = AppDatabase.forTesting(NativeDatabase.memory());
+    final network = _testNetwork(() => _ScriptedRelaySocket(events: events));
+    addTearDown(database.close);
+    addTearDown(network.close);
+    final repository = NostrRepository(database: database, network: network);
+    final feed = await repository.subscribe(encodeNpub(publicKey));
+    final oldTime = DateTime.utc(2020, 1, 1);
+    await (database.update(database.feeds)
+          ..where((row) => row.id.equals(feed.id)))
+        .write(const FeedsCompanion(notifications: Value(true)));
+    await database
+        .update(database.articles)
+        .write(
+          ArticlesCompanion(
+            discoveredAt: Value(oldTime),
+            readAt: Value(oldTime),
+            starred: const Value(true),
+          ),
+        );
+
+    events = [
+      _signedEvent(
+        privateKey: privateKey,
+        publicKey: publicKey,
+        createdAt: 101,
+        kind: 5,
+        tags: [
+          ['a', address],
+        ],
+        content: '',
+      ),
+      post(102, 'Fresh edition'),
+    ];
+    var added = 0;
+    expect(
+      await repository.refresh(
+        (await database.feedById(feed.id))!,
+        onNewItems: (count) => added += count,
+      ),
+      isTrue,
+    );
+
+    final stored = await database.select(database.articles).getSingle();
+    expect(added, 1);
+    expect(stored.title, 'Fresh edition');
+    expect(stored.readAt, isNull);
+    expect(stored.starred, isFalse);
+    expect(stored.discoveredAt.isAfter(oldTime), isTrue);
+  });
+
+  test('missing Nostr profile fails only while subscribed and deletion mid-refresh succeeds', () async {
+    const privateKey =
+        '0000000000000000000000000000000000000000000000000000000000000003';
+    final publicKey = bip340.getPublicKey(privateKey);
+    var deleteBeforeProfile = false;
+    String? targetFeedId;
+    final interceptor = _BeforeProfileQueryInterceptor((executor) async {
+      if (!deleteBeforeProfile || targetFeedId == null) return;
+      deleteBeforeProfile = false;
+      await executor.runDelete('DELETE FROM feeds WHERE id = ?', [
+        targetFeedId,
+      ]);
+    });
+    final database = AppDatabase.forTesting(
+      NativeDatabase.memory().interceptWith(interceptor),
+    );
+    final network = _testNetwork(() => _ScriptedRelaySocket());
+    addTearDown(database.close);
+    addTearDown(network.close);
+    final nostr = NostrRepository(database: database, network: network);
+    final feeds = FeedRepository(
+      database: database,
+      network: network,
+      privateFeeds: PrivateFeedStore(),
+      nostr: nostr,
+    );
+
+    final removed = await nostr.subscribe(encodeNpub(publicKey));
+    targetFeedId = removed.id;
+    deleteBeforeProfile = true;
+    final refreshResult = await feeds.refreshAll();
+    expect(refreshResult.failedFeeds, 0);
+    expect(await database.feedById(removed.id), isNull);
+
+    final broken = await nostr.subscribe(encodeNpub(publicKey));
+    await (database.delete(
+      database.nostrProfiles,
+    )..where((row) => row.feedId.equals(broken.id))).go();
+    expect(await nostr.refresh(broken), isFalse);
+  });
+}
+
+final class _BeforeProfileQueryInterceptor extends QueryInterceptor {
+  _BeforeProfileQueryInterceptor(this._onProfileSelect);
+
+  final Future<void> Function(QueryExecutor executor) _onProfileSelect;
+
+  @override
+  Future<List<Map<String, Object?>>> runSelect(
+    QueryExecutor executor,
+    String statement,
+    List<Object?> args,
+  ) async {
+    if (statement.contains('nostr_profiles')) {
+      await _onProfileSelect(executor);
+    }
+    return executor.runSelect(statement, args);
+  }
 }
 
 Map<String, Object?> _signedEvent({
@@ -742,6 +1013,7 @@ final class _ScriptedRelaySocket implements NetworkWebSocket {
     }
     if (decoded.first != 'REQ') return;
     final subscription = decoded[1];
+    final matching = _matching(decoded.skip(2));
     onRequest?.call();
     scheduleMicrotask(() async {
       await release;
@@ -750,11 +1022,39 @@ final class _ScriptedRelaySocket implements NetworkWebSocket {
         _messages.add(jsonEncode(['CLOSED', subscription, 'closed']));
         return;
       }
-      for (final event in events) {
+      for (final event in matching) {
         _messages.add(jsonEncode(['EVENT', subscription, event]));
       }
       _messages.add(jsonEncode(['EOSE', subscription]));
     });
+  }
+
+  /// Applies each filter's kinds and limit like a relay, keeping send order.
+  List<Map<String, Object?>> _matching(Iterable<Object?> filters) {
+    final selected = <Map<String, Object?>>{};
+    for (final filter in filters.cast<Map<String, Object?>>()) {
+      final kinds = (filter['kinds'] as List<Object?>?)?.cast<int>();
+      final matches = [
+        for (final event in events)
+          if (kinds == null || kinds.contains(event['kind'])) event,
+      ];
+      final limit = filter['limit'] as int?;
+      if (limit != null && matches.length > limit) {
+        final newest = [...matches]
+          ..sort(
+            (left, right) => (right['created_at'] as int).compareTo(
+              left['created_at'] as int,
+            ),
+          );
+        final kept = newest.take(limit).toSet();
+        matches.retainWhere(kept.contains);
+      }
+      selected.addAll(matches);
+    }
+    return [
+      for (final event in events)
+        if (selected.contains(event)) event,
+    ];
   }
 
   @override

@@ -93,6 +93,7 @@ void main() {
       await database.close();
       db.execute('DROP TABLE subscription_links');
       db.execute('ALTER TABLE feeds DROP COLUMN address_updated_ms');
+      db.execute('ALTER TABLE articles DROP COLUMN source_created_at');
       db.userVersion = 12;
       database = open();
       final feed = await database.select(database.feeds).getSingle();
@@ -126,6 +127,7 @@ void main() {
       );
       await database.close();
       _removeVersion12Columns(db);
+      db.execute('ALTER TABLE articles DROP COLUMN source_created_at');
       db.userVersion = 11;
       database = open();
       final feed = await database.select(database.feeds).getSingle();
@@ -259,6 +261,7 @@ void main() {
     );
     await database.close();
     _removeRefreshIdentitySchema(underlying);
+    underlying.execute('ALTER TABLE articles DROP COLUMN source_created_at');
     underlying.userVersion = 8;
     database = AppDatabase.forTesting(
       NativeDatabase.opened(underlying, closeUnderlyingOnClose: false),
@@ -323,6 +326,7 @@ void main() {
       _removeVersion12Columns(underlying);
       underlying.execute('ALTER TABLE episodes DROP COLUMN webpage_url');
       underlying.execute('DROP TABLE nostr_deletions');
+      underlying.execute('ALTER TABLE articles DROP COLUMN source_created_at');
       underlying.userVersion = 9;
       database = AppDatabase.forTesting(
         NativeDatabase.opened(underlying, closeUnderlyingOnClose: false),
@@ -389,6 +393,7 @@ void main() {
       await database.customStatement('DROP TABLE search_documents');
       await database.close();
       _removeRefreshIdentitySchema(underlying);
+      underlying.execute('ALTER TABLE articles DROP COLUMN source_created_at');
       underlying.userVersion = 5;
       underlying.execute(
         'ALTER TABLE episodes DROP COLUMN queue_automation_applied',
@@ -466,6 +471,7 @@ void main() {
     underlying.execute(
       "UPDATE articles SET reader_html = '<p>Old cache</p>', reader_fetched_at = 100",
     );
+    underlying.execute('ALTER TABLE articles DROP COLUMN source_created_at');
     underlying.userVersion = 14;
 
     database = AppDatabase.forTesting(
@@ -1064,6 +1070,7 @@ void main() {
         'ALTER TABLE episodes DROP COLUMN queue_automation_applied',
       );
       _removeRefreshIdentitySchema(underlying);
+      underlying.execute('ALTER TABLE articles DROP COLUMN source_created_at');
       underlying.userVersion = 7;
       database = AppDatabase.forTesting(
         NativeDatabase.opened(underlying, closeUnderlyingOnClose: false),
@@ -1146,6 +1153,7 @@ void main() {
       await database.customStatement('DROP TABLE pending_queue_adds');
       await database.close();
       _removeRefreshIdentitySchema(underlying);
+      underlying.execute('ALTER TABLE articles DROP COLUMN source_created_at');
       underlying.userVersion = 4;
       underlying.execute(
         'ALTER TABLE episodes DROP COLUMN queue_automation_applied',
@@ -1188,6 +1196,7 @@ void main() {
     await database.customStatement('ALTER TABLE feeds DROP COLUMN category');
     await database.close();
     _removeRefreshIdentitySchema(underlying);
+    underlying.execute('ALTER TABLE articles DROP COLUMN source_created_at');
     underlying.userVersion = 3;
     underlying.execute(
       'ALTER TABLE episodes DROP COLUMN queue_automation_applied',
@@ -1295,6 +1304,7 @@ void main() {
     );
     await database.close();
     _removeRefreshIdentitySchema(underlying);
+    underlying.execute('ALTER TABLE articles DROP COLUMN source_created_at');
     underlying.userVersion = 1;
     underlying.execute(
       'ALTER TABLE episodes DROP COLUMN queue_automation_applied',

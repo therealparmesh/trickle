@@ -370,14 +370,14 @@ Map<String, Object?>? _jsonTranscriptSegment(Object? raw) {
   final text =
       (raw['body'] ?? raw['text'] ?? raw['content'])?.toString().trim() ?? '';
   if (text.isEmpty) return null;
-  final startMs = _jsonTimeMs(
-    raw['startTime'] ?? raw['start_time'] ?? raw['start'] ?? raw['startMs'],
-    milliseconds: raw.containsKey('startMs'),
-  );
-  final endMs = _jsonTimeMs(
-    raw['endTime'] ?? raw['end_time'] ?? raw['end'] ?? raw['endMs'],
-    milliseconds: raw.containsKey('endMs'),
-  );
+  final startSeconds = raw['startTime'] ?? raw['start_time'] ?? raw['start'];
+  final startMs =
+      _jsonTimeMs(startSeconds, milliseconds: false) ??
+      _jsonTimeMs(raw['startMs'], milliseconds: true);
+  final endSeconds = raw['endTime'] ?? raw['end_time'] ?? raw['end'];
+  final endMs =
+      _jsonTimeMs(endSeconds, milliseconds: false) ??
+      _jsonTimeMs(raw['endMs'], milliseconds: true);
   final speaker = (raw['speaker'] ?? raw['voice'])?.toString().trim();
   final segment = <String, Object?>{'text': text};
   if (startMs != null) segment['startMs'] = startMs;

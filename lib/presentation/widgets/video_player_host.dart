@@ -651,6 +651,11 @@ class _VideoPlayerHostState extends ConsumerState<VideoPlayerHost>
               ref.read(videoSessionProvider) == null) {
             return;
           }
+          if (error.errorType ==
+              WebResourceErrorType.webContentProcessTerminated) {
+            _fallbackOrShowError();
+            return;
+          }
           final failedUri = Uri.tryParse(error.url ?? '');
           if (error.isForMainFrame == false || failedUri == null) {
             return;
@@ -664,7 +669,10 @@ class _VideoPlayerHostState extends ConsumerState<VideoPlayerHost>
             return;
           }
           final failedUri = error.request?.uri ?? error.response?.uri;
-          if (_isActivePlaybackUri(failedUri)) _fallbackOrShowError();
+          final matchesActiveLoad = failedUri == null
+              ? _activeRequestUri != null && !_ready
+              : _isActivePlaybackUri(failedUri);
+          if (matchesActiveLoad) _fallbackOrShowError();
         },
         onNavigationRequest: (request) {
           if (!_isCurrentController(controller, controllerToken)) {
@@ -714,6 +722,9 @@ class _VideoPlayerHostState extends ConsumerState<VideoPlayerHost>
         ref.read(videoSessionProvider) != null &&
         _isActivePlaybackUri(uri);
     if (!isCurrentPage()) return;
+    // A reloaded document starts a new observer whose revisions restart.
+    _videoObserverToken++;
+    _lastVideoStateRevision = 0;
     try {
       await controller.runJavaScript(
         webVideoObserverScript(_videoObserverToken),

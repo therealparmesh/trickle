@@ -1241,7 +1241,8 @@ void main() {
         .write(FeedsCompanion(updatedAt: Value(subscribed.updatedAt)));
     adapter.release.complete();
 
-    expect(await refresh, isFalse);
+    // Removing a feed during its refresh is not a refresh failure.
+    expect(await refresh, isTrue);
     final retained = await database.feedById(subscribed.id);
     expect(retained?.subscribed, isFalse);
     expect(retained?.title, subscribed.title);
@@ -1870,7 +1871,7 @@ void main() {
     await repository.deleteFeed(feed.id);
     adapter.releaseRefresh.complete();
 
-    expect(await refresh, isFalse);
+    expect(await refresh, isTrue);
     expect(await database.feedById(feed.id), isNull);
     expect(await database.select(database.episodes).get(), isEmpty);
     expect(await privateFeeds.read(feed.credentialRef!), isNull);
@@ -1916,6 +1917,186 @@ void main() {
       );
     },
   );
+
+  test('removing a feed before a 304 response is not counted as a refreshAll failure', () async {
+    final started = Completer<void>();
+    final release = Completer<void>();
+    var requests = 0;
+    useAdapter(
+      _CallbackAdapter((options) async {
+        requests++;
+        if (requests == 1) {
+          return ResponseBody.fromString(
+            '<rss version="2.0"><channel><title>Signal</title>'
+            '<item><guid>1</guid><title>One</title></item></channel></rss>',
+            200,
+            headers: {
+              Headers.contentTypeHeader: ['application/rss+xml'],
+              'etag': ['"v1"'],
+            },
+          );
+        }
+        expect(options.headers['If-None-Match'], '"v1"');
+        started.complete();
+        await release.future;
+        return ResponseBody.fromString('', 304);
+      }),
+    );
+    final feed = await repository.subscribe('https://example.test/feed.xml');
+    final refresh = repository.refreshAll();
+    try {
+      await started.future.timeout(const Duration(seconds: 3));
+      await repository.deleteFeed(feed.id);
+      release.complete();
+      final result = await refresh;
+      expect(result.failedFeeds, 0);
+      expect(await database.feedById(feed.id), isNull);
+    } finally {
+      if (!release.isCompleted) release.complete();
+      await refresh;
+    }
+  });
+
+  test(
+    'unchanged dated episodes and articles skip rewrites on HTTP 200',
+    () async {
+      useAdapter(
+        _CallbackAdapter((options) async {
+          if (options.uri.path == '/podcast.xml') {
+            return ResponseBody.fromString(
+              '''
+              <rss version="2.0"><channel><title>Podcast</title>
+                <item>
+                  <guid>ep-1</guid>
+                  <title>Dated episode</title>
+                  <pubDate>Thu, 16 Jul 2026 12:34:56 GMT</pubDate>
+                  <enclosure url="https://cdn.example.test/ep-1.mp3" type="audio/mpeg" />
+                </item>
+              </channel></rss>
+              ''',
+              200,
+              headers: {
+                Headers.contentTypeHeader: ['application/rss+xml'],
+              },
+            );
+          }
+          return ResponseBody.fromString(
+            '''
+            <feed xmlns="http://www.w3.org/2005/Atom">
+              <title>Reader</title>
+              <entry>
+                <id>art-1</id>
+                <title>Dated article</title>
+                <link href="https://example.test/art-1" />
+                <updated>2026-07-16T12:34:56.789Z</updated>
+                <content type="html">&lt;p&gt;Body&lt;/p&gt;</content>
+              </entry>
+            </feed>
+            ''',
+            200,
+            headers: {
+              Headers.contentTypeHeader: ['application/atom+xml'],
+            },
+          );
+        }),
+      );
+      final podcast = await repository.subscribe(
+        'https://example.test/podcast.xml',
+      );
+      final reader = await repository.subscribe(
+        'https://example.test/reader.xml',
+      );
+      expect(
+        (await database.select(database.episodes).getSingle()).publishedAt,
+        isNotNull,
+      );
+      expect(
+        (await database.select(database.articles).getSingle()).publishedAt,
+        isNotNull,
+      );
+      await database.customStatement(
+        'CREATE TEMP TABLE changed_episodes(id TEXT)',
+      );
+      await database.customStatement(
+        'CREATE TEMP TRIGGER record_episode_update AFTER UPDATE ON episodes '
+        'BEGIN INSERT INTO changed_episodes VALUES (new.id); END',
+      );
+      await database.customStatement(
+        'CREATE TEMP TABLE changed_articles(id TEXT)',
+      );
+      await database.customStatement(
+        'CREATE TEMP TRIGGER record_article_update AFTER UPDATE ON articles '
+        'BEGIN INSERT INTO changed_articles VALUES (new.id); END',
+      );
+
+      expect(await repository.refreshFeed(podcast), isTrue);
+      expect(await repository.refreshFeed(reader), isTrue);
+      expect(
+        await database.customSelect('SELECT * FROM changed_episodes').get(),
+        isEmpty,
+      );
+      expect(
+        await database.customSelect('SELECT * FROM changed_articles').get(),
+        isEmpty,
+      );
+    },
+  );
+
+  test(
+    'permanent redirect to an existing opaque-path private feed reuses it',
+    () async {
+      useAdapter(
+        _CallbackAdapter((options) async {
+          if (options.uri.host == 'alias.example') {
+            return ResponseBody.fromString(
+              '',
+              301,
+              headers: {
+                'location': ['https://feeds.example/secret/rss.xml'],
+              },
+            );
+          }
+          return ResponseBody.fromString(
+            '<rss version="2.0"><channel><title>Members</title>'
+            '<item><guid>1</guid><title>Post</title></item></channel></rss>',
+            200,
+            headers: {
+              Headers.contentTypeHeader: ['application/rss+xml'],
+            },
+          );
+        }),
+      );
+
+      final existing = await repository.subscribe(
+        'https://feeds.example/secret/rss.xml',
+        forcePrivate: true,
+      );
+      final redirected = await repository.subscribe(
+        'https://alias.example/rss.xml',
+      );
+
+      expect(redirected.id, existing.id);
+      expect(redirected.isPrivate, isTrue);
+      expect(redirected.feedUrl, existing.feedUrl);
+      expect(await database.select(database.feeds).get(), hasLength(1));
+    },
+  );
+}
+
+final class _CallbackAdapter implements HttpClientAdapter {
+  _CallbackAdapter(this._handler);
+
+  final Future<ResponseBody> Function(RequestOptions options) _handler;
+
+  @override
+  Future<ResponseBody> fetch(
+    RequestOptions options,
+    Stream<Uint8List>? requestStream,
+    Future<void>? cancelFuture,
+  ) => _handler(options);
+
+  @override
+  void close({bool force = false}) {}
 }
 
 final class _FeedAdapter implements HttpClientAdapter {

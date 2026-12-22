@@ -190,4 +190,72 @@ void main() {
       isFalse,
     );
   });
+
+  test('played episodes are skipped by automation and retire failed automatic retries', () async {
+    await seed(3, limit: 1, autoQueue: true);
+    await (database.update(database.episodes)
+          ..where((row) => row.id.equals('episode-2')))
+        .write(const EpisodesCompanion(played: Value(true)));
+    await (database.update(
+      database.episodes,
+    )..where((row) => row.id.equals('episode-0'))).write(
+      const EpisodesCompanion(
+        played: Value(true),
+        automationApplied: Value(true),
+      ),
+    );
+    await addTransfer(0, DownloadState.failed);
+    final downloaded = <String>[];
+
+    await applyPodcastAutomation(
+      database: database,
+      downloadEpisode: (id) async => downloaded.add(id),
+    );
+
+    expect(downloaded, ['episode-1']);
+    expect(
+      (await database.select(database.pendingQueueAdds).get()).map(
+        (row) => row.episodeId,
+      ),
+      ['episode-1'],
+    );
+    expect(
+      (await database.episodeById('episode-2'))!.automationApplied,
+      isTrue,
+    );
+    expect(
+      (await database.select(database.mediaDownloads).getSingle()).automatic,
+      isFalse,
+    );
+
+    // Played-only pending work still marks automation applied and retires retries.
+    await database
+        .into(database.episodes)
+        .insert(
+          EpisodesCompanion.insert(
+            id: 'episode-3',
+            feedId: 'feed',
+            title: 'Episode 3',
+            enclosureUrl: 'https://example.com/3.mp3',
+            publishedAt: Value(now.add(const Duration(hours: 3))),
+            discoveredAt: now,
+            played: const Value(true),
+          ),
+        );
+    await addTransfer(3, DownloadState.failed);
+    await applyPodcastAutomation(
+      database: database,
+      downloadEpisode: (id) async => downloaded.add(id),
+    );
+
+    expect(downloaded, ['episode-1']);
+    expect(
+      (await database.episodeById('episode-3'))!.automationApplied,
+      isTrue,
+    );
+    final retired = await (database.select(
+      database.mediaDownloads,
+    )..where((row) => row.episodeId.equals('episode-3'))).getSingle();
+    expect(retired.automatic, isFalse);
+  });
 }

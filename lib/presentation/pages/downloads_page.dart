@@ -8,6 +8,7 @@ import '../../core/errors.dart';
 import '../../core/formatters.dart';
 import '../../data/database/app_database.dart';
 import '../widgets/common.dart';
+import '../widgets/design_system.dart';
 import '../widgets/item_actions_menu.dart';
 import '../widgets/stable_sliver_list.dart';
 import '../widgets/episode_playback_button.dart';
@@ -166,7 +167,7 @@ final class _StorageSummary extends StatelessWidget {
     );
     return Padding(
       padding: const EdgeInsets.only(bottom: AppSpacing.sm),
-      child: AppCard(
+      child: SignalPanel(
         accent: AppConstants.cyan,
         child: Row(
           children: [
@@ -223,7 +224,8 @@ final class _DownloadRow extends ConsumerWidget {
             };
           },
           itemBuilder: (_) => [
-            if (state == DownloadState.running || state == DownloadState.queued)
+            // A queued request has no transfer state to pause yet.
+            if (state == DownloadState.running)
               const PopupMenuItem(
                 value: _DownloadAction.pause,
                 child: Text('Pause download'),

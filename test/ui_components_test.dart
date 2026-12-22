@@ -490,7 +490,11 @@ void main() {
 
     expect(find.text(TrickleAudioHandler.playbackErrorMessage), findsOneWidget);
     final slider = tester.widget<Slider>(find.byType(Slider));
-    expect(slider.semanticFormatterCallback?.call(0), '5:00 of 10:00');
+    expect(
+      slider.semanticFormatterCallback?.call(slider.value),
+      '5:00 of 10:00',
+    );
+    expect(slider.semanticFormatterCallback?.call(0), '0:00 of 10:00');
     expect(tester.takeException(), isNull);
   });
 

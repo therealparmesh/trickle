@@ -306,27 +306,38 @@ void main() {
 
   test('rejected redirects cancel their unread bodies', () async {
     final uri = Uri.parse('https://example.test/redirect');
-    for (final media in [false, true]) {
-      final canceled = Completer<void>();
-      final body = StreamController<Uint8List>(onCancel: canceled.complete);
-      final client = _client(
-        _FakeAdapter((_, _) async => ResponseBody(body.stream, 302)),
-      );
-      try {
-        await expectLater(
-          media ? client.resolveResource(uri) : client.get(uri),
-          throwsA(
-            isA<NetworkException>().having(
-              (error) => error.message,
-              'message',
-              contains('invalid redirect'),
-            ),
+    for (final headers in const [
+      <String, List<String>>{},
+      {
+        'location': ['http://[::1'],
+      },
+    ]) {
+      for (final media in [false, true]) {
+        final canceled = Completer<void>();
+        final body = StreamController<Uint8List>(onCancel: canceled.complete);
+        final client = _client(
+          _FakeAdapter(
+            (_, _) async => ResponseBody(body.stream, 302, headers: headers),
           ),
         );
-        await canceled.future.timeout(const Duration(seconds: 1));
-      } finally {
-        await body.close();
-        client.close();
+        try {
+          await expectLater(
+            media ? client.resolveResource(uri) : client.get(uri),
+            throwsA(
+              isA<NetworkException>().having(
+                (error) => error.message,
+                'message',
+                media
+                    ? 'The media server returned an invalid redirect.'
+                    : 'The server returned an invalid redirect.',
+              ),
+            ),
+          );
+          await canceled.future.timeout(const Duration(seconds: 1));
+        } finally {
+          await body.close();
+          client.close();
+        }
       }
     }
   });

@@ -22,6 +22,7 @@ const interruptedDownloadRecoveryDelay = Duration(seconds: 5);
 // Check both when selecting work and when starting it. A manual transfer
 // can take ownership of an episode while a refresh is still running.
 bool canAutoDownload(Episode episode, MediaDownload? existing) {
+  if (episode.played) return false;
   if (existing == null) return !episode.automationApplied;
   return existing.automatic &&
       (existing.status == DownloadState.failed.index ||
@@ -292,7 +293,7 @@ final class DownloadCoordinator {
       '(SELECT 1 FROM playback_progresses WHERE episode_id = episodes.id AND completed = 1))) '
       'FROM episodes JOIN feeds ON feeds.id = episodes.feed_id '
       'WHERE episodes.id = ? AND episodes.enclosure_url = ? AND feeds.credential_ref IS ? '
-      'AND (? = 0 OR (feeds.subscribed = 1 AND feeds.auto_download = 1)) '
+      'AND (? = 0 OR (feeds.subscribed = 1 AND feeds.auto_download = 1 AND episodes.played = 0)) '
       'AND (SELECT task_id FROM media_downloads WHERE episode_id = episodes.id) IS ? '
       'ON CONFLICT(episode_id) DO UPDATE SET task_id = excluded.task_id, '
       'status = excluded.status, automatic = excluded.automatic, file_path = NULL, bytes_downloaded = 0, '
@@ -353,7 +354,7 @@ final class DownloadCoordinator {
   Future<void> pause(String episodeId) async {
     await initialize();
     final row = await _download(episodeId);
-    if (row == null || !_reportsProgress(row.status)) return;
+    if (row == null || row.status != DownloadState.running.index) return;
     final task = await _downloader.taskForId(row.taskId);
     // A successful request does not mean the downloader has saved resume data.
     if (task is DownloadTask && !await _downloader.pause(task)) {

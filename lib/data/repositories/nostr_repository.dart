@@ -156,11 +156,8 @@ final class NostrRepository {
     Duration totalTimeout = AppConstants.feedRefreshTimeout,
   }) async {
     final feed = await _database.feedById(requestedFeed.id);
-    if (feed == null ||
-        feed.protocol != FeedProtocol.nostr.index ||
-        !feed.subscribed) {
-      return false;
-    }
+    if (feed == null || !feed.subscribed) return true;
+    if (feed.protocol != FeedProtocol.nostr.index) return false;
     final key = (feed.id, feed.updatedAt);
     final active = _refreshes[key];
     if (active != null) return active;
@@ -181,7 +178,10 @@ final class NostrRepository {
     final profile = await (_database.select(
       _database.nostrProfiles,
     )..where((row) => row.feedId.equals(feed.id))).getSingleOrNull();
-    if (profile == null) return false;
+    if (profile == null) {
+      final current = await _database.feedById(feed.id);
+      return current == null || !current.subscribed;
+    }
     final storedRelays = await (_database.select(
       _database.nostrRelays,
     )..where((row) => row.feedId.equals(feed.id))).get();
@@ -200,18 +200,23 @@ final class NostrRepository {
       if (feed.notifications && added > 0) onNewItems?.call(added);
       return true;
     } on Object catch (error) {
-      await (_database.update(_database.feeds)..where(
-            (row) =>
-                row.id.equals(feed.id) &
-                row.subscribed.equals(true) &
-                row.updatedAt.equals(feed.updatedAt),
-          ))
-          .write(
-            FeedsCompanion(
-              lastRefresh: Value(DateTime.now().toUtc()),
-              refreshError: Value(friendlyError(error)),
-            ),
-          );
+      final updated =
+          await (_database.update(_database.feeds)..where(
+                (row) =>
+                    row.id.equals(feed.id) &
+                    row.subscribed.equals(true) &
+                    row.updatedAt.equals(feed.updatedAt),
+              ))
+              .write(
+                FeedsCompanion(
+                  lastRefresh: Value(DateTime.now().toUtc()),
+                  refreshError: Value(friendlyError(error)),
+                ),
+              );
+      if (updated == 0) {
+        final current = await _database.feedById(feed.id);
+        if (current == null || !current.subscribed) return true;
+      }
       return false;
     }
   }
@@ -322,9 +327,21 @@ final class NostrRepository {
         jsonEncode([
           'REQ',
           subscription,
+          // Relays apply each limit across its filter's kinds, so recent posts
+          // must not crowd out the profile and relay list.
           {
             'authors': [publicKey],
-            'kinds': [0, 5, ...nostrPostKinds, 10002],
+            'kinds': [0],
+            'limit': 1,
+          },
+          {
+            'authors': [publicKey],
+            'kinds': [10002],
+            'limit': 1,
+          },
+          {
+            'authors': [publicKey],
+            'kinds': [5, ...nostrPostKinds],
             'limit': 200,
           },
         ]),
@@ -428,7 +445,7 @@ final class NostrRepository {
             deletions,
             eventId: article.sourceEventId,
             address: article.sourceAddress,
-            publishedAt: article.publishedAt,
+            createdAt: article.sourceCreatedAt ?? article.publishedAt,
           ))
             article.id,
       };
@@ -439,6 +456,9 @@ final class NostrRepository {
           await (_database.delete(
             _database.articles,
           )..where((row) => row.id.isIn(chunk))).go();
+        }
+        for (final id in ids) {
+          existing.remove(id);
         }
       }
       final searchItems = <SearchIndexEntry>[
@@ -458,15 +478,15 @@ final class NostrRepository {
           deletions,
           eventId: post.eventId,
           address: post.address,
-          publishedAt: post.publishedAt,
+          createdAt: post.createdAt,
         )) {
           continue;
         }
-        final storedAt = stored?.publishedAt;
+        final storedAt = stored?.sourceCreatedAt ?? stored?.publishedAt;
         final storedEventId = stored?.sourceEventId;
         if (storedAt != null &&
-            (storedAt.isAfter(post.publishedAt) ||
-                (storedAt.isAtSameMomentAs(post.publishedAt) &&
+            (storedAt.isAfter(post.createdAt) ||
+                (storedAt.isAtSameMomentAs(post.createdAt) &&
                     storedEventId != null &&
                     storedEventId.compareTo(post.eventId) < 0))) {
           continue;
@@ -494,6 +514,7 @@ final class NostrRepository {
                 sourceAddress: Value(post.address),
                 mediaKind: Value(post.mediaKind.index),
                 publishedAt: Value(post.publishedAt),
+                sourceCreatedAt: Value(post.createdAt),
                 discoveredAt: stored?.discoveredAt ?? now,
                 readAt: Value(stored?.readAt),
                 starred: Value(stored?.starred ?? false),

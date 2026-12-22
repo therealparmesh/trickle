@@ -20,6 +20,7 @@ import 'package:trickle/data/repositories/settings_repository.dart';
 import 'package:trickle/data/security/private_feed_store.dart';
 import 'package:trickle/features/player/trickle_audio_handler.dart';
 import 'package:trickle/features/video/video_session.dart';
+import 'package:trickle/presentation/pages/player_page.dart';
 import 'package:trickle/presentation/playback_presentation.dart';
 import 'package:trickle/presentation/subscription_actions.dart';
 import 'package:trickle/presentation/widgets/article_attachments.dart';
@@ -1282,6 +1283,167 @@ void main() {
           .getSingle();
       expect(replacement.status, DownloadState.complete.index);
       expect(replacement.bytesDownloaded, 200);
+    },
+  );
+
+  testWidgets(
+    'player scrub slider clears on disable, keeps active drags across overlapping seeks, and formats stepped semantics',
+    (tester) async {
+      final harness = createPlaybackHarness();
+      final states = StreamController<PlaybackState>.broadcast();
+      final positions = StreamController<Duration>.broadcast();
+      final durations = StreamController<Duration>.broadcast();
+      try {
+        const item = MediaItem(
+          id: 'episode',
+          title: 'Episode',
+          duration: Duration(minutes: 10),
+        );
+        final now = DateTime.utc(2026, 9, 21);
+        await harness.database
+            .into(harness.database.feeds)
+            .insert(
+              FeedsCompanion.insert(
+                id: 'feed',
+                title: 'Feed',
+                feedUrl: 'https://example.test/feed',
+                kind: Value(FeedKind.podcast.index),
+                createdAt: now,
+                updatedAt: now,
+              ),
+            );
+        await harness.database
+            .into(harness.database.episodes)
+            .insert(
+              EpisodesCompanion.insert(
+                id: item.id,
+                feedId: 'feed',
+                title: item.title,
+                enclosureUrl: 'https://example.test/episode.mp3',
+                durationMs: Value(const Duration(minutes: 10).inMilliseconds),
+                discoveredAt: now,
+              ),
+            );
+        harness.handler.mediaItem.add(item);
+
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              databaseProvider.overrideWithValue(harness.database),
+              audioHandlerProvider.overrideWithValue(harness.handler),
+              remoteImagesProvider.overrideWith((_) => Stream.value(false)),
+              currentMediaProvider.overrideWith((_) => Stream.value(item)),
+              playbackStateProvider.overrideWith((_) => states.stream),
+              playbackPositionProvider.overrideWith((_) => positions.stream),
+              playbackDurationProvider.overrideWith((_) => durations.stream),
+              speedProvider.overrideWith((_) => Stream.value(100)),
+              sleepTimerStatusProvider.overrideWith(
+                (_) => Stream.value(const SleepTimerStatus.off()),
+              ),
+              episodeProvider.overrideWith((_, _) => Stream.value(null)),
+              bookmarksProvider.overrideWith((_, _) => Stream.value(const [])),
+            ],
+            child: const MaterialApp(home: PlayerPage()),
+          ),
+        );
+        // Pump once so currentMediaProvider emits and _PlaybackProgress
+        // subscribes to the broadcast streams before pushing initial values.
+        await tester.pump();
+        states.add(
+          PlaybackState(
+            processingState: AudioProcessingState.ready,
+            playing: true,
+          ),
+        );
+        positions.add(const Duration(minutes: 5));
+        durations.add(const Duration(minutes: 10));
+        await tester.pump();
+
+        Slider slider() => tester.widget<Slider>(find.byType(Slider));
+
+        // Semantic formatter must reflect the requested stepped value, not the
+        // current displayed position.
+        expect(
+          slider().semanticFormatterCallback?.call(
+            const Duration(minutes: 6).inMilliseconds.toDouble(),
+          ),
+          '6:00 of 10:00',
+        );
+        expect(slider().semanticFormatterCallback?.call(0), '0:00 of 10:00');
+
+        // Entering buffering mid-drag clears the scrub state instead of freezing.
+        slider().onChangeStart!(
+          const Duration(minutes: 2).inMilliseconds.toDouble(),
+        );
+        await tester.pump();
+        slider().onChanged!(
+          const Duration(minutes: 3).inMilliseconds.toDouble(),
+        );
+        await tester.pump();
+        expect(find.text('3:00'), findsOneWidget);
+
+        states.add(
+          PlaybackState(
+            processingState: AudioProcessingState.buffering,
+            playing: true,
+          ),
+        );
+        await tester.pump();
+        expect(slider().onChangeEnd, isNull);
+
+        positions.add(const Duration(minutes: 5, seconds: 30));
+        states.add(
+          PlaybackState(
+            processingState: AudioProcessingState.ready,
+            playing: true,
+          ),
+        );
+        await tester.pump();
+        expect(find.text('5:30'), findsOneWidget);
+        expect(find.text('3:00'), findsNothing);
+
+        // Starting a second drag while the first seek is still committing must
+        // not have its active drag wiped by the first seek's completion.
+        slider().onChangeStart!(
+          const Duration(minutes: 1).inMilliseconds.toDouble(),
+        );
+        await tester.pump();
+        slider().onChangeEnd!(
+          const Duration(minutes: 1).inMilliseconds.toDouble(),
+        );
+        slider().onChangeStart!(
+          const Duration(minutes: 4).inMilliseconds.toDouble(),
+        );
+        await tester.pump();
+        await tester.pump();
+        expect(find.text('4:00'), findsOneWidget);
+
+        slider().onChanged!(
+          const Duration(minutes: 6).inMilliseconds.toDouble(),
+        );
+        await tester.pump();
+        expect(find.text('6:00'), findsOneWidget);
+
+        slider().onChangeEnd!(
+          const Duration(minutes: 6).inMilliseconds.toDouble(),
+        );
+        await tester.pump();
+        await tester.pump();
+        expect(
+          harness.handler.playbackState.value.updatePosition,
+          const Duration(minutes: 6),
+        );
+      } finally {
+        await tester.pumpWidget(const SizedBox.shrink());
+        final disposal = harness.handler.disposeHandler();
+        await tester.pump(const Duration(milliseconds: 1));
+        await disposal;
+        harness.network.close();
+        await tester.runAsync(harness.database.close);
+        await states.close();
+        await positions.close();
+        await durations.close();
+      }
     },
   );
 }

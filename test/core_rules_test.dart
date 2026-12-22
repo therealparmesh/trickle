@@ -182,19 +182,9 @@ void main() {
   });
 
   group('native completion events', () {
-    test('requires a completion event from playback that reached the end', () {
+    test('requires started playback that reached the end', () {
       expect(
         shouldHandlePlayerCompletion(
-          completed: false,
-          playbackStarted: true,
-          position: const Duration(minutes: 19),
-          duration: const Duration(minutes: 20),
-        ),
-        isFalse,
-      );
-      expect(
-        shouldHandlePlayerCompletion(
-          completed: true,
           playbackStarted: false,
           position: const Duration(minutes: 19),
           duration: const Duration(minutes: 20),
@@ -203,7 +193,6 @@ void main() {
       );
       expect(
         shouldHandlePlayerCompletion(
-          completed: true,
           playbackStarted: true,
           position: Duration.zero,
           duration: const Duration(minutes: 20),
@@ -212,7 +201,6 @@ void main() {
       );
       expect(
         shouldHandlePlayerCompletion(
-          completed: true,
           playbackStarted: true,
           position: const Duration(minutes: 3),
           duration: Duration.zero,
@@ -230,7 +218,6 @@ void main() {
       expect(duration, const Duration(minutes: 20));
       expect(
         shouldHandlePlayerCompletion(
-          completed: true,
           playbackStarted: true,
           position: const Duration(minutes: 3),
           duration: duration,
@@ -239,7 +226,6 @@ void main() {
       );
       expect(
         shouldHandlePlayerCompletion(
-          completed: true,
           playbackStarted: true,
           position: const Duration(minutes: 19),
           duration: duration,

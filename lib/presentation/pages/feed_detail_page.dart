@@ -419,13 +419,7 @@ class _FeedDetailPageState extends ConsumerState<FeedDetailPage> {
         context.go('/');
       }
     } on Object catch (error) {
-      if (mounted) {
-        setState(() {
-          _feedId = feed.id;
-          _transitionFeed = null;
-        });
-        showErrorSnackBar(context, error);
-      }
+      if (mounted) showErrorSnackBar(context, error);
     } finally {
       if (mounted) setState(() => _unsubscribing = false);
     }

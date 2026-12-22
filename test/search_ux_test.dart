@@ -293,6 +293,185 @@ void main() {
     },
   );
 
+  testWidgets('a redirected catalog subscription clears after removal', (
+    tester,
+  ) async {
+    final database = AppDatabase.forTesting(NativeDatabase.memory());
+    final searchNetwork = SafeNetworkClient.forTesting(
+      Dio()..httpClientAdapter = _CatalogAdapter(),
+      addressValidator: (_) async {},
+    );
+    final feedNetwork = SafeNetworkClient.forTesting(
+      Dio()..httpClientAdapter = _MovedFeedAdapter(),
+      addressValidator: (_) async {},
+    );
+    final repository = FeedRepository(
+      database: database,
+      network: feedNetwork,
+      privateFeeds: PrivateFeedStore(),
+    );
+    addTearDown(() async {
+      searchNetwork.close();
+      feedNetwork.close();
+      await database.close();
+    });
+    final router = GoRouter(
+      initialLocation: '/search',
+      routes: [
+        GoRoute(path: '/search', builder: (_, _) => const SearchPage.catalog()),
+      ],
+    );
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          databaseProvider.overrideWithValue(database),
+          podcastSearchProvider.overrideWithValue(
+            PodcastSearchRepository(database, searchNetwork),
+          ),
+          feedRepositoryProvider.overrideWithValue(repository),
+          remoteImagesProvider.overrideWith((_) => Stream.value(false)),
+        ],
+        child: MaterialApp.router(
+          theme: TrickleTheme.dark,
+          routerConfig: router,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(EditableText), 'signal');
+    await tester.pump(const Duration(milliseconds: 500));
+    await tester.pumpAndSettle();
+
+    final row = find.ancestor(
+      of: find.text('Second Signal'),
+      matching: find.byType(ListTile),
+    );
+    await tester.tap(
+      find.descendant(of: row, matching: find.text('Subscribe')),
+    );
+    await pumpUntil(
+      tester,
+      find.descendant(of: row, matching: find.text('Subscribed')),
+    );
+    final feed = (await tester.runAsync(
+      () => database.select(database.feeds).getSingle(),
+    ))!;
+    expect(feed.feedUrl, 'https://moved.test/feed.xml');
+
+    await tester.runAsync(() => repository.deleteFeed(feed.id));
+    await pumpUntil(
+      tester,
+      find.descendant(of: row, matching: find.text('Subscribe')),
+    );
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump(const Duration(milliseconds: 1));
+    router.dispose();
+  });
+
+  testWidgets(
+    'a retained unsubscribed redirected feed clears Subscribed from a null snapshot',
+    (tester) async {
+      final database = AppDatabase.forTesting(NativeDatabase.memory());
+      final searchNetwork = SafeNetworkClient.forTesting(
+        Dio()..httpClientAdapter = _CatalogAdapter(),
+        addressValidator: (_) async {},
+      );
+      final feedNetwork = SafeNetworkClient.forTesting(
+        Dio()..httpClientAdapter = _MovedFeedAdapter(),
+        addressValidator: (_) async {},
+      );
+      final repository = FeedRepository(
+        database: database,
+        network: feedNetwork,
+        privateFeeds: PrivateFeedStore(),
+      );
+      addTearDown(() async {
+        searchNetwork.close();
+        feedNetwork.close();
+        await database.close();
+      });
+      final snapshots = StreamController<Feed?>.broadcast();
+      final snapshotProvider = StreamProvider<Feed?>((_) => snapshots.stream);
+      final router = GoRouter(
+        initialLocation: '/search',
+        routes: [
+          GoRoute(
+            path: '/search',
+            builder: (_, _) => const SearchPage.catalog(),
+          ),
+        ],
+      );
+      try {
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              databaseProvider.overrideWithValue(database),
+              podcastSearchProvider.overrideWithValue(
+                PodcastSearchRepository(database, searchNetwork),
+              ),
+              feedRepositoryProvider.overrideWithValue(repository),
+              feedSnapshotProvider.overrideWith(
+                (ref, _) => ref.watch(snapshotProvider).value,
+              ),
+              remoteImagesProvider.overrideWith((_) => Stream.value(false)),
+            ],
+            child: MaterialApp.router(
+              theme: TrickleTheme.dark,
+              routerConfig: router,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        await tester.enterText(find.byType(EditableText), 'signal');
+        await tester.pump(const Duration(milliseconds: 500));
+        await tester.pumpAndSettle();
+
+        final row = find.ancestor(
+          of: find.text('Second Signal'),
+          matching: find.byType(ListTile),
+        );
+        await tester.tap(
+          find.descendant(of: row, matching: find.text('Subscribe')),
+        );
+        await pumpUntil(
+          tester,
+          find.descendant(of: row, matching: find.text('Subscribed')),
+        );
+        final feed = (await tester.runAsync(
+          () => database.select(database.feeds).getSingle(),
+        ))!;
+        expect(feed.feedUrl, 'https://moved.test/feed.xml');
+
+        await tester.runAsync(() async {
+          await database
+              .update(database.episodes)
+              .write(const EpisodesCompanion(starred: Value(true)));
+          await repository.deleteFeed(feed.id);
+        });
+        final retained = (await tester.runAsync(
+          () => database.feedById(feed.id),
+        ))!;
+        expect(retained.subscribed, isFalse);
+
+        snapshots.add(retained);
+        await pumpUntil(
+          tester,
+          find.descendant(of: row, matching: find.text('Subscribe')),
+        );
+        expect(
+          find.descendant(of: row, matching: find.text('Subscribed')),
+          findsNothing,
+        );
+      } finally {
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pump(const Duration(milliseconds: 1));
+        await snapshots.close();
+        router.dispose();
+      }
+    },
+  );
+
   testWidgets('catalog keeps results only for equivalent queries', (
     tester,
   ) async {
@@ -833,6 +1012,86 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('add YouTube feed accepts http:// YouTube handle URLs', (
+    tester,
+  ) async {
+    FlutterSecureStorage.setMockInitialValues({});
+    final database = AppDatabase.forTesting(NativeDatabase.memory());
+    final adapter = _YouTubeFeedAdapter();
+    final network = SafeNetworkClient.forTesting(
+      Dio()..httpClientAdapter = adapter,
+      addressValidator: (_) async {},
+    );
+    final repository = FeedRepository(
+      database: database,
+      network: network,
+      privateFeeds: PrivateFeedStore(storage: const FlutterSecureStorage()),
+    );
+    final router = GoRouter(
+      routes: [
+        GoRoute(
+          path: '/',
+          builder: (context, _) => Scaffold(
+            body: FilledButton(
+              onPressed: () => showDialog<void>(
+                context: context,
+                builder: (_) => const AddFeedDialog.youtube(),
+              ),
+              child: const Text('Add YouTube'),
+            ),
+          ),
+        ),
+        GoRoute(
+          path: '/feed/:id',
+          builder: (_, state) =>
+              Scaffold(body: Text('Details: ${state.pathParameters['id']}')),
+        ),
+      ],
+    );
+    addTearDown(() async {
+      router.dispose();
+      network.close();
+      await database.close();
+    });
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          databaseProvider.overrideWithValue(database),
+          feedRepositoryProvider.overrideWithValue(repository),
+        ],
+        child: MaterialApp.router(
+          theme: TrickleTheme.dark,
+          routerConfig: router,
+        ),
+      ),
+    );
+    await tester.tap(find.text('Add YouTube'));
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.byType(EditableText).first,
+      'http://youtube.com/@channel',
+    );
+    await tester.tap(find.text('Subscribe'));
+    await pumpUntilCondition(
+      tester,
+      () => find.byType(AddFeedDialog).evaluate().isEmpty,
+    );
+    await tester.pump(const Duration(milliseconds: 300));
+
+    final feed = (await database.select(database.feeds).get()).single;
+    expect(
+      feed.feedUrl,
+      'https://www.youtube.com/feeds/videos.xml?channel_id=UC_x5XG1OV2P6uZZ5FSM9Ttw',
+    );
+    expect(feed.kind, FeedKind.reader.index);
+    expect(adapter.requestedSchemes, everyElement('https'));
+    expect(find.text('Details: ${feed.id}'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump(const Duration(milliseconds: 1));
+  });
+
   testWidgets('feed subscription leaves the add dialog dismissible', (
     tester,
   ) async {
@@ -998,6 +1257,32 @@ final class _BlockingFeedAdapter implements HttpClientAdapter {
   void close({bool force = false}) {}
 }
 
+/// Permanently moves the second catalog feed to another host.
+final class _MovedFeedAdapter implements HttpClientAdapter {
+  final _feed = _ImmediateFeedAdapter();
+
+  @override
+  Future<ResponseBody> fetch(
+    RequestOptions options,
+    Stream<Uint8List>? requestStream,
+    Future<void>? cancelFuture,
+  ) async {
+    if (options.uri.host == 'second.test') {
+      return ResponseBody.fromString(
+        '',
+        301,
+        headers: {
+          'location': ['https://moved.test/feed.xml'],
+        },
+      );
+    }
+    return _feed.fetch(options, requestStream, cancelFuture);
+  }
+
+  @override
+  void close({bool force = false}) {}
+}
+
 final class _ImmediateFeedAdapter implements HttpClientAdapter {
   @override
   Future<ResponseBody> fetch(
@@ -1035,6 +1320,47 @@ final class _ImmediateFeedAdapter implements HttpClientAdapter {
       200,
       headers: {
         Headers.contentTypeHeader: ['application/rss+xml'],
+      },
+    );
+  }
+
+  @override
+  void close({bool force = false}) {}
+}
+
+final class _YouTubeFeedAdapter implements HttpClientAdapter {
+  final requestedSchemes = <String>[];
+
+  @override
+  Future<ResponseBody> fetch(
+    RequestOptions options,
+    Stream<Uint8List>? requestStream,
+    Future<void>? cancelFuture,
+  ) async {
+    requestedSchemes.add(options.uri.scheme);
+    if (options.uri.path == '/@channel') {
+      return ResponseBody.fromString(
+        '<html><head><meta itemprop="channelId" content="UC_x5XG1OV2P6uZZ5FSM9Ttw"></head></html>',
+        200,
+        headers: {
+          Headers.contentTypeHeader: ['text/html'],
+        },
+      );
+    }
+    return ResponseBody.fromString(
+      '''
+      <feed xmlns="http://www.w3.org/2005/Atom">
+        <title>Signal Channel</title>
+        <entry>
+          <id>yt:video:dQw4w9WgXcQ</id>
+          <title>Demo video</title>
+          <link rel="alternate" href="https://www.youtube.com/watch?v=dQw4w9WgXcQ"/>
+        </entry>
+      </feed>
+      ''',
+      200,
+      headers: {
+        Headers.contentTypeHeader: ['application/atom+xml'],
       },
     );
   }
