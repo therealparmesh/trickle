@@ -7,7 +7,7 @@
 - Apple ID: 6792352845
 - Bundle ID: com.parmscript.trickle
 - Version: 1.4.3
-- Build: 95
+- Build: 96
 
 ## Name
 
@@ -102,7 +102,7 @@ The checked-in 1320×2868 iPhone images use the original fictional fixtures. Fol
 
 ## Version 1.4.3 release notes
 
-Nostr profiles keep their name, picture and relays even for authors who post often. Long-form articles that cite other posts now appear, and edits keep the original date.
+Active Nostr profiles keep their name, picture and relays, and deleted posts stay removed. Long-form articles that cite other posts now appear, and edits keep the original date.
 
 This update also fixes Up next after skipping near the end of an episode, playback that could stall when a stream ended early, and images on some websites.
 

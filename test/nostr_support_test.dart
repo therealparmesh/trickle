@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:bip340/bip340.dart' as bip340;
 import 'package:crypto/crypto.dart';
@@ -17,6 +18,7 @@ import 'package:trickle/data/repositories/article_repository.dart';
 import 'package:trickle/data/repositories/feed_repository.dart';
 import 'package:trickle/data/repositories/nostr_repository.dart';
 import 'package:trickle/data/security/private_feed_store.dart';
+import 'package:trickle/services/backup_service.dart';
 
 void main() {
   test(
@@ -941,6 +943,324 @@ void main() {
     )..where((row) => row.feedId.equals(broken.id))).go();
     expect(await nostr.refresh(broken), isFalse);
   });
+
+  test('kind 5 deletions behind more than 200 newer notes and replies purge e and a posts', () async {
+    const privateKey =
+        '0000000000000000000000000000000000000000000000000000000000000003';
+    final publicKey = bip340.getPublicKey(privateKey);
+    final address = '30023:$publicKey:daily';
+    Map<String, Object?> signed(
+      int date,
+      int kind,
+      List<List<String>> tags,
+      String content,
+    ) => _signedEvent(
+      privateKey: privateKey,
+      publicKey: publicKey,
+      createdAt: date,
+      kind: kind,
+      tags: tags,
+      content: content,
+    );
+    final deletedNote = signed(100, 1, const [], 'Vanishing note uniquealpha');
+    final deletedArticle = signed(100, 30023, const [
+      ['d', 'daily'],
+      ['title', 'Vanishing essay uniquebeta'],
+    ], 'Deleted article body');
+    final deletion = signed(105, 5, [
+      ['e', deletedNote['id'] as String],
+      ['a', address],
+    ], '');
+    final parentId = 'b' * 64;
+    final newerNotesAndReplies = [
+      for (var index = 0; index < 205; index++)
+        signed(
+          200 + index,
+          1,
+          index.isEven
+              ? [
+                  ['e', parentId, '', 'reply'],
+                ]
+              : const [],
+          'Recent item $index',
+        ),
+    ];
+
+    var events = [deletedNote, deletedArticle];
+    final database = AppDatabase.forTesting(NativeDatabase.memory());
+    final network = _testNetwork(() => _ScriptedRelaySocket(events: events));
+    addTearDown(database.close);
+    addTearDown(network.close);
+    final repository = NostrRepository(database: database, network: network);
+    final feed = await repository.subscribe(encodeNpub(publicKey));
+
+    expect(await database.select(database.articles).get(), hasLength(2));
+    expect(await database.search('uniquealpha'), hasLength(1));
+    expect(await database.search('uniquebeta'), hasLength(1));
+
+    events = [deletion, ...newerNotesAndReplies];
+    expect(await repository.refresh(feed), isTrue);
+
+    final articles = await database.select(database.articles).get();
+    expect(
+      articles.where((row) => row.sourceEventId == deletedNote['id']),
+      isEmpty,
+    );
+    expect(articles.where((row) => row.sourceAddress == address), isEmpty);
+    expect(await database.search('uniquealpha'), isEmpty);
+    expect(await database.search('uniquebeta'), isEmpty);
+
+    final deletions = await database.select(database.nostrDeletions).get();
+    expect(
+      deletions.map((row) => (row.target, row.deletedAt.toUtc())),
+      unorderedEquals([
+        (
+          'e:${deletedNote['id']}',
+          DateTime.fromMillisecondsSinceEpoch(105000, isUtc: true),
+        ),
+        (
+          'a:$address',
+          DateTime.fromMillisecondsSinceEpoch(105000, isUtc: true),
+        ),
+      ]),
+    );
+  });
+
+  test('multi-relay refresh honors kind 5 behind more than 200 newer notes over a lagging relay', () async {
+    const privateKey =
+        '0000000000000000000000000000000000000000000000000000000000000003';
+    final publicKey = bip340.getPublicKey(privateKey);
+    Map<String, Object?> signed(
+      int date,
+      int kind,
+      List<List<String>> tags,
+      String content,
+    ) => _signedEvent(
+      privateKey: privateKey,
+      publicKey: publicKey,
+      createdAt: date,
+      kind: kind,
+      tags: tags,
+      content: content,
+    );
+    final deletedNote = signed(100, 1, const [], 'Do not resurrect me');
+    final deletion = signed(105, 5, [
+      ['e', deletedNote['id'] as String],
+    ], '');
+    final newerNotes = [
+      for (var index = 0; index < 205; index++)
+        signed(200 + index, 1, const [], 'Newer note $index'),
+    ];
+
+    var phase = 0;
+    final database = AppDatabase.forTesting(NativeDatabase.memory());
+    final network = SafeNetworkClient.forTesting(
+      Dio(),
+      addressValidator: (_) async {},
+      webSocketConnector: (uri, _) async {
+        if (phase == 0) {
+          return _ScriptedRelaySocket(events: [deletedNote]);
+        }
+        if (phase == 1) {
+          if (uri.host == 'relay.damus.io') {
+            return _ScriptedRelaySocket(events: [deletion, ...newerNotes]);
+          }
+          if (uri.host == 'nos.lol') {
+            return _ScriptedRelaySocket(events: [deletedNote]);
+          }
+          return _ScriptedRelaySocket();
+        }
+        return _ScriptedRelaySocket(events: [deletedNote]);
+      },
+    );
+    addTearDown(database.close);
+    addTearDown(network.close);
+    final repository = NostrRepository(database: database, network: network);
+
+    final feed = await repository.subscribe(encodeNpub(publicKey));
+    expect(await database.select(database.articles).get(), hasLength(1));
+
+    phase = 1;
+    expect(await repository.refresh(feed), isTrue);
+    expect(
+      (await database.select(database.articles).get()).where(
+        (row) => row.sourceEventId == deletedNote['id'],
+      ),
+      isEmpty,
+    );
+    final deletions = await database.select(database.nostrDeletions).get();
+    expect(deletions.map((row) => row.target), ['e:${deletedNote['id']}']);
+
+    // A later refresh where every relay lags still refuses resurrection.
+    phase = 2;
+    expect(await repository.refresh(feed), isTrue);
+    expect(
+      (await database.select(database.articles).get()).where(
+        (row) => row.sourceEventId == deletedNote['id'],
+      ),
+      isEmpty,
+    );
+  });
+
+  test('refreshing a restored pre-deletion backup against kind 5 behind more than 200 newer notes purges the post and blocks re-import', () async {
+    const privateKey =
+        '0000000000000000000000000000000000000000000000000000000000000003';
+    final publicKey = bip340.getPublicKey(privateKey);
+    Map<String, Object?> signed(
+      int date,
+      int kind,
+      List<List<String>> tags,
+      String content,
+    ) => _signedEvent(
+      privateKey: privateKey,
+      publicKey: publicKey,
+      createdAt: date,
+      kind: kind,
+      tags: tags,
+      content: content,
+    );
+    final deletedNote = signed(100, 1, const [], 'Backed up note uniquegamma');
+    final deletion = signed(105, 5, [
+      ['e', deletedNote['id'] as String],
+    ], '');
+    final newerNotes = [
+      for (var index = 0; index < 205; index++)
+        signed(200 + index, 1, const [], 'Post-backup note $index'),
+    ];
+
+    final sourceDb = AppDatabase.forTesting(NativeDatabase.memory());
+    final sourceNetwork = _testNetwork(
+      () => _ScriptedRelaySocket(events: [deletedNote]),
+    );
+    addTearDown(sourceNetwork.close);
+    final backupDir = await Directory.systemTemp.createTemp(
+      'nostr-deletion-backup-',
+    );
+    addTearDown(() => backupDir.delete(recursive: true));
+    final backupFile = File('${backupDir.path}/library.zip');
+    try {
+      await NostrRepository(
+        database: sourceDb,
+        network: sourceNetwork,
+      ).subscribe(encodeNpub(publicKey));
+      await BackupService(sourceDb).exportToFile(backupFile);
+    } finally {
+      await sourceDb.close();
+    }
+
+    final targetDb = AppDatabase.forTesting(NativeDatabase.memory());
+    final targetNetwork = _testNetwork(
+      () => _ScriptedRelaySocket(events: [deletion, ...newerNotes]),
+    );
+    addTearDown(targetDb.close);
+    addTearDown(targetNetwork.close);
+    final targetBackups = BackupService(targetDb);
+    await targetBackups.importFile(backupFile);
+
+    final restoredFeed = (await targetDb.select(targetDb.feeds).get()).single;
+    expect(await targetDb.select(targetDb.articles).get(), hasLength(1));
+
+    final targetRepository = NostrRepository(
+      database: targetDb,
+      network: targetNetwork,
+    );
+    expect(await targetRepository.refresh(restoredFeed), isTrue);
+    expect(
+      (await targetDb.select(targetDb.articles).get()).where(
+        (row) => row.sourceEventId == deletedNote['id'],
+      ),
+      isEmpty,
+    );
+    expect(await targetDb.search('uniquegamma'), isEmpty);
+    expect(
+      (await targetDb.select(targetDb.nostrDeletions).get()).map(
+        (row) => row.target,
+      ),
+      ['e:${deletedNote['id']}'],
+    );
+
+    // Re-importing the same pre-deletion backup must not bring it back.
+    await targetBackups.importFile(backupFile);
+    expect(
+      (await targetDb.select(targetDb.articles).get()).where(
+        (row) => row.sourceEventId == deletedNote['id'],
+      ),
+      isEmpty,
+    );
+    expect(await targetDb.search('uniquegamma'), isEmpty);
+  });
+
+  test('receive caps isolate profile, relay list, and deletion when a relay ignores limits', () async {
+    const privateKey =
+        '0000000000000000000000000000000000000000000000000000000000000003';
+    final publicKey = bip340.getPublicKey(privateKey);
+    Map<String, Object?> signed(
+      int date,
+      int kind,
+      List<List<String>> tags,
+      String content,
+    ) => _signedEvent(
+      privateKey: privateKey,
+      publicKey: publicKey,
+      createdAt: date,
+      kind: kind,
+      tags: tags,
+      content: content,
+    );
+    final deletedNote = signed(100, 1, const [], 'Purge despite flood');
+    final floodPosts = [
+      for (var index = 0; index < 260; index++)
+        signed(200 + index, 1, const [], 'Flood note $index'),
+    ];
+    final unknownKind = signed(460, 7, const [], '+');
+    final profile = signed(
+      101,
+      0,
+      const [],
+      jsonEncode({'display_name': 'Isolated Author'}),
+    );
+    final relays = signed(102, 10002, const [
+      ['r', 'wss://relay.example/'],
+    ], '');
+    final deletion = signed(103, 5, [
+      ['e', deletedNote['id'] as String],
+    ], '');
+
+    var events = [deletedNote];
+    var ignoreLimits = false;
+    final database = AppDatabase.forTesting(NativeDatabase.memory());
+    final network = _testNetwork(
+      () => _ScriptedRelaySocket(events: events, ignoreLimits: ignoreLimits),
+    );
+    addTearDown(database.close);
+    addTearDown(network.close);
+    final repository = NostrRepository(database: database, network: network);
+    final feed = await repository.subscribe(encodeNpub(publicKey));
+    expect(await database.select(database.articles).get(), hasLength(1));
+
+    // Stream >250 posts and an unknown kind before kind 0, 10002, and 5.
+    ignoreLimits = true;
+    events = [...floodPosts, unknownKind, profile, relays, deletion];
+    expect(await repository.refresh(feed), isTrue);
+
+    expect((await database.feedById(feed.id))?.title, 'Isolated Author');
+    expect(
+      (await database.select(database.nostrRelays).get()).map((row) => row.url),
+      contains('wss://relay.example'),
+    );
+    final articles = await database.select(database.articles).get();
+    expect(articles, hasLength(200));
+    expect(
+      articles.where((row) => row.sourceEventId == deletedNote['id']),
+      isEmpty,
+    );
+    expect(
+      (await database.select(database.nostrDeletions).get()).map(
+        (row) => row.target,
+      ),
+      ['e:${deletedNote['id']}'],
+    );
+  });
 }
 
 final class _BeforeProfileQueryInterceptor extends QueryInterceptor {
@@ -990,6 +1310,7 @@ final class _ScriptedRelaySocket implements NetworkWebSocket {
     this.release,
     this.closeGate,
     this.onRequest,
+    this.ignoreLimits = false,
   });
 
   final List<Map<String, Object?>> events;
@@ -998,6 +1319,7 @@ final class _ScriptedRelaySocket implements NetworkWebSocket {
   final Future<void>? release;
   final Future<void>? closeGate;
   final void Function()? onRequest;
+  final bool ignoreLimits;
   final StreamController<Object?> _messages = StreamController<Object?>();
   bool closed = false;
 
@@ -1031,6 +1353,7 @@ final class _ScriptedRelaySocket implements NetworkWebSocket {
 
   /// Applies each filter's kinds and limit like a relay, keeping send order.
   List<Map<String, Object?>> _matching(Iterable<Object?> filters) {
+    if (ignoreLimits) return events;
     final selected = <Map<String, Object?>>{};
     for (final filter in filters.cast<Map<String, Object?>>()) {
       final kinds = (filter['kinds'] as List<Object?>?)?.cast<int>();

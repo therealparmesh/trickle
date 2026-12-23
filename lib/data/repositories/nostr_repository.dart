@@ -279,6 +279,7 @@ final class NostrRepository {
     }
     final subscription = 'trickle-${DateTime.now().microsecondsSinceEpoch}';
     final events = <Map<String, Object?>>[];
+    final bucketCounts = <_RelayEventBucket, int>{};
     var receivedBytes = 0;
     final done = Completer<_RelayCompletion>();
     late final StreamSubscription<Object?> stream;
@@ -304,9 +305,16 @@ final class NostrRepository {
             done.complete(_RelayCompletion.endOfStoredEvents);
           } else if (decoded.first == 'EVENT' &&
               decoded.length >= 3 &&
-              decoded[2] is Map &&
-              events.length < 250) {
-            events.add((decoded[2] as Map).cast<String, Object?>());
+              decoded[2] is Map) {
+            final event = (decoded[2] as Map).cast<String, Object?>();
+            final bucket = _RelayEventBucket.forKind(event['kind']);
+            if (bucket != null) {
+              final count = bucketCounts[bucket] ?? 0;
+              if (count < bucket.limit) {
+                bucketCounts[bucket] = count + 1;
+                events.add(event);
+              }
+            }
           } else if (decoded.first == 'CLOSED') {
             done.complete(_RelayCompletion.closed);
           }
@@ -328,7 +336,7 @@ final class NostrRepository {
           'REQ',
           subscription,
           // Relays apply each limit across its filter's kinds, so recent posts
-          // must not crowd out the profile and relay list.
+          // must not crowd out the profile, relay list, or deletions.
           {
             'authors': [publicKey],
             'kinds': [0],
@@ -341,7 +349,12 @@ final class NostrRepository {
           },
           {
             'authors': [publicKey],
-            'kinds': [5, ...nostrPostKinds],
+            'kinds': [5],
+            'limit': 200,
+          },
+          {
+            'authors': [publicKey],
+            'kinds': [...nostrPostKinds],
             'limit': 200,
           },
         ]),
@@ -644,6 +657,25 @@ final class NostrRepository {
     final npub = encodeNpub(publicKey);
     return '${npub.substring(0, 12)}…${npub.substring(npub.length - 6)}';
   }
+}
+
+enum _RelayEventBucket {
+  profile(5),
+  relays(5),
+  deletions(200),
+  posts(200);
+
+  const _RelayEventBucket(this.limit);
+
+  final int limit;
+
+  static _RelayEventBucket? forKind(Object? kind) => switch (kind) {
+    0 => profile,
+    10002 => relays,
+    5 => deletions,
+    final int value when nostrPostKinds.contains(value) => posts,
+    _ => null,
+  };
 }
 
 enum _RelayCompletion {

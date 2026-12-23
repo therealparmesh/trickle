@@ -2,7 +2,7 @@
 
 ## What to test
 
-Follow a Nostr author who posts often and refresh. Check that their name, picture and long-form articles appear, and that an edited article keeps its original date.
+Follow a Nostr author who posts often and refresh. Check that their name, picture and long-form articles appear, deleted posts stay removed, and an edited article keeps its original date.
 
 During the last minute of an episode, skip to the next one. Check that the finished episode leaves Up next and doesn't play again.
 
