@@ -2,11 +2,9 @@
 
 ## What to test
 
-Follow a Nostr author who posts often and refresh. Check that their name, picture and long-form articles appear, deleted posts stay removed, and an edited article keeps its original date.
+Follow a Nostr author with many long-form Markdown articles and refresh. Check that their articles load cleanly without hitting a relay size limit.
 
-During the last minute of an episode, skip to the next one. Check that the finished episode leaves Up next and doesn't play again.
-
-Open articles whose images use modern formats and confirm they appear in reader view. Queue several downloads and check that Pause appears only once a download starts.
+Delete a post on a Nostr profile and refresh across relays. Check that the deleted post stays removed even if one relay disconnects early, and that profile details and relay lists stay intact.
 
 ## Internal regression checklist
 

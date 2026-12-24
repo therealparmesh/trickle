@@ -21,6 +21,8 @@ const _defaultNostrRelays = <String>[
   'wss://relay.primal.net',
 ];
 
+const _maxRelayBytes = 8 * 1024 * 1024;
+
 final class NostrRepository {
   NostrRepository({
     required AppDatabase database,
@@ -238,31 +240,22 @@ final class NostrRepository {
         }
       }),
     );
-    final successful = outcomes
-        .whereType<List<Map<String, Object?>>>()
+    final results = outcomes
+        .whereType<({bool complete, List<Map<String, Object?>> events})>()
         .toList();
-    if (successful.isEmpty) {
+    if (!results.any((result) => result.complete)) {
       throw const NetworkException('Couldn’t reach this profile’s relays.');
     }
     final byPayload = <String, Map<String, Object?>>{};
-    for (final events in successful) {
-      for (final event in events) {
-        final fingerprint = jsonEncode([
-          event['id'],
-          event['pubkey'],
-          event['created_at'],
-          event['kind'],
-          event['tags'],
-          event['content'],
-          event['sig'],
-        ]);
-        byPayload.putIfAbsent(fingerprint, () => event);
+    for (final result in results) {
+      for (final event in result.events) {
+        byPayload.putIfAbsent(_eventFingerprint(event), () => event);
       }
     }
     return byPayload.values.toList(growable: false);
   }
 
-  Future<List<Map<String, Object?>>> _loadRelay(
+  Future<({bool complete, List<Map<String, Object?>> events})> _loadRelay(
     String publicKey,
     Uri relay,
     Duration timeout,
@@ -275,23 +268,24 @@ final class NostrRepository {
     final remaining = timeout - stopwatch.elapsed;
     if (remaining <= Duration.zero) {
       _closeRelay(connection);
-      throw const NetworkException('The relay request timed out.');
+      return (complete: false, events: const <Map<String, Object?>>[]);
     }
     final subscription = 'trickle-${DateTime.now().microsecondsSinceEpoch}';
     final events = <Map<String, Object?>>[];
+    final seenPayloads = <String>{};
     final bucketCounts = <_RelayEventBucket, int>{};
     var receivedBytes = 0;
-    final done = Completer<_RelayCompletion>();
+    final done = Completer<bool>();
     late final StreamSubscription<Object?> stream;
     final timer = Timer(remaining, () {
-      if (!done.isCompleted) done.complete(_RelayCompletion.timedOut);
+      if (!done.isCompleted) done.complete(false);
     });
     stream = connection.messages.listen(
       (message) {
         if (done.isCompleted || message is! String) return;
         receivedBytes += utf8.encode(message).length;
-        if (receivedBytes > 2 * 1024 * 1024) {
-          done.complete(_RelayCompletion.limitReached);
+        if (receivedBytes > _maxRelayBytes) {
+          done.complete(false);
           return;
         }
         try {
@@ -302,31 +296,32 @@ final class NostrRepository {
             return;
           }
           if (decoded.first == 'EOSE') {
-            done.complete(_RelayCompletion.endOfStoredEvents);
+            done.complete(true);
           } else if (decoded.first == 'EVENT' &&
               decoded.length >= 3 &&
               decoded[2] is Map) {
             final event = (decoded[2] as Map).cast<String, Object?>();
             final bucket = _RelayEventBucket.forKind(event['kind']);
-            if (bucket != null) {
+            if (bucket != null && event['pubkey'] == publicKey) {
               final count = bucketCounts[bucket] ?? 0;
-              if (count < bucket.limit) {
+              if (count < bucket.limit &&
+                  seenPayloads.add(_eventFingerprint(event))) {
                 bucketCounts[bucket] = count + 1;
                 events.add(event);
               }
             }
           } else if (decoded.first == 'CLOSED') {
-            done.complete(_RelayCompletion.closed);
+            done.complete(false);
           }
         } on Object {
           // Ignore malformed relay messages; verified events remain usable.
         }
       },
-      onError: (Object error, StackTrace stackTrace) {
-        if (!done.isCompleted) done.completeError(error, stackTrace);
+      onError: (Object _, StackTrace _) {
+        if (!done.isCompleted) done.complete(false);
       },
       onDone: () {
-        if (!done.isCompleted) done.complete(_RelayCompletion.disconnected);
+        if (!done.isCompleted) done.complete(false);
       },
       cancelOnError: false,
     );
@@ -359,27 +354,37 @@ final class NostrRepository {
           },
         ]),
       );
-      final completion = await done.future;
-      if (completion != _RelayCompletion.endOfStoredEvents) {
-        throw NetworkException(switch (completion) {
-          _RelayCompletion.timedOut => 'The relay request timed out.',
-          _RelayCompletion.limitReached =>
-            'The relay response exceeded the safety limit.',
-          _ => 'The relay closed before completing its response.',
-        });
+      final complete = await done.future;
+      if (!complete) {
+        return (
+          complete: false,
+          events: events
+              .where((event) => event['kind'] == 5)
+              .toList(growable: false),
+        );
       }
       try {
         connection.add(jsonEncode(['CLOSE', subscription]));
       } on Object {
         // Valid events remain usable when the relay has already closed.
       }
-      return events;
+      return (complete: true, events: events);
     } finally {
       timer.cancel();
       unawaited(stream.cancel().catchError((Object _) {}));
       _closeRelay(connection);
     }
   }
+
+  String _eventFingerprint(Map<String, Object?> event) => jsonEncode([
+    event['id'],
+    event['pubkey'],
+    event['created_at'],
+    event['kind'],
+    event['tags'],
+    event['content'],
+    event['sig'],
+  ]);
 
   void _closeRelay(NetworkWebSocket connection) {
     // A stalled closing handshake must not extend the refresh deadline.
@@ -676,12 +681,4 @@ enum _RelayEventBucket {
     final int value when nostrPostKinds.contains(value) => posts,
     _ => null,
   };
-}
-
-enum _RelayCompletion {
-  endOfStoredEvents,
-  closed,
-  disconnected,
-  limitReached,
-  timedOut,
 }

@@ -6,8 +6,8 @@
 - On-device name: trickle
 - Apple ID: 6792352845
 - Bundle ID: com.parmscript.trickle
-- Version: 1.4.3
-- Build: 96
+- Version: 1.4.4
+- Build: 97
 
 ## Name
 
@@ -100,11 +100,9 @@ The checked-in 1320×2868 iPhone images use the original fictional fixtures. Fol
 - Distribution: Public App Store
 - Release option: Automatically release after App Review approval
 
-## Version 1.4.3 release notes
+## Version 1.4.4 release notes
 
-Active Nostr profiles keep their name, picture and relays, and deleted posts stay removed. Long-form articles that cite other posts now appear, and edits keep the original date.
-
-This update also fixes Up next after skipping near the end of an episode, playback that could stall when a stream ended early, and images on some websites.
+Nostr profile refreshes now handle large long-form Markdown feeds more reliably, keep verified deletions even when a relay stops early, and ignore misdirected or duplicate relay events.
 
 ## Privacy declarations
 

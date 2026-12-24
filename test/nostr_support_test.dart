@@ -1261,6 +1261,307 @@ void main() {
       ['e:${deletedNote['id']}'],
     );
   });
+
+  test(
+    'wrong-pubkey and duplicate EVENT frames cannot exhaust relay buckets',
+    () async {
+      const privateKey =
+          '0000000000000000000000000000000000000000000000000000000000000003';
+      const otherPrivateKey =
+          '0000000000000000000000000000000000000000000000000000000000000004';
+      final publicKey = bip340.getPublicKey(privateKey);
+      final otherPublicKey = bip340.getPublicKey(otherPrivateKey);
+      Map<String, Object?> signed(
+        String key,
+        String author,
+        int date,
+        int kind,
+        List<List<String>> tags,
+        String content,
+      ) => _signedEvent(
+        privateKey: key,
+        publicKey: author,
+        createdAt: date,
+        kind: kind,
+        tags: tags,
+        content: content,
+      );
+      final deletedNote = signed(
+        privateKey,
+        publicKey,
+        100,
+        1,
+        const [],
+        'Remove me',
+      );
+      final oldProfile = signed(
+        privateKey,
+        publicKey,
+        101,
+        0,
+        const [],
+        jsonEncode({'display_name': 'Old Name'}),
+      );
+      final newProfile = signed(
+        privateKey,
+        publicKey,
+        102,
+        0,
+        const [],
+        jsonEncode({'display_name': 'Surviving Author'}),
+      );
+      final oldRelays = signed(privateKey, publicKey, 101, 10002, const [
+        ['r', 'wss://old.example/'],
+      ], '');
+      final newRelays = signed(privateKey, publicKey, 102, 10002, const [
+        ['r', 'wss://fresh.example/'],
+      ], '');
+      final unrelatedDeletion = signed(privateKey, publicKey, 101, 5, [
+        ['e', 'c' * 64],
+      ], '');
+      final realDeletion = signed(privateKey, publicKey, 102, 5, [
+        ['e', deletedNote['id'] as String],
+      ], '');
+
+      var events = [deletedNote];
+      var ignoreLimits = false;
+      final database = AppDatabase.forTesting(NativeDatabase.memory());
+      final network = _testNetwork(
+        () => _ScriptedRelaySocket(events: events, ignoreLimits: ignoreLimits),
+      );
+      addTearDown(database.close);
+      addTearDown(network.close);
+      final repository = NostrRepository(database: database, network: network);
+      final feed = await repository.subscribe(encodeNpub(publicKey));
+      expect(await database.select(database.articles).get(), hasLength(1));
+
+      ignoreLimits = true;
+      events = [
+        for (var i = 0; i < 6; i++)
+          signed(
+            otherPrivateKey,
+            otherPublicKey,
+            200 + i,
+            0,
+            const [],
+            jsonEncode({'display_name': 'Impostor $i'}),
+          ),
+        for (var i = 0; i < 6; i++) oldProfile,
+        for (var i = 0; i < 6; i++)
+          signed(otherPrivateKey, otherPublicKey, 200 + i, 10002, [
+            ['r', 'wss://impostor-$i.example/'],
+          ], ''),
+        for (var i = 0; i < 6; i++) oldRelays,
+        for (var i = 0; i < 205; i++)
+          signed(otherPrivateKey, otherPublicKey, 200 + i, 5, [
+            ['e', 'd' * 64],
+          ], ''),
+        for (var i = 0; i < 205; i++) unrelatedDeletion,
+        newProfile,
+        newRelays,
+        realDeletion,
+      ];
+      expect(await repository.refresh(feed), isTrue);
+
+      expect((await database.feedById(feed.id))?.title, 'Surviving Author');
+      expect(
+        (await database.select(database.nostrRelays).get()).map(
+          (row) => row.url,
+        ),
+        contains('wss://fresh.example'),
+      );
+      expect(await database.select(database.articles).get(), isEmpty);
+      expect(
+        (await database.select(database.nostrDeletions).get()).map(
+          (row) => row.target,
+        ),
+        contains('e:${deletedNote['id']}'),
+      );
+    },
+  );
+
+  test('kind 5 deletions from incomplete relays still block lagging relays while all-incomplete fails', () async {
+    const privateKey =
+        '0000000000000000000000000000000000000000000000000000000000000003';
+    final publicKey = bip340.getPublicKey(privateKey);
+    Map<String, Object?> signed(
+      int date,
+      int kind,
+      List<List<String>> tags,
+      String content,
+    ) => _signedEvent(
+      privateKey: privateKey,
+      publicKey: publicKey,
+      createdAt: date,
+      kind: kind,
+      tags: tags,
+      content: content,
+    );
+    final noteA = signed(100, 1, const [], 'Deleted via closed relay');
+    final noteB = signed(101, 1, const [], 'Deleted via oversized relay');
+    final noteC = signed(102, 1, const [], 'Must stay when all incomplete');
+    final deletionA = signed(105, 5, [
+      ['e', noteA['id'] as String],
+    ], '');
+    final deletionB = signed(106, 5, [
+      ['e', noteB['id'] as String],
+    ], '');
+    final deletionC = signed(107, 5, [
+      ['e', noteC['id'] as String],
+    ], '');
+    final partialProfile = signed(
+      108,
+      0,
+      const [],
+      jsonEncode({'display_name': 'Partial Profile'}),
+    );
+    final partialPost = signed(109, 1, const [], 'Partial unverified post');
+    final oversizedFiller = {
+      'id': 'e' * 64,
+      'pubkey': publicKey,
+      'created_at': 110,
+      'kind': 1,
+      'tags': const <Object?>[],
+      'content': 'x' * (1024 * 1024),
+      'sig': 'f' * 128,
+    };
+
+    var phase = 0;
+    final database = AppDatabase.forTesting(NativeDatabase.memory());
+    final network = SafeNetworkClient.forTesting(
+      Dio(),
+      addressValidator: (_) async {},
+      webSocketConnector: (uri, _) async {
+        if (phase == 0) {
+          return _ScriptedRelaySocket(events: [noteA, noteB, noteC]);
+        }
+        if (phase == 1) {
+          if (uri.host == 'relay.damus.io') {
+            return _ScriptedRelaySocket(
+              events: [deletionA, partialProfile, partialPost],
+              closeAfterEvents: true,
+              ignoreLimits: true,
+            );
+          }
+          if (uri.host == 'nos.lol') {
+            return _ScriptedRelaySocket(events: [noteA, noteB, noteC]);
+          }
+          return _ScriptedRelaySocket(closeBeforeData: true);
+        }
+        if (phase == 2) {
+          if (uri.host == 'relay.damus.io') {
+            return _ScriptedRelaySocket(
+              events: [deletionB, for (var i = 0; i < 9; i++) oversizedFiller],
+              ignoreLimits: true,
+            );
+          }
+          if (uri.host == 'nos.lol') {
+            return _ScriptedRelaySocket(events: [noteB, noteC]);
+          }
+          return _ScriptedRelaySocket(closeBeforeData: true);
+        }
+        return _ScriptedRelaySocket(
+          events: [deletionC],
+          closeAfterEvents: true,
+          ignoreLimits: true,
+        );
+      },
+    );
+    addTearDown(database.close);
+    addTearDown(network.close);
+    final repository = NostrRepository(database: database, network: network);
+    final feed = await repository.subscribe(encodeNpub(publicKey));
+    expect(await database.select(database.articles).get(), hasLength(3));
+
+    // Phase 1: relay closes before EOSE after sending deletionA + partial data.
+    phase = 1;
+    expect(await repository.refresh(feed), isTrue);
+    var articles = await database.select(database.articles).get();
+    expect(
+      articles.map((row) => row.sourceEventId),
+      unorderedEquals([noteB['id'], noteC['id']]),
+    );
+    expect((await database.feedById(feed.id))?.title, isNot('Partial Profile'));
+    expect(
+      (await database.select(database.nostrDeletions).get()).map(
+        (row) => row.target,
+      ),
+      ['e:${noteA['id']}'],
+    );
+
+    // Phase 2: relay exceeds 8 MiB limit before EOSE after sending deletionB.
+    phase = 2;
+    expect(await repository.refresh(feed), isTrue);
+    articles = await database.select(database.articles).get();
+    expect(articles.map((row) => row.sourceEventId), [noteC['id']]);
+    expect(
+      (await database.select(database.nostrDeletions).get()).map(
+        (row) => row.target,
+      ),
+      unorderedEquals(['e:${noteA['id']}', 'e:${noteB['id']}']),
+    );
+
+    // Phase 3: all relays close before EOSE, so the refresh still fails.
+    phase = 3;
+    expect(await repository.refresh(feed), isFalse);
+    expect(
+      (await database.feedById(feed.id))?.refreshError,
+      'Couldn’t reach this profile’s relays.',
+    );
+    articles = await database.select(database.articles).get();
+    expect(articles.map((row) => row.sourceEventId), [noteC['id']]);
+    expect(
+      (await database.select(database.nostrDeletions).get()).map(
+        (row) => row.target,
+      ),
+      isNot(contains('e:${noteC['id']}')),
+    );
+  });
+
+  test('long-form kind 30023 profile above 2 MiB and within 8 MiB refreshes cleanly', () async {
+    const privateKey =
+        '0000000000000000000000000000000000000000000000000000000000000003';
+    final publicKey = bip340.getPublicKey(privateKey);
+    final body = '## Section\n\n${'Long-form markdown body. ' * 22000}';
+    final articles = [
+      for (var i = 0; i < 5; i++)
+        _signedEvent(
+          privateKey: privateKey,
+          publicKey: publicKey,
+          createdAt: 200 + i,
+          kind: 30023,
+          tags: [
+            ['d', 'essay-$i'],
+            ['title', 'Long Essay $i'],
+          ],
+          content: body,
+        ),
+    ];
+    final totalBytes = articles.fold<int>(
+      0,
+      (sum, event) =>
+          sum + utf8.encode(jsonEncode(['EVENT', 's', event])).length,
+    );
+    expect(totalBytes, greaterThan(2 * 1024 * 1024));
+    expect(totalBytes, lessThan(8 * 1024 * 1024));
+
+    final database = AppDatabase.forTesting(NativeDatabase.memory());
+    final network = _testNetwork(() => _ScriptedRelaySocket(events: articles));
+    addTearDown(database.close);
+    addTearDown(network.close);
+    final repository = NostrRepository(database: database, network: network);
+
+    final feed = await repository.subscribe(encodeNpub(publicKey));
+    expect(feed.refreshError, isNull);
+    final stored = await database.select(database.articles).get();
+    expect(stored, hasLength(5));
+    expect(
+      stored.every(
+        (row) => row.contentFormat == ArticleContentFormat.markdown.index,
+      ),
+      isTrue,
+    );
+  });
 }
 
 final class _BeforeProfileQueryInterceptor extends QueryInterceptor {
@@ -1306,6 +1607,7 @@ final class _ScriptedRelaySocket implements NetworkWebSocket {
   _ScriptedRelaySocket({
     this.events = const [],
     this.closeBeforeData = false,
+    this.closeAfterEvents = false,
     this.failCloseMessage = false,
     this.release,
     this.closeGate,
@@ -1315,6 +1617,7 @@ final class _ScriptedRelaySocket implements NetworkWebSocket {
 
   final List<Map<String, Object?>> events;
   final bool closeBeforeData;
+  final bool closeAfterEvents;
   final bool failCloseMessage;
   final Future<void>? release;
   final Future<void>? closeGate;
@@ -1346,6 +1649,10 @@ final class _ScriptedRelaySocket implements NetworkWebSocket {
       }
       for (final event in matching) {
         _messages.add(jsonEncode(['EVENT', subscription, event]));
+      }
+      if (closeAfterEvents) {
+        _messages.add(jsonEncode(['CLOSED', subscription, 'closed']));
+        return;
       }
       _messages.add(jsonEncode(['EOSE', subscription]));
     });
