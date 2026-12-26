@@ -6,6 +6,8 @@ import 'package:crypto/crypto.dart';
 import '../../core/constants.dart';
 
 const nostrPostKinds = <int>{1, 20, 21, 22, 1222, 30023, 34235, 34236};
+const nostrMaxAcceptedDeletionsPerRelay = 200;
+const nostrMaxAcceptedPostsPerRelay = 200;
 
 final class NostrEvent {
   const NostrEvent({
@@ -135,18 +137,49 @@ final class NostrRefreshData {
 
 NostrRefreshData parseAndVerifyNostrEvents(Map<String, Object?> input) {
   final expectedKey = input['publicKey'] as String;
-  final rawEvents = (input['events'] as List? ?? const []).whereType<Map>().map(
-    (event) => event.cast<String, Object?>(),
-  );
-  final events = <NostrEvent>[];
-  for (final raw in rawEvents) {
-    final event = _verifiedEvent(raw, expectedKey);
-    if (event != null) events.add(event);
+  final rawEvents = input['events'] as List? ?? const [];
+  final verifiedByIndex = List<NostrEvent?>.generate(rawEvents.length, (index) {
+    final raw = rawEvents[index];
+    if (raw is! Map) return null;
+    return _verifiedEvent(raw.cast<String, Object?>(), expectedKey);
+  }, growable: false);
+  final rawBatches = input['relayEventIndices'] as List?;
+  final batches = rawBatches == null
+      ? <List<int>>[
+          List<int>.generate(verifiedByIndex.length, (index) => index),
+        ]
+      : <List<int>>[
+          for (final batch in rawBatches)
+            if (batch is List) batch.whereType<int>().toList(growable: false),
+        ];
+
+  final acceptedById = <String, NostrEvent>{};
+  for (final batch in batches) {
+    final batchEvents = <NostrEvent>[];
+    final seenIds = <String>{};
+    for (final index in batch) {
+      if (index < 0 || index >= verifiedByIndex.length) continue;
+      final event = verifiedByIndex[index];
+      if (event != null && seenIds.add(event.id)) {
+        batchEvents.add(event);
+      }
+    }
+    batchEvents.sort(_compareEventsNewestFirst);
+    var acceptedDeletions = 0;
+    var acceptedPosts = 0;
+    for (final event in batchEvents) {
+      if (event.kind == 5) {
+        if (acceptedDeletions >= nostrMaxAcceptedDeletionsPerRelay) continue;
+        acceptedDeletions++;
+      } else if (nostrPostKinds.contains(event.kind)) {
+        if (acceptedPosts >= nostrMaxAcceptedPostsPerRelay) continue;
+        acceptedPosts++;
+      }
+      acceptedById.putIfAbsent(event.id, () => event);
+    }
   }
-  events.sort((left, right) {
-    final date = right.createdAt.compareTo(left.createdAt);
-    return date != 0 ? date : left.id.compareTo(right.id);
-  });
+
+  final events = acceptedById.values.toList()..sort(_compareEventsNewestFirst);
 
   NostrProfileData? profile;
   final deletedEvents = <String, DateTime>{};
@@ -199,6 +232,11 @@ NostrRefreshData parseAndVerifyNostrEvents(Map<String, Object?> input) {
     deletedAddresses: deletedAddresses,
     advertisedRelays: advertisedRelays,
   );
+}
+
+int _compareEventsNewestFirst(NostrEvent left, NostrEvent right) {
+  final date = right.createdAt.compareTo(left.createdAt);
+  return date != 0 ? date : left.id.compareTo(right.id);
 }
 
 void _recordLatestDeletion(

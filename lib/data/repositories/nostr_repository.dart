@@ -189,14 +189,15 @@ final class NostrRepository {
     )..where((row) => row.feedId.equals(feed.id))).get();
     final relays = _preferredRelays(storedRelays.map((relay) => relay.url));
     try {
-      final rawEvents = await _loadFromRelays(
+      final loaded = await _loadFromRelays(
         profile.publicKey,
         relays,
         totalTimeout,
       );
       final data = await compute(parseAndVerifyNostrEvents, {
         'publicKey': profile.publicKey,
-        'events': rawEvents,
+        'events': loaded.events,
+        'relayEventIndices': loaded.relayEventIndices,
       });
       final added = await _persist(feed, profile.publicKey, relays, data);
       if (feed.notifications && added > 0) onNewItems?.call(added);
@@ -223,7 +224,10 @@ final class NostrRepository {
     }
   }
 
-  Future<List<Map<String, Object?>>> _loadFromRelays(
+  Future<
+    ({List<Map<String, Object?>> events, List<List<int>> relayEventIndices})
+  >
+  _loadFromRelays(
     String publicKey,
     List<Uri> relays,
     Duration totalTimeout,
@@ -246,13 +250,21 @@ final class NostrRepository {
     if (!results.any((result) => result.complete)) {
       throw const NetworkException('Couldn’t reach this profile’s relays.');
     }
-    final byPayload = <String, Map<String, Object?>>{};
+    final events = <Map<String, Object?>>[];
+    final indexByPayload = <String, int>{};
+    final relayEventIndices = <List<int>>[];
     for (final result in results) {
+      final indices = <int>[];
       for (final event in result.events) {
-        byPayload.putIfAbsent(_eventFingerprint(event), () => event);
+        final index = indexByPayload.putIfAbsent(_eventFingerprint(event), () {
+          events.add(event);
+          return events.length - 1;
+        });
+        indices.add(index);
       }
+      if (indices.isNotEmpty) relayEventIndices.add(indices);
     }
-    return byPayload.values.toList(growable: false);
+    return (events: events, relayEventIndices: relayEventIndices);
   }
 
   Future<({bool complete, List<Map<String, Object?>> events})> _loadRelay(
@@ -304,7 +316,7 @@ final class NostrRepository {
             final bucket = _RelayEventBucket.forKind(event['kind']);
             if (bucket != null && event['pubkey'] == publicKey) {
               final count = bucketCounts[bucket] ?? 0;
-              if (count < bucket.limit &&
+              if (count < bucket.candidateLimit &&
                   seenPayloads.add(_eventFingerprint(event))) {
                 bucketCounts[bucket] = count + 1;
                 events.add(event);
@@ -345,12 +357,12 @@ final class NostrRepository {
           {
             'authors': [publicKey],
             'kinds': [5],
-            'limit': 200,
+            'limit': nostrMaxAcceptedDeletionsPerRelay,
           },
           {
             'authors': [publicKey],
             'kinds': [...nostrPostKinds],
-            'limit': 200,
+            'limit': nostrMaxAcceptedPostsPerRelay,
           },
         ]),
       );
@@ -664,15 +676,20 @@ final class NostrRepository {
   }
 }
 
+/// Per-relay candidate capacities buffered before signature verification.
+///
+/// Each bucket reserves headroom above its post-verification accepted limit so
+/// invalid or tampered frames within that headroom cannot crowd out valid
+/// events before [parseAndVerifyNostrEvents] runs.
 enum _RelayEventBucket {
-  profile(5),
-  relays(5),
-  deletions(200),
-  posts(200);
+  profile(16),
+  relays(16),
+  deletions(250),
+  posts(250);
 
-  const _RelayEventBucket(this.limit);
+  const _RelayEventBucket(this.candidateLimit);
 
-  final int limit;
+  final int candidateLimit;
 
   static _RelayEventBucket? forKind(Object? kind) => switch (kind) {
     0 => profile,

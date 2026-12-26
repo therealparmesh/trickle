@@ -6,8 +6,8 @@
 - On-device name: trickle
 - Apple ID: 6792352845
 - Bundle ID: com.parmscript.trickle
-- Version: 1.4.4
-- Build: 97
+- Version: 1.4.5
+- Build: 98
 
 ## Name
 
@@ -100,9 +100,9 @@ The checked-in 1320×2868 iPhone images use the original fictional fixtures. Fol
 - Distribution: Public App Store
 - Release option: Automatically release after App Review approval
 
-## Version 1.4.4 release notes
+## Version 1.4.5 release notes
 
-Nostr profile refreshes now handle large long-form Markdown feeds more reliably, keep verified deletions even when a relay stops early, and ignore misdirected or duplicate relay events.
+Nostr profile refreshes now keep valid profiles, relay lists, deletions, and posts even when a relay sends corrupted or invalid events ahead of them.
 
 ## Privacy declarations
 

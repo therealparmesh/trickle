@@ -2,9 +2,7 @@
 
 ## What to test
 
-Follow a Nostr author with many long-form Markdown articles and refresh. Check that their articles load cleanly without hitting a relay size limit.
-
-Delete a post on a Nostr profile and refresh across relays. Check that the deleted post stays removed even if one relay disconnects early, and that profile details and relay lists stay intact.
+Refresh Nostr profiles across multiple relays and check that profile details, relay lists, posts, and deleted-post removals stay accurate even when a relay sends malformed or tampered events ahead of them.
 
 ## Internal regression checklist
 

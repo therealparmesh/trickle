@@ -1451,7 +1451,11 @@ void main() {
         if (phase == 2) {
           if (uri.host == 'relay.damus.io') {
             return _ScriptedRelaySocket(
-              events: [deletionB, for (var i = 0; i < 9; i++) oversizedFiller],
+              events: [
+                deletionB,
+                partialPost,
+                for (var i = 0; i < 9; i++) oversizedFiller,
+              ],
               ignoreLimits: true,
             );
           }
@@ -1489,7 +1493,8 @@ void main() {
       ['e:${noteA['id']}'],
     );
 
-    // Phase 2: relay exceeds 8 MiB limit before EOSE after sending deletionB.
+    // Phase 2: relay exceeds 8 MiB limit before EOSE after sending deletionB
+    // and partialPost; deletionB is salvaged while partialPost is discarded.
     phase = 2;
     expect(await repository.refresh(feed), isTrue);
     articles = await database.select(database.articles).get();
@@ -1560,6 +1565,177 @@ void main() {
         (row) => row.contentFormat == ArticleContentFormat.markdown.index,
       ),
       isTrue,
+    );
+  });
+
+  test('invalid candidates ahead of valid profile, relays, 200 deletions, and 200 posts cannot crowd them out', () async {
+    const privateKey =
+        '0000000000000000000000000000000000000000000000000000000000000003';
+    final publicKey = bip340.getPublicKey(privateKey);
+    Map<String, Object?> signed(
+      int date,
+      int kind,
+      List<List<String>> tags,
+      String content,
+    ) => _signedEvent(
+      privateKey: privateKey,
+      publicKey: publicKey,
+      createdAt: date,
+      kind: kind,
+      tags: tags,
+      content: content,
+    );
+    Map<String, Object?> forged(int date, int kind, String content) => {
+      'id': date.toRadixString(16).padLeft(64, '0'),
+      'pubkey': publicKey,
+      'created_at': date,
+      'kind': kind,
+      'tags': const <Object?>[],
+      'content': content,
+      'sig': 'f' * 128,
+    };
+    final targetArticle = signed(
+      100,
+      1,
+      const [],
+      'Corrupted deletion target uniquedelta',
+    );
+    final validProfile = signed(
+      101,
+      0,
+      const [],
+      jsonEncode({'display_name': 'Verified After Noise'}),
+    );
+    final validRelays = signed(102, 10002, const [
+      ['r', 'wss://verified.example/'],
+    ], '');
+    final validDeletion = signed(105, 5, [
+      ['e', targetArticle['id'] as String],
+    ], '');
+    final corruptedDeletion = {...validDeletion, 'content': 'tampered'};
+    final otherDeletions = [
+      for (var i = 0; i < 199; i++)
+        signed(106 + i, 5, [
+          ['e', 'a${(i + 1).toRadixString(16).padLeft(63, '0')}'],
+        ], ''),
+    ];
+    final validPosts = [
+      for (var i = 0; i < 200; i++)
+        signed(400 + i, 1, const [], 'Legitimate post $i'),
+    ];
+
+    var events = [targetArticle];
+    var ignoreLimits = false;
+    final database = AppDatabase.forTesting(NativeDatabase.memory());
+    final network = _testNetwork(
+      () => _ScriptedRelaySocket(events: events, ignoreLimits: ignoreLimits),
+    );
+    addTearDown(database.close);
+    addTearDown(network.close);
+    final repository = NostrRepository(database: database, network: network);
+    final feed = await repository.subscribe(encodeNpub(publicKey));
+    expect(await database.select(database.articles).get(), hasLength(1));
+    expect(await database.search('uniquedelta'), hasLength(1));
+
+    ignoreLimits = true;
+    events = [
+      for (var i = 0; i < 10; i++)
+        forged(1000 + i, 0, jsonEncode({'display_name': 'Bad Profile $i'})),
+      validProfile,
+      for (var i = 0; i < 10; i++) forged(2000 + i, 10002, 'bad-relay-$i'),
+      validRelays,
+      corruptedDeletion,
+      ...otherDeletions,
+      validDeletion,
+      for (var i = 0; i < 10; i++) forged(3000 + i, 1, 'Bad post $i'),
+      ...validPosts,
+    ];
+    expect(await repository.refresh(feed), isTrue);
+
+    expect((await database.feedById(feed.id))?.title, 'Verified After Noise');
+    expect(
+      (await database.select(database.nostrRelays).get()).map((row) => row.url),
+      contains('wss://verified.example'),
+    );
+    final storedArticles = await database.select(database.articles).get();
+    expect(storedArticles, hasLength(200));
+    expect(
+      storedArticles.where((row) => row.sourceEventId == targetArticle['id']),
+      isEmpty,
+    );
+    expect(await database.search('uniquedelta'), isEmpty);
+    final storedDeletions = await database
+        .select(database.nostrDeletions)
+        .get();
+    expect(storedDeletions, hasLength(200));
+    expect(
+      storedDeletions.map((row) => row.target),
+      contains('e:${targetArticle['id']}'),
+    );
+  });
+
+  test('per-relay accepted limits preserve distinct valid events across healthy relays', () async {
+    const privateKey =
+        '0000000000000000000000000000000000000000000000000000000000000003';
+    final publicKey = bip340.getPublicKey(privateKey);
+    Map<String, Object?> signed(
+      int date,
+      int kind,
+      List<List<String>> tags,
+      String content,
+    ) => _signedEvent(
+      privateKey: privateKey,
+      publicKey: publicKey,
+      createdAt: date,
+      kind: kind,
+      tags: tags,
+      content: content,
+    );
+    final relayOnePosts = [
+      for (var i = 0; i < 200; i++)
+        signed(300 + i, 1, const [], 'Relay 1 post $i'),
+    ];
+    final relayTwoOlderPost = signed(150, 1, const [], 'Relay 2 older post');
+    final relayOneDeletions = [
+      for (var i = 0; i < 200; i++)
+        signed(300 + i, 5, [
+          ['e', 'b${(i + 1).toRadixString(16).padLeft(63, '0')}'],
+        ], ''),
+    ];
+    final relayTwoOlderDeletion = signed(150, 5, [
+      ['e', 'c' * 64],
+    ], '');
+
+    final database = AppDatabase.forTesting(NativeDatabase.memory());
+    final network = SafeNetworkClient.forTesting(
+      Dio(),
+      addressValidator: (_) async {},
+      webSocketConnector: (uri, _) async {
+        if (uri.host == 'relay.damus.io') {
+          return _ScriptedRelaySocket(
+            events: [...relayOnePosts, ...relayOneDeletions],
+          );
+        }
+        if (uri.host == 'nos.lol') {
+          return _ScriptedRelaySocket(
+            events: [relayTwoOlderPost, relayTwoOlderDeletion],
+          );
+        }
+        return _ScriptedRelaySocket();
+      },
+    );
+    addTearDown(database.close);
+    addTearDown(network.close);
+    final repository = NostrRepository(database: database, network: network);
+
+    final feed = await repository.subscribe(encodeNpub(publicKey));
+    expect(feed.refreshError, isNull);
+    expect(await database.select(database.articles).get(), hasLength(201));
+    expect(
+      (await database.select(database.nostrDeletions).get()).map(
+        (row) => row.target,
+      ),
+      allOf(hasLength(201), contains('e:${'c' * 64}')),
     );
   });
 }
