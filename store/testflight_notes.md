@@ -2,7 +2,7 @@
 
 ## What to test
 
-Refresh Nostr profiles across multiple relays and check that profile details, relay lists, posts, and deleted-post removals stay accurate even when a relay sends malformed or tampered events ahead of them.
+Refresh a busy Nostr profile across multiple relays. Check that replies stay hidden, edited articles appear once with the latest text, and deleted posts disappear from the feed and search.
 
 ## Internal regression checklist
 

@@ -1674,70 +1674,108 @@ void main() {
     );
   });
 
-  test('per-relay accepted limits preserve distinct valid events across healthy relays', () async {
-    const privateKey =
-        '0000000000000000000000000000000000000000000000000000000000000003';
-    final publicKey = bip340.getPublicKey(privateKey);
-    Map<String, Object?> signed(
-      int date,
-      int kind,
-      List<List<String>> tags,
-      String content,
-    ) => _signedEvent(
-      privateKey: privateKey,
-      publicKey: publicKey,
-      createdAt: date,
-      kind: kind,
-      tags: tags,
-      content: content,
-    );
-    final relayOnePosts = [
-      for (var i = 0; i < 200; i++)
-        signed(300 + i, 1, const [], 'Relay 1 post $i'),
-    ];
-    final relayTwoOlderPost = signed(150, 1, const [], 'Relay 2 older post');
-    final relayOneDeletions = [
-      for (var i = 0; i < 200; i++)
-        signed(300 + i, 5, [
-          ['e', 'b${(i + 1).toRadixString(16).padLeft(63, '0')}'],
-        ], ''),
-    ];
-    final relayTwoOlderDeletion = signed(150, 5, [
-      ['e', 'c' * 64],
-    ], '');
+  test(
+    'relay limits count surviving posts and valid deletion targets',
+    () async {
+      const privateKey =
+          '0000000000000000000000000000000000000000000000000000000000000003';
+      final publicKey = bip340.getPublicKey(privateKey);
+      Map<String, Object?> signed(
+        int date,
+        int kind,
+        List<List<String>> tags,
+        String content,
+      ) => _signedEvent(
+        privateKey: privateKey,
+        publicKey: publicKey,
+        createdAt: date,
+        kind: kind,
+        tags: tags,
+        content: content,
+      );
+      final relayOnePosts = [
+        for (var i = 0; i < 199; i++)
+          signed(300 + i, 1, const [], 'Relay 1 post $i'),
+      ];
+      final removed = signed(510, 1, const [], 'Removed elsewhere');
+      final latest = signed(515, 30023, const [
+        ['d', 'news'],
+      ], 'Latest');
+      final relayTwoOlderPost = signed(150, 1, const [], 'Relay 2 older post');
+      final relayOneDeletions = [
+        for (var i = 0; i < 200; i++)
+          signed(300 + i, 5, [
+            ['e', 'b${(i + 1).toRadixString(16).padLeft(63, '0')}'],
+          ], ''),
+      ];
+      final relayTwoOlderDeletion = signed(150, 5, [
+        ['e', removed['id'] as String],
+      ], '');
 
-    final database = AppDatabase.forTesting(NativeDatabase.memory());
-    final network = SafeNetworkClient.forTesting(
-      Dio(),
-      addressValidator: (_) async {},
-      webSocketConnector: (uri, _) async {
-        if (uri.host == 'relay.damus.io') {
-          return _ScriptedRelaySocket(
-            events: [...relayOnePosts, ...relayOneDeletions],
-          );
-        }
-        if (uri.host == 'nos.lol') {
-          return _ScriptedRelaySocket(
-            events: [relayTwoOlderPost, relayTwoOlderDeletion],
-          );
-        }
-        return _ScriptedRelaySocket();
-      },
-    );
-    addTearDown(database.close);
-    addTearDown(network.close);
-    final repository = NostrRepository(database: database, network: network);
+      final database = AppDatabase.forTesting(NativeDatabase.memory());
+      final network = SafeNetworkClient.forTesting(
+        Dio(),
+        addressValidator: (_) async {},
+        webSocketConnector: (uri, _) async {
+          if (uri.host == 'relay.damus.io') {
+            return _ScriptedRelaySocket(
+              ignoreLimits: true,
+              events: [
+                ...relayOnePosts,
+                ...relayOneDeletions,
+                signed(520, 1, [
+                  ['e', removed['id'] as String, '', 'reply'],
+                ], 'Reply'),
+                removed,
+                signed(512, 30023, const [
+                  ['d', 'news'],
+                ], 'Earlier'),
+                latest,
+                signed(521, 5, [
+                  ['a', '30023:${'a' * 64}:other'],
+                ], ''),
+                signed(110, 1, const [], 'Outside the post limit'),
+                signed(110, 5, [
+                  ['e', 'd' * 64],
+                ], ''),
+              ],
+            );
+          }
+          if (uri.host == 'nos.lol') {
+            return _ScriptedRelaySocket(
+              events: [relayTwoOlderPost, relayTwoOlderDeletion],
+            );
+          }
+          return _ScriptedRelaySocket();
+        },
+      );
+      addTearDown(database.close);
+      addTearDown(network.close);
+      final repository = NostrRepository(database: database, network: network);
 
-    final feed = await repository.subscribe(encodeNpub(publicKey));
-    expect(feed.refreshError, isNull);
-    expect(await database.select(database.articles).get(), hasLength(201));
-    expect(
-      (await database.select(database.nostrDeletions).get()).map(
-        (row) => row.target,
-      ),
-      allOf(hasLength(201), contains('e:${'c' * 64}')),
-    );
-  });
+      final feed = await repository.subscribe(encodeNpub(publicKey));
+      expect(feed.refreshError, isNull);
+      final articles = await database.select(database.articles).get();
+      expect(
+        articles.map((row) => row.sourceEventId),
+        unorderedEquals([
+          for (final post in relayOnePosts) post['id'],
+          latest['id'],
+          relayTwoOlderPost['id'],
+        ]),
+      );
+      expect(
+        (await database.select(database.nostrDeletions).get()).map(
+          (row) => row.target,
+        ),
+        unorderedEquals([
+          for (var i = 1; i <= 200; i++)
+            'e:b${i.toRadixString(16).padLeft(63, '0')}',
+          'e:${removed['id']}',
+        ]),
+      );
+    },
+  );
 }
 
 final class _BeforeProfileQueryInterceptor extends QueryInterceptor {

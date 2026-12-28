@@ -153,7 +153,11 @@ NostrRefreshData parseAndVerifyNostrEvents(Map<String, Object?> input) {
             if (batch is List) batch.whereType<int>().toList(growable: false),
         ];
 
-  final acceptedById = <String, NostrEvent>{};
+  final metadata = <String, NostrEvent>{};
+  final deletedEvents = <String, DateTime>{};
+  final deletedAddresses = <String, DateTime>{};
+  final postsByRelay = <List<NostrEvent>>[];
+  // A deletion from any relay can change which posts survive on another.
   for (final batch in batches) {
     final batchEvents = <NostrEvent>[];
     final seenIds = <String>{};
@@ -166,38 +170,28 @@ NostrRefreshData parseAndVerifyNostrEvents(Map<String, Object?> input) {
     }
     batchEvents.sort(_compareEventsNewestFirst);
     var acceptedDeletions = 0;
-    var acceptedPosts = 0;
+    final posts = <NostrEvent>[];
     for (final event in batchEvents) {
       if (event.kind == 5) {
         if (acceptedDeletions >= nostrMaxAcceptedDeletionsPerRelay) continue;
-        acceptedDeletions++;
+        if (_recordDeletionTargets(event, deletedEvents, deletedAddresses)) {
+          acceptedDeletions++;
+        }
       } else if (nostrPostKinds.contains(event.kind)) {
-        if (acceptedPosts >= nostrMaxAcceptedPostsPerRelay) continue;
-        acceptedPosts++;
+        if (!event.isReply) posts.add(event);
+      } else {
+        metadata[event.id] = event;
       }
-      acceptedById.putIfAbsent(event.id, () => event);
     }
+    postsByRelay.add(posts);
   }
 
-  final events = acceptedById.values.toList()..sort(_compareEventsNewestFirst);
-
+  final events = metadata.values.toList()..sort(_compareEventsNewestFirst);
   NostrProfileData? profile;
-  final deletedEvents = <String, DateTime>{};
-  final deletedAddresses = <String, DateTime>{};
   var advertisedRelays = const <String>[];
   for (final event in events) {
     if (event.kind == 0 && profile == null) {
       profile = _profile(event.content);
-    } else if (event.kind == 5) {
-      for (final tag in event.tags) {
-        if (tag.length < 2) continue;
-        if (tag.first == 'e' && _isHex(tag[1], 64)) {
-          _recordLatestDeletion(deletedEvents, tag[1], event.createdAt);
-        } else if (tag.first == 'a' &&
-            tag[1].split(':').elementAtOrNull(1) == event.publicKey) {
-          _recordLatestDeletion(deletedAddresses, tag[1], event.createdAt);
-        }
-      }
     } else if (event.kind == 10002 && advertisedRelays.isEmpty) {
       advertisedRelays = event.tags
           .where(
@@ -212,22 +206,29 @@ NostrRefreshData parseAndVerifyNostrEvents(Map<String, Object?> input) {
   }
 
   final newestByIdentity = <String, NostrEvent>{};
-  for (final event in events) {
-    if (!nostrPostKinds.contains(event.kind) ||
-        event.isReply ||
-        deletedEvents.containsKey(event.id) ||
-        _deletedAtOrAfter(
-          event.address == null ? null : deletedAddresses[event.address],
-          event.createdAt,
-        )) {
-      continue;
+  for (final posts in postsByRelay) {
+    final identities = <String>{};
+    for (final event in posts) {
+      final address = event.address;
+      if (deletedEvents.containsKey(event.id) ||
+          (address != null &&
+              _deletedAtOrAfter(deletedAddresses[address], event.createdAt))) {
+        continue;
+      }
+      final identity = address ?? event.id;
+      if (!identities.add(identity)) continue;
+      final previous = newestByIdentity[identity];
+      if (previous == null || _compareEventsNewestFirst(event, previous) < 0) {
+        newestByIdentity[identity] = event;
+      }
+      if (identities.length == nostrMaxAcceptedPostsPerRelay) break;
     }
-    final identity = event.address ?? event.id;
-    newestByIdentity.putIfAbsent(identity, () => event);
   }
+  final posts = newestByIdentity.values.toList()
+    ..sort(_compareEventsNewestFirst);
   return NostrRefreshData(
     profile: profile,
-    posts: newestByIdentity.values.map(_post).toList(growable: false),
+    posts: posts.map(_post).toList(growable: false),
     deletedEvents: deletedEvents,
     deletedAddresses: deletedAddresses,
     advertisedRelays: advertisedRelays,
@@ -237,6 +238,36 @@ NostrRefreshData parseAndVerifyNostrEvents(Map<String, Object?> input) {
 int _compareEventsNewestFirst(NostrEvent left, NostrEvent right) {
   final date = right.createdAt.compareTo(left.createdAt);
   return date != 0 ? date : left.id.compareTo(right.id);
+}
+
+bool _recordDeletionTargets(
+  NostrEvent event,
+  Map<String, DateTime> deletedEvents,
+  Map<String, DateTime> deletedAddresses,
+) {
+  var hasTarget = false;
+  for (final tag in event.tags) {
+    if (tag.length < 2) continue;
+    final target = tag[1];
+    if (tag.first == 'e' && _isHex(target, 64)) {
+      _recordLatestDeletion(deletedEvents, target, event.createdAt);
+    } else if (tag.first == 'a' && _isAuthorAddress(target, event.publicKey)) {
+      _recordLatestDeletion(deletedAddresses, target, event.createdAt);
+    } else {
+      continue;
+    }
+    hasTarget = true;
+  }
+  return hasTarget;
+}
+
+bool _isAuthorAddress(String target, String key) {
+  final separator = target.indexOf(':');
+  if (separator != 5 || !target.startsWith('$key:', separator + 1)) {
+    return false;
+  }
+  final kind = int.tryParse(target.substring(0, separator));
+  return kind != null && kind >= 30000 && kind < 40000;
 }
 
 void _recordLatestDeletion(
