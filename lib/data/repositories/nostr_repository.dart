@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math';
 
 import 'package:drift/drift.dart';
 import 'package:flutter/foundation.dart';
@@ -21,6 +22,8 @@ const _defaultNostrRelays = <String>[
   'wss://relay.primal.net',
 ];
 
+// Bound small follow-ups as well as large responses.
+const _maxRelayRequests = 6;
 const _maxRelayBytes = 8 * 1024 * 1024;
 
 final class NostrRepository {
@@ -189,16 +192,12 @@ final class NostrRepository {
     )..where((row) => row.feedId.equals(feed.id))).get();
     final relays = _preferredRelays(storedRelays.map((relay) => relay.url));
     try {
-      final loaded = await _loadFromRelays(
+      final data = await _loadFromRelays(
+        feed.id,
         profile.publicKey,
         relays,
         totalTimeout,
       );
-      final data = await compute(parseAndVerifyNostrEvents, {
-        'publicKey': profile.publicKey,
-        'events': loaded.events,
-        'relayEventIndices': loaded.relayEventIndices,
-      });
       final added = await _persist(feed, profile.publicKey, relays, data);
       if (feed.notifications && added > 0) onNewItems?.call(added);
       return true;
@@ -224,249 +223,68 @@ final class NostrRepository {
     }
   }
 
-  Future<
-    ({List<Map<String, Object?>> events, List<List<int>> relayEventIndices})
-  >
-  _loadFromRelays(
+  Future<NostrRefreshData> _loadFromRelays(
+    String feedId,
     String publicKey,
     List<Uri> relays,
-    Duration totalTimeout,
-  ) async {
-    final stopwatch = Stopwatch()..start();
-    final outcomes = await Future.wait(
-      relays.map((relay) async {
-        final remaining = totalTimeout - stopwatch.elapsed;
-        if (remaining <= Duration.zero) return null;
-        try {
-          return await _loadRelay(publicKey, relay, remaining);
-        } on Object {
-          return null;
-        }
-      }),
-    );
-    final results = outcomes
-        .whereType<({bool complete, List<Map<String, Object?>> events})>()
-        .toList();
-    if (!results.any((result) => result.complete)) {
-      throw const NetworkException('Couldn’t reach this profile’s relays.');
-    }
-    final events = <Map<String, Object?>>[];
-    final indexByPayload = <String, int>{};
-    final relayEventIndices = <List<int>>[];
-    for (final result in results) {
-      final indices = <int>[];
-      for (final event in result.events) {
-        final index = indexByPayload.putIfAbsent(_eventFingerprint(event), () {
-          events.add(event);
-          return events.length - 1;
-        });
-        indices.add(index);
-      }
-      if (indices.isNotEmpty) relayEventIndices.add(indices);
-    }
-    return (events: events, relayEventIndices: relayEventIndices);
-  }
-
-  Future<({bool complete, List<Map<String, Object?>> events})> _loadRelay(
-    String publicKey,
-    Uri relay,
     Duration timeout,
   ) async {
-    final stopwatch = Stopwatch()..start();
-    final connection = await _network.connectWebSocket(
-      relay,
-      totalTimeout: timeout,
-    );
-    final remaining = timeout - stopwatch.elapsed;
-    if (remaining <= Duration.zero) {
-      _closeRelay(connection);
-      return (complete: false, events: const <Map<String, Object?>>[]);
-    }
-    var subscription = 'trickle-${DateTime.now().microsecondsSinceEpoch}';
-    final events = <Map<String, Object?>>[];
-    final seenPayloads = <String>{};
-    final bucketCounts = <_RelayEventBucket, int>{};
-    var receivedBytes = 0;
-    var done = Completer<bool>();
-    int? until;
-    final timer = Timer(remaining, () {
-      if (!done.isCompleted) done.complete(false);
-    });
-    final stream = connection.messages.listen(
-      (message) {
-        if (done.isCompleted || message is! String) return;
-        receivedBytes += utf8.encode(message).length;
-        if (receivedBytes > _maxRelayBytes) {
-          done.complete(false);
-          return;
-        }
-        try {
-          final decoded = jsonDecode(message);
-          if (decoded is! List ||
-              decoded.length < 2 ||
-              decoded[1] != subscription) {
-            return;
-          }
-          if (decoded.first == 'EOSE') {
-            done.complete(true);
-          } else if (decoded.first == 'EVENT' &&
-              decoded.length >= 3 &&
-              decoded[2] is Map) {
-            final event = (decoded[2] as Map).cast<String, Object?>();
-            final bucket = _RelayEventBucket.forKind(event['kind']);
-            final cutoff = until;
-            if (cutoff != null) {
-              final created = event['created_at'];
-              if (bucket != _RelayEventBucket.posts ||
-                  created is! int ||
-                  created > cutoff) {
-                return;
-              }
-            }
-            if (bucket != null && event['pubkey'] == publicKey) {
-              final count = bucketCounts[bucket] ?? 0;
-              if (count < bucket.candidateLimit &&
-                  seenPayloads.add(_eventFingerprint(event))) {
-                bucketCounts[bucket] = count + 1;
-                events.add(event);
-              }
-            }
-          } else if (decoded.first == 'CLOSED') {
-            done.complete(false);
-          }
-        } on Object {
-          // Ignore malformed relay messages; verified events remain usable.
-        }
-      },
-      onError: (Object _, StackTrace _) {
-        if (!done.isCompleted) done.complete(false);
-      },
-      onDone: () {
-        if (!done.isCompleted) done.complete(false);
-      },
-      cancelOnError: false,
-    );
+    final clock = Stopwatch()..start();
+    final sources = [for (final uri in relays) _Relay(uri)];
+    final verified = <String, NostrEvent?>{};
+    final known = <String, DateTime>{};
     try {
-      connection.add(
-        jsonEncode([
-          'REQ',
-          subscription,
-          // Relays apply each limit across its filter's kinds, so recent posts
-          // must not crowd out the profile, relay list, or deletions.
-          {
-            'authors': [publicKey],
-            'kinds': [0],
-            'limit': 1,
-          },
-          {
-            'authors': [publicKey],
-            'kinds': [10002],
-            'limit': 1,
-          },
-          {
-            'authors': [publicKey],
-            'kinds': [5],
-            'limit': nostrMaxAcceptedDeletionsPerRelay,
-          },
-          {
-            'authors': [publicKey],
-            'kinds': [...nostrPostKinds],
-            'limit': nostrMaxAcceptedPostsPerRelay,
-          },
-        ]),
-      );
-      final complete = await done.future;
-      if (!complete) {
-        return (
-          complete: false,
-          events: events
-              .where((event) => event['kind'] == 5)
-              .toList(growable: false),
-        );
-      }
-      final firstPageLength = events.length;
-      try {
-        connection.add(jsonEncode(['CLOSE', subscription]));
-        final page = _olderPostsPage(
-          events,
-          bucketCounts[_RelayEventBucket.posts] ?? 0,
-        );
-        if (page != null && stopwatch.elapsed < timeout) {
-          // Share the first page's timer, byte budget and candidate limits.
-          subscription = '$subscription-older';
-          until = page.until;
-          done = Completer<bool>();
-          connection.add(
-            jsonEncode([
-              'REQ',
-              subscription,
-              {
-                'authors': [publicKey],
-                'kinds': [...nostrPostKinds],
-                'until': page.until,
-                'limit': page.limit,
-              },
-            ]),
-          );
-          final olderComplete = await done.future.timeout(
-            AppConstants.shortOperationTimeout,
-            onTimeout: () => false,
-          );
-          if (!olderComplete) events.length = firstPageLength;
+      var active = sources;
+      while (true) {
+        await Future.wait([
+          for (final source in active)
+            source.readPage(_network, publicKey, clock, timeout),
+        ]);
+        if (!sources.any((source) => source.hasCompletedPage)) {
+          throw const NetworkException('Couldn’t reach this profile’s relays.');
         }
-      } on Object {
-        // A failed follow-up must never discard the completed first page.
-        events.length = firstPageLength;
+        // Verify each distinct payload once, including across relays and pages.
+        final pending = <String, Map<String, Object?>>{
+          for (final source in active) ...source.page,
+        }..removeWhere((key, _) => verified.containsKey(key));
+        if (pending.isNotEmpty) {
+          final checked = await compute(verifyNostrEvents, (
+            publicKey,
+            pending.values.toList(),
+          ));
+          verified.addAll(Map.fromIterables(pending.keys, checked));
+          final targets = <String>{};
+          for (final event in checked.whereType<NostrEvent>()) {
+            if (!nostrPostKinds.contains(event.kind)) continue;
+            targets.add('e:${event.id}');
+            if (event.address case final address?) targets.add('a:$address');
+          }
+          known.addAll(await _knownDeletions(feedId, targets.toList()));
+        }
+        for (final source in active) {
+          source.events.addAll(
+            source.page.keys
+                .map((key) => verified[key])
+                .whereType<NostrEvent>(),
+          );
+          source.page.clear();
+        }
+        final data = await compute(selectNostrEvents, (
+          [for (final source in sources) source.events],
+          known,
+        ));
+        if (clock.elapsed >= timeout) return data;
+        active = [
+          for (final (index, source) in sources.indexed)
+            if (source.prepareNextPage(data.postCounts[index])) source,
+        ];
+        if (active.isEmpty) return data;
       }
-      return (complete: true, events: events);
     } finally {
-      timer.cancel();
-      unawaited(stream.cancel().catchError((Object _) {}));
-      _closeRelay(connection);
-    }
-  }
-
-  // Raw tags only guide paging. Both pages are verified together in compute().
-  ({int until, int limit})? _olderPostsPage(
-    List<Map<String, Object?>> events,
-    int postCount,
-  ) {
-    if (postCount != nostrMaxAcceptedPostsPerRelay) return null;
-    int? oldest;
-    var replies = 0;
-    for (final event in events) {
-      final kind = event['kind'];
-      final created = event['created_at'];
-      if (kind is! int ||
-          !nostrPostKinds.contains(kind) ||
-          created is! int ||
-          created < 0) {
-        continue;
+      for (final source in sources) {
+        source.close();
       }
-      if (oldest == null || created < oldest) oldest = created;
-      final tags = event['tags'];
-      if (tags is List && isNostrReply(kind, tags)) replies++;
     }
-    if (replies == 0 || oldest == null) return null;
-    final spare =
-        _RelayEventBucket.posts.candidateLimit - nostrMaxAcceptedPostsPerRelay;
-    // NIP-01 until is inclusive. Allow one overlap and deduplicate as usual.
-    return (until: oldest, limit: replies.clamp(0, spare) + 1);
-  }
-
-  String _eventFingerprint(Map<String, Object?> event) => jsonEncode([
-    event['id'],
-    event['pubkey'],
-    event['created_at'],
-    event['kind'],
-    event['tags'],
-    event['content'],
-    event['sig'],
-  ]);
-
-  void _closeRelay(NetworkWebSocket connection) {
-    // A stalled closing handshake must not extend the refresh deadline.
-    unawaited(connection.close().catchError((Object _) {}));
   }
 
   Future<int> _persist(
@@ -659,6 +477,25 @@ final class NostrRepository {
     });
   }
 
+  Future<Map<String, DateTime>> _knownDeletions(
+    String feedId,
+    List<String> targets,
+  ) async {
+    final table = _database.nostrDeletions;
+    final known = <String, DateTime>{};
+    for (final chunk in AppDatabase.idBatches(targets)) {
+      final rows =
+          await (_database.select(table)..where(
+                (row) => row.feedId.equals(feedId) & row.target.isIn(chunk),
+              ))
+              .get();
+      for (final row in rows) {
+        known[row.target] = row.deletedAt;
+      }
+    }
+    return known;
+  }
+
   Future<Map<String, DateTime>> _rememberDeletions(
     String feedId,
     NostrRefreshData data,
@@ -682,17 +519,7 @@ final class NostrRepository {
         if (article.sourceAddress case final address?) 'a:$address',
       ],
     }.toList();
-    final known = <String, DateTime>{};
-    for (final chunk in AppDatabase.idBatches(targets)) {
-      final rows =
-          await (_database.select(table)..where(
-                (row) => row.feedId.equals(feedId) & row.target.isIn(chunk),
-              ))
-              .get();
-      for (final row in rows) {
-        known[row.target] = row.deletedAt;
-      }
-    }
+    final known = await _knownDeletions(feedId, targets);
     final updates = <NostrDeletionsCompanion>[
       for (final entry in incoming.entries)
         if (known[entry.key]?.isBefore(entry.value) ?? true)
@@ -742,16 +569,206 @@ final class NostrRepository {
   }
 }
 
-/// Per-relay candidate capacities buffered before signature verification.
-///
-/// Each bucket reserves headroom above its post-verification accepted limit so
-/// invalid or tampered frames within that headroom cannot crowd out valid
-/// events before [parseAndVerifyNostrEvents] runs.
+/// One connection per relay, with a shared byte and candidate budget across pages.
+final class _Relay {
+  _Relay(this.uri);
+
+  final Uri uri;
+  final events = <NostrEvent>[];
+  final page = <String, Map<String, Object?>>{};
+  final _seen = <String>{};
+  final _counts = <_RelayEventBucket, int>{};
+  NetworkWebSocket? _socket;
+  StreamIterator<Object?>? _messages;
+  var _bytes = 0;
+  var _requests = 0;
+  var _limit = nostrMaxAcceptedPostsPerRelay;
+  int? _until;
+  var _overlap = 0;
+  bool hasCompletedPage = false;
+
+  bool prepareNextPage(int accepted) {
+    if (_until == null ||
+        _requests >= _maxRelayRequests ||
+        accepted >= nostrMaxAcceptedPostsPerRelay) {
+      return false;
+    }
+    final spare =
+        _RelayEventBucket.posts.candidateLimit -
+        (_counts[_RelayEventBucket.posts] ?? 0);
+    if (spare <= 0) return false;
+    // NIP-01 until is inclusive. Leave room for repeated boundary events.
+    final missing = nostrMaxAcceptedPostsPerRelay - accepted;
+    _limit = min(min(missing, spare) + _overlap, nostrMaxAcceptedPostsPerRelay);
+    return true;
+  }
+
+  Future<void> readPage(
+    SafeNetworkClient network,
+    String publicKey,
+    Stopwatch clock,
+    Duration timeout,
+  ) async {
+    var received = false;
+    final until = _until;
+    _until = null;
+    final subscription = 'trickle-${++_requests}';
+    try {
+      final socket = _socket ??= await network.connectWebSocket(
+        uri,
+        totalTimeout: timeout - clock.elapsed,
+      );
+      final remaining = timeout - clock.elapsed;
+      if (remaining <= Duration.zero) return;
+      final messages = _messages ??= StreamIterator(socket.messages);
+      socket.add(
+        jsonEncode([
+          'REQ',
+          subscription,
+          if (until == null) ...[
+            // Separate filters so posts cannot crowd out metadata or deletions.
+            {
+              'authors': [publicKey],
+              'kinds': [0],
+              'limit': 1,
+            },
+            {
+              'authors': [publicKey],
+              'kinds': [10002],
+              'limit': 1,
+            },
+            {
+              'authors': [publicKey],
+              'kinds': [5],
+              'limit': nostrMaxAcceptedDeletionsPerRelay,
+            },
+          ],
+          {
+            'authors': [publicKey],
+            'kinds': [...nostrPostKinds],
+            'limit': _limit,
+            'until': ?until,
+          },
+        ]),
+      );
+      final budget =
+          until == null || remaining < AppConstants.shortOperationTimeout
+          ? remaining
+          : AppConstants.shortOperationTimeout;
+      received = await _receive(
+        messages,
+        subscription,
+        publicKey,
+        until,
+      ).timeout(budget);
+      if (!received) return;
+      hasCompletedPage = true;
+      socket.add(jsonEncode(['CLOSE', subscription]));
+    } on Object {
+      // A disconnected relay cannot supply more pages.
+      _until = null;
+    } finally {
+      if (!received) {
+        // Only signed deletions can be used from an incomplete first page.
+        page.removeWhere((_, event) => event['kind'] != 5);
+      }
+      if (_until == null) close();
+    }
+  }
+
+  Future<bool> _receive(
+    StreamIterator<Object?> messages,
+    String subscription,
+    String publicKey,
+    int? until,
+  ) async {
+    final postsBefore = _counts[_RelayEventBucket.posts] ?? 0;
+    int? oldest;
+    var ties = 0;
+    while (await messages.moveNext()) {
+      final message = messages.current;
+      if (message is! String) continue;
+      _bytes += utf8.encode(message).length;
+      if (_bytes > _maxRelayBytes) break;
+      Object? frame;
+      try {
+        frame = jsonDecode(message);
+      } on FormatException {
+        continue;
+      }
+      if (frame is! List || frame.length < 2 || frame[1] != subscription) {
+        continue;
+      }
+      if (frame.first == 'CLOSED') break;
+      if (frame.first == 'EOSE') {
+        final added = (_counts[_RelayEventBucket.posts] ?? 0) - postsBefore;
+        if (added > 0 &&
+            added + _overlap == _limit &&
+            oldest != null &&
+            (until == null || oldest < until)) {
+          _until = oldest;
+          _overlap = ties;
+        }
+        return true;
+      }
+      if (frame.first != 'EVENT' ||
+          frame.length < 3 ||
+          frame[2] is! Map<String, dynamic>) {
+        continue;
+      }
+      final event = frame[2] as Map<String, Object?>;
+      final bucket = _RelayEventBucket.forKind(event['kind']);
+      if (bucket == null || event['pubkey'] != publicKey) continue;
+      final time = event['created_at'];
+      if (until != null &&
+          (bucket != _RelayEventBucket.posts || time is! int || time > until)) {
+        continue;
+      }
+      final count = _counts[bucket] ?? 0;
+      if (count >= bucket.candidateLimit) continue;
+      // Do not let a relay ignoring REQ limits consume the entire refresh
+      // budget in one response. Keep the original 50-event headroom.
+      if (bucket == _RelayEventBucket.posts &&
+          count - postsBefore >= _limit + 50) {
+        continue;
+      }
+      final key = jsonEncode([
+        event['id'],
+        event['pubkey'],
+        time,
+        event['kind'],
+        event['tags'],
+        event['content'],
+        event['sig'],
+      ]);
+      if (!_seen.add(key)) continue;
+      _counts[bucket] = count + 1;
+      page[key] = event;
+      if (bucket == _RelayEventBucket.posts && time is int && time >= 0) {
+        if (oldest == null || time < oldest) {
+          oldest = time;
+          ties = 1;
+        } else if (time == oldest) {
+          ties++;
+        }
+      }
+    }
+    return false;
+  }
+
+  void close() {
+    unawaited(_messages?.cancel().catchError((Object _) {}));
+    unawaited(_socket?.close().catchError((Object _) {}));
+    _messages = null;
+    _socket = null;
+  }
+}
+
 enum _RelayEventBucket {
   profile(16),
   relays(16),
   deletions(250),
-  posts(250);
+  posts(3 * nostrMaxAcceptedPostsPerRelay);
 
   const _RelayEventBucket(this.candidateLimit);
 

@@ -107,7 +107,7 @@ Use the Picture in Picture button on a supported device to keep video and audio 
 
 ### Nostr profile feeds
 
-Paste an `npub`, `nprofile`, or `nostr:` profile address into Add feed. trickle shows verified original posts from a small set of secure relays. It skips replies and reposts. When replies fill part of a full page, trickle checks one more page for older posts. Very busy profiles may still have gaps.
+Paste an `npub`, `nprofile`, or `nostr:` profile address into Add feed. trickle shows verified original posts from a small set of secure relays. It skips replies and reposts. On busy profiles, trickle looks further back for up to 200 original posts per relay. Each refresh limits how much it downloads, so it may leave gaps in a profile’s history.
 
 Posts can contain text, Markdown articles, content warnings, images, audio, and direct video. An edited article keeps its original publication date. For posts with a content warning, lists and search results show the warning instead of a preview. Open the post and tap **Show content** to read it. Audio uses the native player and saves progress. Relay and media availability remain controlled by their respective operators; retry the feed or attachment if one is temporarily unavailable.
 

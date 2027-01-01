@@ -9,18 +9,6 @@ const nostrPostKinds = <int>{1, 20, 21, 22, 1222, 30023, 34235, 34236};
 const nostrMaxAcceptedDeletionsPerRelay = 200;
 const nostrMaxAcceptedPostsPerRelay = 200;
 
-/// Replies carry a `root` or `reply` marker. Only kind 1 notes still use the
-/// deprecated positional form, where any unmarked `e` tag means a reply.
-bool isNostrReply(int kind, List<Object?> tags) => tags.any((tag) {
-  if (tag is! List || tag.isEmpty || (tag.first != 'e' && tag.first != 'a')) {
-    return false;
-  }
-  final marker = tag.length < 4 ? '' : tag[3];
-  return marker == 'root' ||
-      marker == 'reply' ||
-      (kind == 1 && tag.first == 'e' && marker == '');
-});
-
 final class NostrEvent {
   const NostrEvent({
     required this.id,
@@ -46,6 +34,15 @@ final class NostrEvent {
     }
     return null;
   }
+
+  // Only kind 1 notes use the deprecated positional reply tags.
+  bool get isReply => tags.any((tag) {
+    if (tag.isEmpty || (tag.first != 'e' && tag.first != 'a')) return false;
+    final marker = tag.length < 4 ? '' : tag[3];
+    return marker == 'root' ||
+        marker == 'reply' ||
+        (kind == 1 && tag.first == 'e' && marker.isEmpty);
+  });
 
   String? get address {
     if (kind < 30000 || kind >= 40000) return null;
@@ -128,6 +125,7 @@ final class NostrRefreshData {
     required this.deletedEvents,
     required this.deletedAddresses,
     required this.advertisedRelays,
+    required this.postCounts,
   });
 
   final NostrProfileData? profile;
@@ -135,26 +133,17 @@ final class NostrRefreshData {
   final Map<String, DateTime> deletedEvents;
   final Map<String, DateTime> deletedAddresses;
   final List<String> advertisedRelays;
+  final List<int> postCounts;
 }
 
-NostrRefreshData parseAndVerifyNostrEvents(Map<String, Object?> input) {
-  final expectedKey = input['publicKey'] as String;
-  final rawEvents = input['events'] as List? ?? const [];
-  final verifiedByIndex = List<NostrEvent?>.generate(rawEvents.length, (index) {
-    final raw = rawEvents[index];
-    if (raw is! Map) return null;
-    return _verifiedEvent(raw.cast<String, Object?>(), expectedKey);
-  }, growable: false);
-  final rawBatches = input['relayEventIndices'] as List?;
-  final batches = rawBatches == null
-      ? <List<int>>[
-          List<int>.generate(verifiedByIndex.length, (index) => index),
-        ]
-      : <List<int>>[
-          for (final batch in rawBatches)
-            if (batch is List) batch.whereType<int>().toList(growable: false),
-        ];
+List<NostrEvent?> verifyNostrEvents(
+  (String, List<Map<String, Object?>>) input,
+) => [for (final raw in input.$2) _verifiedEvent(raw, input.$1)];
 
+NostrRefreshData selectNostrEvents(
+  (List<List<NostrEvent>>, Map<String, DateTime>) input,
+) {
+  final (batches, knownDeletions) = input;
   final metadata = <String, NostrEvent>{};
   final deletedEvents = <String, DateTime>{};
   final deletedAddresses = <String, DateTime>{};
@@ -163,12 +152,8 @@ NostrRefreshData parseAndVerifyNostrEvents(Map<String, Object?> input) {
   for (final batch in batches) {
     final batchEvents = <NostrEvent>[];
     final seenIds = <String>{};
-    for (final index in batch) {
-      if (index < 0 || index >= verifiedByIndex.length) continue;
-      final event = verifiedByIndex[index];
-      if (event != null && seenIds.add(event.id)) {
-        batchEvents.add(event);
-      }
+    for (final event in batch) {
+      if (seenIds.add(event.id)) batchEvents.add(event);
     }
     batchEvents.sort(_compareEventsNewestFirst);
     var acceptedDeletions = 0;
@@ -180,7 +165,7 @@ NostrRefreshData parseAndVerifyNostrEvents(Map<String, Object?> input) {
           acceptedDeletions++;
         }
       } else if (nostrPostKinds.contains(event.kind)) {
-        if (!isNostrReply(event.kind, event.tags)) posts.add(event);
+        posts.add(event);
       } else {
         metadata[event.id] = event;
       }
@@ -207,12 +192,19 @@ NostrRefreshData parseAndVerifyNostrEvents(Map<String, Object?> input) {
     }
   }
 
+  final postCounts = <int>[];
   final newestByIdentity = <String, NostrEvent>{};
   for (final posts in postsByRelay) {
     final identities = <String>{};
     for (final event in posts) {
       final address = event.address;
-      if (deletedEvents.containsKey(event.id) ||
+      if (isNostrPostDeleted(
+            knownDeletions,
+            eventId: event.id,
+            address: address,
+            createdAt: event.createdAt,
+          ) ||
+          deletedEvents.containsKey(event.id) ||
           (address != null &&
               _deletedAtOrAfter(deletedAddresses[address], event.createdAt))) {
         continue;
@@ -225,6 +217,7 @@ NostrRefreshData parseAndVerifyNostrEvents(Map<String, Object?> input) {
       }
       if (identities.length == nostrMaxAcceptedPostsPerRelay) break;
     }
+    postCounts.add(identities.length);
   }
   final posts = newestByIdentity.values.toList()
     ..sort(_compareEventsNewestFirst);
@@ -234,6 +227,7 @@ NostrRefreshData parseAndVerifyNostrEvents(Map<String, Object?> input) {
     deletedEvents: deletedEvents,
     deletedAddresses: deletedAddresses,
     advertisedRelays: advertisedRelays,
+    postCounts: postCounts,
   );
 }
 
@@ -340,7 +334,7 @@ NostrEvent? _verifiedEvent(Map<String, Object?> json, String expectedKey) {
   } on Object {
     return null;
   }
-  return NostrEvent(
+  final event = NostrEvent(
     id: id,
     publicKey: publicKey,
     createdAt: DateTime.fromMillisecondsSinceEpoch(
@@ -351,6 +345,7 @@ NostrEvent? _verifiedEvent(Map<String, Object?> json, String expectedKey) {
     tags: tags,
     content: content,
   );
+  return nostrPostKinds.contains(kind) && event.isReply ? null : event;
 }
 
 NostrProfileData? _profile(String content) {

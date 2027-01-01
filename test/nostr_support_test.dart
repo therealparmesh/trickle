@@ -177,10 +177,14 @@ void main() {
       content: '',
     );
 
-    final parsed = parseAndVerifyNostrEvents({
-      'publicKey': publicKey,
-      'events': [deleted, root, reply, deletion, metadata, relays],
-    });
+    final parsed = _parse(publicKey, [
+      deleted,
+      root,
+      reply,
+      deletion,
+      metadata,
+      relays,
+    ]);
 
     expect(parsed.profile?.name, 'Signal Author');
     expect(parsed.posts, hasLength(1));
@@ -230,10 +234,7 @@ void main() {
       content: 'New',
     );
 
-    final parsed = parseAndVerifyNostrEvents({
-      'publicKey': publicKey,
-      'events': [oldPost, deletion, replacement],
-    });
+    final parsed = _parse(publicKey, [oldPost, deletion, replacement]);
 
     expect(parsed.posts.single.title, 'New article');
     expect(
@@ -337,10 +338,7 @@ void main() {
       content: 'Gallery',
     );
 
-    final post = parseAndVerifyNostrEvents({
-      'publicKey': publicKey,
-      'events': [event],
-    }).posts.single;
+    final post = _parse(publicKey, [event]).posts.single;
 
     expect(post.attachments, hasLength(20));
     expect(post.attachments.first.durationMs, isNull);
@@ -729,10 +727,13 @@ void main() {
       ['e', cited, '', 'reply'],
     ]);
 
-    final parsed = parseAndVerifyNostrEvents({
-      'publicKey': publicKey,
-      'events': [article, futureDate, quote, positionalReply, markedReply],
-    });
+    final parsed = _parse(publicKey, [
+      article,
+      futureDate,
+      quote,
+      positionalReply,
+      markedReply,
+    ]);
 
     DateTime at(int seconds) =>
         DateTime.fromMillisecondsSinceEpoch(seconds * 1000, isUtc: true);
@@ -743,64 +744,86 @@ void main() {
     expect(posts[futureDate['id']]!.publishedAt, at(130));
   });
 
-  test('a full page of replies can reveal older posts without losing the first page', () async {
-    final key = '3'.padLeft(64, '0');
-    final author = bip340.getPublicKey(key);
-    Map<String, Object?> note(int time, {bool reply = false}) => _signedEvent(
-      privateKey: key,
-      publicKey: author,
-      createdAt: time,
-      kind: 1,
-      tags: reply
-          ? [
-              ['e', 'a' * 64, '', 'reply'],
-            ]
-          : const [],
-      content: 'Note $time',
-    );
-    final replies = [for (var i = 0; i < 200; i++) note(300 + i, reply: true)];
-    final roots = [for (var i = 0; i < 51; i++) note(100 + i)];
-    final newest = note(600);
-    var failOlder = true;
-    var requests = 0;
-    final db = AppDatabase.forTesting(NativeDatabase.memory());
-    final network = SafeNetworkClient.forTesting(
-      Dio(),
-      addressValidator: (_) async {},
-      webSocketConnector: (uri, _) async {
-        if (uri.host != 'relay.damus.io') {
-          return _ScriptedRelaySocket(closeBeforeData: true);
-        }
-        return _ScriptedRelaySocket(
-          events: [...roots, ...replies, if (failOlder) newest],
-          closeOlderPage: failOlder,
-          onRequest: () => requests++,
-        );
-      },
-    );
-    addTearDown(db.close);
-    addTearDown(network.close);
-    final repository = NostrRepository(database: db, network: network);
-    final feed = await repository.subscribe(encodeNpub(author));
-    expect(feed.refreshError, isNull);
-    expect(
-      (await db.select(db.articles).get()).single.sourceEventId,
-      newest['id'],
-    );
-    expect(requests, 2);
+  test(
+    'pages past 250 replies and keeps completed pages if a later request fails',
+    () async {
+      final key = '3'.padLeft(64, '0');
+      final author = bip340.getPublicKey(key);
+      Map<String, Object?> note(int time, {bool reply = false}) => _signedEvent(
+        privateKey: key,
+        publicKey: author,
+        createdAt: time,
+        kind: 1,
+        tags: reply
+            ? [
+                ['e', 'a' * 64, '', 'reply'],
+              ]
+            : const [],
+        content: 'Note $time',
+      );
+      final replies = [
+        for (var i = 0; i < 250; i++) note(400 + i, reply: true),
+      ];
+      final roots = [for (var i = 0; i < 201; i++) note(100 + i)];
+      final newest = note(700);
+      // A second relay reports the deletion only on the first refresh.
+      final deletion = _signedEvent(
+        privateKey: key,
+        publicKey: author,
+        createdAt: 701,
+        kind: 5,
+        tags: [
+          ['e', roots.last['id'] as String],
+        ],
+        content: '',
+      );
+      var failOlder = true;
+      var requests = 0;
+      final db = AppDatabase.forTesting(NativeDatabase.memory());
+      final network = SafeNetworkClient.forTesting(
+        Dio(),
+        addressValidator: (_) async {},
+        webSocketConnector: (uri, _) async {
+          if (uri.host == 'nos.lol' && failOlder) {
+            return _ScriptedRelaySocket(events: [deletion]);
+          }
+          if (uri.host != 'relay.damus.io') {
+            return _ScriptedRelaySocket(closeBeforeData: true);
+          }
+          return _ScriptedRelaySocket(
+            events: [...roots, ...replies, newest],
+            closeOnRequest: failOlder ? 3 : null,
+            onRequest: () => requests++,
+          );
+        },
+      );
+      addTearDown(db.close);
+      addTearDown(network.close);
+      final repository = NostrRepository(database: db, network: network);
+      final feed = await repository.subscribe(encodeNpub(author));
+      expect(feed.refreshError, isNull);
+      expect(requests, 3);
+      expect(
+        (await db.select(db.articles).get()).map((row) => row.sourceEventId),
+        unorderedEquals([
+          newest['id'],
+          for (final root in roots.sublist(53, 200)) root['id'],
+        ]),
+      );
 
-    failOlder = false;
-    requests = 0;
-    expect(await repository.refresh(feed), isTrue);
-    expect(requests, 2);
-    expect(
-      (await db.select(db.articles).get()).map((row) => row.sourceEventId),
-      unorderedEquals([
-        newest['id'],
-        for (final root in roots.skip(1)) root['id'],
-      ]),
-    );
-  });
+      failOlder = false;
+      requests = 0;
+      expect(await repository.refresh(feed), isTrue);
+      expect(requests, 3);
+      expect(
+        (await db.select(db.articles).get()).map((row) => row.sourceEventId),
+        unorderedEquals([
+          newest['id'],
+          for (final root in roots.sublist(1, 200)) root['id'],
+        ]),
+      );
+    },
+  );
 
   test('an active author keeps their profile and relay list', () async {
     const privateKey =
@@ -1855,6 +1878,14 @@ final class _BeforeProfileQueryInterceptor extends QueryInterceptor {
   }
 }
 
+NostrRefreshData _parse(String key, List<Map<String, Object?>> events) {
+  final verified = verifyNostrEvents((key, events));
+  return selectNostrEvents((
+    [verified.whereType<NostrEvent>().toList()],
+    const <String, DateTime>{},
+  ));
+}
+
 Map<String, Object?> _signedEvent({
   required String privateKey,
   required String publicKey,
@@ -1886,7 +1917,7 @@ final class _ScriptedRelaySocket implements NetworkWebSocket {
     this.closeGate,
     this.onRequest,
     this.ignoreLimits = false,
-    this.closeOlderPage = false,
+    this.closeOnRequest,
   });
 
   final List<Map<String, Object?>> events;
@@ -1897,7 +1928,8 @@ final class _ScriptedRelaySocket implements NetworkWebSocket {
   final Future<void>? closeGate;
   final void Function()? onRequest;
   final bool ignoreLimits;
-  final bool closeOlderPage;
+  final int? closeOnRequest;
+  int _requests = 0;
   final StreamController<Object?> _messages = StreamController<Object?>();
   bool closed = false;
 
@@ -1925,8 +1957,7 @@ final class _ScriptedRelaySocket implements NetworkWebSocket {
       for (final event in matching) {
         _messages.add(jsonEncode(['EVENT', subscription, event]));
       }
-      if (closeAfterEvents ||
-          (closeOlderPage && (decoded[2] as Map).containsKey('until'))) {
+      if (closeAfterEvents || ++_requests == closeOnRequest) {
         _messages.add(jsonEncode(['CLOSED', subscription, 'closed']));
         return;
       }

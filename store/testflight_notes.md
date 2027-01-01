@@ -2,7 +2,7 @@
 
 ## What to test
 
-Refresh a Nostr profile with many recent replies. Check that older original posts appear once, replies stay hidden, and the latest posts remain available if the connection drops while loading older posts.
+Refresh a Nostr profile with hundreds of recent replies. Check that older original posts appear once, replies and deleted posts stay hidden, and posts that finished loading remain available if the connection drops.
 
 ## Internal regression checklist
 
