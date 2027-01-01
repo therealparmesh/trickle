@@ -7,7 +7,7 @@
 - Apple ID: 6792352845
 - Bundle ID: com.parmscript.trickle
 - Version: 1.4.7
-- Build: 101
+- Build: 102
 
 ## Name
 
@@ -102,7 +102,7 @@ The checked-in 1320×2868 iPhone images use the original fictional fixtures. Fol
 
 ## Version 1.4.7 release notes
 
-trickle now looks further back for original posts on busy Nostr profiles. If a refresh stops early, you can still read the posts that finished loading.
+trickle now finds older original posts on busy Nostr profiles, even when a relay sends only a few posts at a time. If a refresh stops early, you can still read the posts that finished loading.
 
 ## Privacy declarations
 

@@ -744,6 +744,40 @@ void main() {
     expect(posts[futureDate['id']]!.publishedAt, at(130));
   });
 
+  test('pages past a relay cap and stops on a repeated boundary', () async {
+    final key = '3'.padLeft(64, '0');
+    final author = bip340.getPublicKey(key);
+    final notes = [
+      for (var i = 1; i <= 5; i++)
+        _signedEvent(
+          privateKey: key,
+          publicKey: author,
+          createdAt: i,
+          kind: 1,
+          tags: const [],
+          content: 'Note $i',
+        ),
+    ];
+    final db = AppDatabase.forTesting(NativeDatabase.memory());
+    final sockets = <_ScriptedRelaySocket>[];
+    final network = _testNetwork(() {
+      final socket = _ScriptedRelaySocket(events: notes, maxLimit: 3);
+      sockets.add(socket);
+      return socket;
+    });
+    addTearDown(db.close);
+    addTearDown(network.close);
+    final repository = NostrRepository(database: db, network: network);
+    final feed = await repository.subscribe(encodeNpub(author));
+    expect(feed.refreshError, isNull);
+    expect(
+      (await db.select(db.articles).get()).map((row) => row.sourceEventId),
+      unorderedEquals(notes.map((note) => note['id'])),
+    );
+    // Inclusive until returns [5, 4, 3], [3, 2, 1], then just [1].
+    expect(sockets.map((socket) => socket.requests), everyElement(3));
+  });
+
   test(
     'pages past 250 replies and keeps completed pages if a later request fails',
     () async {
@@ -1917,6 +1951,7 @@ final class _ScriptedRelaySocket implements NetworkWebSocket {
     this.closeGate,
     this.onRequest,
     this.ignoreLimits = false,
+    this.maxLimit,
     this.closeOnRequest,
   });
 
@@ -1928,8 +1963,9 @@ final class _ScriptedRelaySocket implements NetworkWebSocket {
   final Future<void>? closeGate;
   final void Function()? onRequest;
   final bool ignoreLimits;
+  final int? maxLimit;
   final int? closeOnRequest;
-  int _requests = 0;
+  int requests = 0;
   final StreamController<Object?> _messages = StreamController<Object?>();
   bool closed = false;
 
@@ -1944,6 +1980,7 @@ final class _ScriptedRelaySocket implements NetworkWebSocket {
       return;
     }
     if (decoded.first != 'REQ') return;
+    requests++;
     final subscription = decoded[1];
     final matching = _matching(decoded.skip(2));
     onRequest?.call();
@@ -1957,7 +1994,7 @@ final class _ScriptedRelaySocket implements NetworkWebSocket {
       for (final event in matching) {
         _messages.add(jsonEncode(['EVENT', subscription, event]));
       }
-      if (closeAfterEvents || ++_requests == closeOnRequest) {
+      if (closeAfterEvents || requests == closeOnRequest) {
         _messages.add(jsonEncode(['CLOSED', subscription, 'closed']));
         return;
       }
@@ -1978,7 +2015,9 @@ final class _ScriptedRelaySocket implements NetworkWebSocket {
               (until == null || (event['created_at'] as int) <= until))
             event,
       ];
-      final limit = filter['limit'] as int?;
+      var limit = filter['limit'] as int?;
+      final cap = maxLimit;
+      if (cap != null && (limit == null || limit > cap)) limit = cap;
       if (limit != null && matches.length > limit) {
         final newest = [...matches]
           ..sort(

@@ -235,6 +235,7 @@ final class NostrRepository {
     final known = <String, DateTime>{};
     try {
       var active = sources;
+      NostrRefreshData? previous;
       while (true) {
         await Future.wait([
           for (final source in active)
@@ -242,6 +243,9 @@ final class NostrRepository {
         ]);
         if (!sources.any((source) => source.hasCompletedPage)) {
           throw const NetworkException('Couldn’t reach this profile’s relays.');
+        }
+        if (previous != null && active.every((source) => source.page.isEmpty)) {
+          return previous;
         }
         // Verify each distinct payload once, including across relays and pages.
         final pending = <String, Map<String, Object?>>{
@@ -279,6 +283,7 @@ final class NostrRepository {
             if (source.prepareNextPage(data.postCounts[index])) source,
         ];
         if (active.isEmpty) return data;
+        previous = data;
       }
     } finally {
       for (final source in sources) {
@@ -701,11 +706,9 @@ final class _Relay {
       }
       if (frame.first == 'CLOSED') break;
       if (frame.first == 'EOSE') {
-        final added = (_counts[_RelayEventBucket.posts] ?? 0) - postsBefore;
-        if (added > 0 &&
-            added + _overlap == _limit &&
-            oldest != null &&
-            (until == null || oldest < until)) {
+        // Relays may cap a page below our limit. Continue only if the
+        // deduplicated posts move the cursor back in time.
+        if (oldest != null && (until == null || oldest < until)) {
           _until = oldest;
           _overlap = ties;
         }
