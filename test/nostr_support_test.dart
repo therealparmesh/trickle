@@ -743,6 +743,65 @@ void main() {
     expect(posts[futureDate['id']]!.publishedAt, at(130));
   });
 
+  test('a full page of replies can reveal older posts without losing the first page', () async {
+    final key = '3'.padLeft(64, '0');
+    final author = bip340.getPublicKey(key);
+    Map<String, Object?> note(int time, {bool reply = false}) => _signedEvent(
+      privateKey: key,
+      publicKey: author,
+      createdAt: time,
+      kind: 1,
+      tags: reply
+          ? [
+              ['e', 'a' * 64, '', 'reply'],
+            ]
+          : const [],
+      content: 'Note $time',
+    );
+    final replies = [for (var i = 0; i < 200; i++) note(300 + i, reply: true)];
+    final roots = [for (var i = 0; i < 51; i++) note(100 + i)];
+    final newest = note(600);
+    var failOlder = true;
+    var requests = 0;
+    final db = AppDatabase.forTesting(NativeDatabase.memory());
+    final network = SafeNetworkClient.forTesting(
+      Dio(),
+      addressValidator: (_) async {},
+      webSocketConnector: (uri, _) async {
+        if (uri.host != 'relay.damus.io') {
+          return _ScriptedRelaySocket(closeBeforeData: true);
+        }
+        return _ScriptedRelaySocket(
+          events: [...roots, ...replies, if (failOlder) newest],
+          closeOlderPage: failOlder,
+          onRequest: () => requests++,
+        );
+      },
+    );
+    addTearDown(db.close);
+    addTearDown(network.close);
+    final repository = NostrRepository(database: db, network: network);
+    final feed = await repository.subscribe(encodeNpub(author));
+    expect(feed.refreshError, isNull);
+    expect(
+      (await db.select(db.articles).get()).single.sourceEventId,
+      newest['id'],
+    );
+    expect(requests, 2);
+
+    failOlder = false;
+    requests = 0;
+    expect(await repository.refresh(feed), isTrue);
+    expect(requests, 2);
+    expect(
+      (await db.select(db.articles).get()).map((row) => row.sourceEventId),
+      unorderedEquals([
+        newest['id'],
+        for (final root in roots.skip(1)) root['id'],
+      ]),
+    );
+  });
+
   test('an active author keeps their profile and relay list', () async {
     const privateKey =
         '0000000000000000000000000000000000000000000000000000000000000003';
@@ -1827,6 +1886,7 @@ final class _ScriptedRelaySocket implements NetworkWebSocket {
     this.closeGate,
     this.onRequest,
     this.ignoreLimits = false,
+    this.closeOlderPage = false,
   });
 
   final List<Map<String, Object?>> events;
@@ -1837,6 +1897,7 @@ final class _ScriptedRelaySocket implements NetworkWebSocket {
   final Future<void>? closeGate;
   final void Function()? onRequest;
   final bool ignoreLimits;
+  final bool closeOlderPage;
   final StreamController<Object?> _messages = StreamController<Object?>();
   bool closed = false;
 
@@ -1864,7 +1925,8 @@ final class _ScriptedRelaySocket implements NetworkWebSocket {
       for (final event in matching) {
         _messages.add(jsonEncode(['EVENT', subscription, event]));
       }
-      if (closeAfterEvents) {
+      if (closeAfterEvents ||
+          (closeOlderPage && (decoded[2] as Map).containsKey('until'))) {
         _messages.add(jsonEncode(['CLOSED', subscription, 'closed']));
         return;
       }
@@ -1872,15 +1934,18 @@ final class _ScriptedRelaySocket implements NetworkWebSocket {
     });
   }
 
-  /// Applies each filter's kinds and limit like a relay, keeping send order.
+  /// Applies kinds, inclusive until and limit, keeping send order.
   List<Map<String, Object?>> _matching(Iterable<Object?> filters) {
     if (ignoreLimits) return events;
     final selected = <Map<String, Object?>>{};
     for (final filter in filters.cast<Map<String, Object?>>()) {
       final kinds = (filter['kinds'] as List<Object?>?)?.cast<int>();
+      final until = filter['until'] as int?;
       final matches = [
         for (final event in events)
-          if (kinds == null || kinds.contains(event['kind'])) event,
+          if ((kinds == null || kinds.contains(event['kind'])) &&
+              (until == null || (event['created_at'] as int) <= until))
+            event,
       ];
       final limit = filter['limit'] as int?;
       if (limit != null && matches.length > limit) {

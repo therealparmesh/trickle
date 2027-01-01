@@ -2,7 +2,7 @@
 
 ## What to test
 
-Refresh a busy Nostr profile across multiple relays. Check that replies stay hidden, edited articles appear once with the latest text, and deleted posts disappear from the feed and search.
+Refresh a Nostr profile with many recent replies. Check that older original posts appear once, replies stay hidden, and the latest posts remain available if the connection drops while loading older posts.
 
 ## Internal regression checklist
 

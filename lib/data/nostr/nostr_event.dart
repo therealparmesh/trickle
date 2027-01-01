@@ -9,6 +9,18 @@ const nostrPostKinds = <int>{1, 20, 21, 22, 1222, 30023, 34235, 34236};
 const nostrMaxAcceptedDeletionsPerRelay = 200;
 const nostrMaxAcceptedPostsPerRelay = 200;
 
+/// Replies carry a `root` or `reply` marker. Only kind 1 notes still use the
+/// deprecated positional form, where any unmarked `e` tag means a reply.
+bool isNostrReply(int kind, List<Object?> tags) => tags.any((tag) {
+  if (tag is! List || tag.isEmpty || (tag.first != 'e' && tag.first != 'a')) {
+    return false;
+  }
+  final marker = tag.length < 4 ? '' : tag[3];
+  return marker == 'root' ||
+      marker == 'reply' ||
+      (kind == 1 && tag.first == 'e' && marker == '');
+});
+
 final class NostrEvent {
   const NostrEvent({
     required this.id,
@@ -34,16 +46,6 @@ final class NostrEvent {
     }
     return null;
   }
-
-  /// Replies carry a `root` or `reply` marker. Only kind 1 notes still use the
-  /// deprecated positional form, where any unmarked `e` tag means a reply.
-  bool get isReply => tags.any((tag) {
-    if (tag.isEmpty || (tag.first != 'e' && tag.first != 'a')) return false;
-    final marker = tag.length < 4 ? '' : tag[3];
-    return marker == 'root' ||
-        marker == 'reply' ||
-        (kind == 1 && tag.first == 'e' && marker.isEmpty);
-  });
 
   String? get address {
     if (kind < 30000 || kind >= 40000) return null;
@@ -178,7 +180,7 @@ NostrRefreshData parseAndVerifyNostrEvents(Map<String, Object?> input) {
           acceptedDeletions++;
         }
       } else if (nostrPostKinds.contains(event.kind)) {
-        if (!event.isReply) posts.add(event);
+        if (!isNostrReply(event.kind, event.tags)) posts.add(event);
       } else {
         metadata[event.id] = event;
       }

@@ -6,8 +6,8 @@
 - On-device name: trickle
 - Apple ID: 6792352845
 - Bundle ID: com.parmscript.trickle
-- Version: 1.4.6
-- Build: 99
+- Version: 1.4.7
+- Build: 100
 
 ## Name
 
@@ -100,9 +100,9 @@ The checked-in 1320×2868 iPhone images use the original fictional fixtures. Fol
 - Distribution: Public App Store
 - Release option: Automatically release after App Review approval
 
-## Version 1.4.6 release notes
+## Version 1.4.7 release notes
 
-Nostr feeds make better use of the posts relays send. Replies, deleted posts, and older edits no longer take up space that could show other posts.
+When a Nostr profile is busy with replies, trickle now looks further back for original posts. If the extra request fails, you can still read the posts that already loaded.
 
 ## Privacy declarations
 

@@ -282,17 +282,17 @@ final class NostrRepository {
       _closeRelay(connection);
       return (complete: false, events: const <Map<String, Object?>>[]);
     }
-    final subscription = 'trickle-${DateTime.now().microsecondsSinceEpoch}';
+    var subscription = 'trickle-${DateTime.now().microsecondsSinceEpoch}';
     final events = <Map<String, Object?>>[];
     final seenPayloads = <String>{};
     final bucketCounts = <_RelayEventBucket, int>{};
     var receivedBytes = 0;
-    final done = Completer<bool>();
-    late final StreamSubscription<Object?> stream;
+    var done = Completer<bool>();
+    int? until;
     final timer = Timer(remaining, () {
       if (!done.isCompleted) done.complete(false);
     });
-    stream = connection.messages.listen(
+    final stream = connection.messages.listen(
       (message) {
         if (done.isCompleted || message is! String) return;
         receivedBytes += utf8.encode(message).length;
@@ -314,6 +314,15 @@ final class NostrRepository {
               decoded[2] is Map) {
             final event = (decoded[2] as Map).cast<String, Object?>();
             final bucket = _RelayEventBucket.forKind(event['kind']);
+            final cutoff = until;
+            if (cutoff != null) {
+              final created = event['created_at'];
+              if (bucket != _RelayEventBucket.posts ||
+                  created is! int ||
+                  created > cutoff) {
+                return;
+              }
+            }
             if (bucket != null && event['pubkey'] == publicKey) {
               final count = bucketCounts[bucket] ?? 0;
               if (count < bucket.candidateLimit &&
@@ -375,10 +384,39 @@ final class NostrRepository {
               .toList(growable: false),
         );
       }
+      final firstPageLength = events.length;
       try {
         connection.add(jsonEncode(['CLOSE', subscription]));
+        final page = _olderPostsPage(
+          events,
+          bucketCounts[_RelayEventBucket.posts] ?? 0,
+        );
+        if (page != null && stopwatch.elapsed < timeout) {
+          // Share the first page's timer, byte budget and candidate limits.
+          subscription = '$subscription-older';
+          until = page.until;
+          done = Completer<bool>();
+          connection.add(
+            jsonEncode([
+              'REQ',
+              subscription,
+              {
+                'authors': [publicKey],
+                'kinds': [...nostrPostKinds],
+                'until': page.until,
+                'limit': page.limit,
+              },
+            ]),
+          );
+          final olderComplete = await done.future.timeout(
+            AppConstants.shortOperationTimeout,
+            onTimeout: () => false,
+          );
+          if (!olderComplete) events.length = firstPageLength;
+        }
       } on Object {
-        // Valid events remain usable when the relay has already closed.
+        // A failed follow-up must never discard the completed first page.
+        events.length = firstPageLength;
       }
       return (complete: true, events: events);
     } finally {
@@ -386,6 +424,34 @@ final class NostrRepository {
       unawaited(stream.cancel().catchError((Object _) {}));
       _closeRelay(connection);
     }
+  }
+
+  // Raw tags only guide paging. Both pages are verified together in compute().
+  ({int until, int limit})? _olderPostsPage(
+    List<Map<String, Object?>> events,
+    int postCount,
+  ) {
+    if (postCount != nostrMaxAcceptedPostsPerRelay) return null;
+    int? oldest;
+    var replies = 0;
+    for (final event in events) {
+      final kind = event['kind'];
+      final created = event['created_at'];
+      if (kind is! int ||
+          !nostrPostKinds.contains(kind) ||
+          created is! int ||
+          created < 0) {
+        continue;
+      }
+      if (oldest == null || created < oldest) oldest = created;
+      final tags = event['tags'];
+      if (tags is List && isNostrReply(kind, tags)) replies++;
+    }
+    if (replies == 0 || oldest == null) return null;
+    final spare =
+        _RelayEventBucket.posts.candidateLimit - nostrMaxAcceptedPostsPerRelay;
+    // NIP-01 until is inclusive. Allow one overlap and deduplicate as usual.
+    return (until: oldest, limit: replies.clamp(0, spare) + 1);
   }
 
   String _eventFingerprint(Map<String, Object?> event) => jsonEncode([
